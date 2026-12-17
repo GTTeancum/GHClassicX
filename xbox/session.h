@@ -1,0 +1,70 @@
+#pragma once
+
+#include "set.h"
+
+namespace ghx {
+
+// Cursors count consumed stereo frames, including at non-unit speed.
+// A seek starts a new cursor epoch. Pause returns the final consumed frame.
+class SongAudio {
+public:
+    // Stop the stream at the exclusive source limit. If the recorded
+    // stems end earlier, keep clocking silence through the chart outro.
+    virtual bool start(uint32_t sourceSample, uint32_t limit, PlaybackRate rate,
+                       uint64_t& consumed) = 0;
+    virtual bool cursor(uint64_t& consumed) = 0;
+    virtual bool pause(uint64_t& consumed) = 0;
+    virtual bool resume(uint64_t& consumed) = 0;
+    virtual void mix(uint8_t seat, bool audible, uint8_t bend, bool powered) = 0;
+    virtual void stop() = 0;
+protected:
+    ~SongAudio() = default;
+};
+
+struct StageEvents {
+    void* context;
+    // Reset persistent stage state on restart, then replay preceding cues
+    // with restoring=true so one-shot effects do not fire during a seek.
+    void (*reset)(void*, const Chart&);
+    void (*event)(void*, const Chart&, const Event&, bool restoring);
+};
+
+enum class Phase : uint8_t {
+    Idle, Playing, Paused, ControllerLost, PracticeEnd, Results, AudioError, ChartError
+};
+
+// Dependencies are owned by the application and must outlive the session.
+class Session {
+public:
+    Session(Controllers& input, SongAudio& device, StageEvents events)
+        : pads(input), audio(device), stage(events) {}
+    Session(const Session&) = delete;
+    Session& operator=(const Session&) = delete;
+    ~Session() { stop(); }
+    bool begin(const Set& loaded);
+    bool restart();
+    bool practice(uint32_t firstSection, uint32_t lastSection, PlaybackRate speed);
+    bool resume();
+    void stop();
+    Phase update();
+    Phase phase() const { return state; }
+    const Song& song() const { return playback; }
+    const SongResult* result(uint8_t seat) const;
+private:
+    Controllers& pads;
+    SongAudio& audio;
+    StageEvents stage;
+    const Set* set = nullptr;
+    Song playback{};
+    SongResult results[2]{};
+    Phase state = Phase::Idle;
+    PlaybackRate rate{};
+    uint32_t from = 0, until = 0;
+    bool running = false;
+    bool connected() const;
+    bool fail(Phase error);
+    void finish(Phase target);
+    void dispatch();
+    void applyMix();
+};
+} // namespace ghx

@@ -59,6 +59,10 @@ public:
     bool result(uint8_t seat, SongResult& out) const;
 
 private:
+    friend class Session;
+    // The hardware cursor is only available after both players and the
+    // stage have been prepared. Loading time must never advance the song.
+    void anchor(uint64_t consumed) { lastDevice = consumed; }
     Guitar guitars[2];
     ChartTotals totals[2]{};
     Engine engines[2]{};

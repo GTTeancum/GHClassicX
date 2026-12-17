@@ -3,6 +3,7 @@
 import hashlib
 import json
 import struct
+from bisect import bisect_right
 from contextlib import closing
 from pathlib import Path
 
@@ -64,7 +65,138 @@ def track_events(data, index):
         yield tick, index, status, meta, payload
 
 
-def compile_chart(data):
+def gh1_cues(events, division):
+    """Add GH1's implicit cues without losing the original venue messages.
+
+    Follow src/gh1/songs.cpp: a song starts its crowd two measures in,
+    and practice section one starts on the first gem's measure.
+    """
+    names = {track: payload.rstrip(b"\0") for _, track, status, meta, payload in events
+             if status == 0xff and meta == 3}
+    by_name = {name: track for track, name in names.items()}
+    if b"T1 GEMS" not in by_name or b"EVENTS" not in by_name:
+        return
+    guitar, stage = by_name[b"T1 GEMS"], by_name[b"EVENTS"]
+    texts = [(tick, payload.rstrip(b"\0 ")) for tick, track, status, meta, payload in events
+             if track == stage and status == 0xff and meta == 1]
+    first = next((tick for tick, track, status, _, payload in events
+                  if track == guitar and status >> 4 == 9 and payload[1]
+                  and 60 <= payload[0] <= 100), None)
+    # (first measure index, first tick, length), accounting for signatures
+    # that start between bar lines the same way as the GH1 conversion.
+    spans = [(0, 0, division * 4)]
+    for tick, track, status, meta, payload in events:
+        if track or status != 0xff or meta != 0x58 or len(payload) < 2:
+            continue
+        size = division * 4 * payload[0] >> payload[1]
+        if size:
+            bar, start, width = spans[-1]
+            elapsed = (tick - start) // width
+            spans.append((bar + elapsed, start + elapsed * width, size))
+
+    def cue(tick, token):
+        return tick, stage, 0xff, 1, b"[" + token + b"]"
+
+    if not any(name in (b"music_start", b"[music_start]") for _, name in texts):
+        bar, start, width = next(span for span in reversed(spans) if span[0] <= 2)
+        yield cue(start + (2 - bar) * width, b"music_start")
+    if first is None or any(name.startswith(b"[section ") for _, name in texts):
+        return
+    stems = {b"verse": b"verse", b"chorus": b"chorus", b"solo": b"gtr_solo", b"bridge": b"bridge"}
+    marks = [(tick, name) for tick, name in texts if name in stems]
+    if not marks:
+        return
+    if first < marks[0][0]:
+        _, start, width = next(span for span in reversed(spans) if span[1] <= first)
+        intro = start + (first - start) // width * width
+        if marks[0][0] - first > division:
+            yield cue(intro, b"section intro")
+        else:
+            marks[0] = intro, marks[0][1]
+    counts = {key: sum(name == key for _, name in marks) for key in stems}
+    seen = dict.fromkeys(stems, 0)
+    for tick, name in marks:
+        seen[name] += 1
+        label = stems[name]
+        if name in (b"verse", b"chorus") or counts[name] > 1:
+            label += b"_%d" % seen[name]
+        yield cue(tick, b"section " + label)
+
+
+def gh1_stage(events, division, tracks):
+    """Retarget GH1 actor cues while retaining the original source tracks."""
+    ids = {payload.rstrip(b"\0 "): track for _, track, status, meta, payload in events
+           if status == 0xff and meta == 3}
+    if b"T1 GEMS" not in ids or b"EVENTS" not in ids:
+        return tracks
+    guitar, stage = ids[b"T1 GEMS"], ids[b"EVENTS"]
+    extra = []
+    for name in (b"BAND BASS", b"BAND DRUMS", b"BAND SINGER", b"BAND KEYS", b"GH1 UPCOMING"):
+        if name not in ids:
+            ids[name] = tracks
+            extra.append((0, tracks, 0xff, 3, name))
+            tracks += 1
+    actors = {b"gtr": guitar, b"guitar": guitar, b"bass": ids[b"BAND BASS"],
+              b"drum": ids[b"BAND DRUMS"], b"sing": ids[b"BAND SINGER"], b"keys": ids[b"BAND KEYS"]}
+    tempi = (b"double_tempo", b"half_tempo", b"normal_tempo")
+    actions = {b"on": b"play", b"off": b"idle", b"double": b"double_tempo",
+               **{name: name for name in tempi}}
+    drums = {b"normal": b"allbeat", b"norm": b"allbeat", b"nomral": b"allbeat",
+             b"allbeat": b"allbeat", b"half": b"half_time", b"double": b"double_time"}
+
+    def text(tick, track, token):
+        extra.append((tick, track, 0xff, 1, b"[" + token + b"]"))
+
+    # Use integral microseconds multiplied by PPQ, including for leads
+    # crossing a tempo boundary. Round to the nearest original MIDI tick.
+    times, ticks, tempos = [0], [0], [500000]
+    for tick, track, status, meta, data in events:
+        if track == 0 and status == 0xff and meta == 0x51 and len(data) >= 3:
+            times.append(times[-1] + (tick - ticks[-1]) * tempos[-1])
+            ticks.append(tick)
+            tempos.append(int.from_bytes(data[:3], "big") or tempos[-1])
+        if track == ids.get(b"TRIGGERS") and status >> 4 in (8, 9) and data[0] in (60, 61):
+            kick = data[0] == 60
+            at = times[-1] + (tick - ticks[-1]) * tempos[-1]
+            at = max(0, at - division * (90000 if kick else 50000))
+            span = bisect_right(times, at) - 1
+            earlier = ticks[span] + (at - times[span] + tempos[span] // 2) // tempos[span]
+            target = actors[b"drum" if kick else b"bass"]
+            extra.append((earlier, target, status, meta, bytes((36, data[1]))))
+        if track == ids.get(b"ANIM") and status >> 4 in (8, 9) and 40 <= data[0] <= 59:
+            extra.append((tick, guitar, status, meta, data))
+        if status != 0xff or meta != 1:
+            continue
+        token = data.rstrip(b"\0 ")
+        if track == ids.get(b"ANIM") and token.startswith(b"HandMap_"):
+            text(tick, guitar, b"map " + token)
+        if track != stage:
+            continue
+        if token in (b"verse", b"chorus", b"solo", b"end"):
+            text(tick, stage, token)
+        elif token in (b"wail_on", b"wail_off", b"solo_on", b"solo_off"):
+            text(tick, guitar, token)
+        elif token.startswith(b"StrumMap_"):
+            text(tick, guitar, b"map " + token)
+        else:
+            who, _, action = token.partition(b"_")
+            if who == b"crowd" and action in tempi:
+                text(tick, stage, token)
+            if who in actors:
+                name = drums.get(action) if who == b"drum" else None
+                name = name or actions.get(action)
+                if name:
+                    text(tick, actors[who], name)
+            if token in (b"drum_on", b"drum_off"):
+                pitch = 60 if token == b"drum_on" else 61
+                for kind, velocity in ((0x90, 100), (0x80, 0)):
+                    extra.append((max(0, tick - division), ids[b"GH1 UPCOMING"], kind, 0,
+                                  bytes((pitch, velocity))))
+    events.extend(extra)
+    return tracks
+
+
+def compile_chart(data, game=None):
     reader = Reader(data)
     magic, size, fmt, tracks, division = struct.unpack(">4sIHHH", reader.take(14))
     if (magic != b"MThd" or size != 6 or fmt not in (0, 1) or
@@ -79,6 +211,11 @@ def compile_chart(data):
     # Stable ties preserve source track and event order. Match formats/midi.cpp
     # by taking tempo from track zero, starting at 120 beats/minute.
     events.sort(key=lambda e: e[0])
+    if game == "gh1":
+        extra = list(gh1_cues(events, division))
+        tracks = gh1_stage(events, division, tracks)
+        events.extend(extra)
+        events.sort(key=lambda e: (e[0], e[1]))
     tempo = 500000
     previous = elapsed = 0
     denominator = division * 1000000
@@ -138,7 +275,7 @@ def install(image):
             key = path.lower()
             if key in entries:
                 raise ValueError(f"duplicate chart: {path}")
-            blob = compile_chart(data)
+            blob = compile_chart(data, game)
             digest = hashlib.sha256(blob).hexdigest()
             name = digest[:32] + ".gxc"
             destination = output / name
