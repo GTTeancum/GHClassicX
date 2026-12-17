@@ -1,5 +1,16 @@
 # PROJECT MANDATE — NATIVE ORIGINAL XBOX REWRITE
 
+## Current work restriction — user directive, 2026-12-17
+
+Work on code only until the implementation is complete and the only
+remaining prerequisite for testing is prepared assets. This takes precedence
+over earlier directions to prepare or validate assets during implementation.
+Do not access game images, extract, unpack, convert, inspect or stage game data,
+or touch the private testing folder during this phase. Installer source code
+is in scope, running it on game data is deferred. Leave existing assets and
+generated data untouched. Defer non-code edits except this requested instruction.
+The integrated runtime testing gate and hardware authorization still apply.
+
 ## 1. Primary objective
 
 This project currently uses PS2Recomp or a similar static recompilation architecture.
