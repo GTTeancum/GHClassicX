@@ -29,11 +29,13 @@ struct StageEvents {
     // with restoring=true so one-shot effects do not fire during a seek.
     void (*reset)(void*, const Chart&);
     void (*event)(void*, const Chart&, const Event&, bool restoring);
+    // Called once after dispatch, including at the initial practice seek.
+    bool (*advance)(void*, uint32_t sample) = nullptr;
 };
 
 enum class Phase : uint8_t {
     Idle, Playing, Paused, ControllerLost, PracticeEnd, Results, Lost, AudioError, ChartError,
-    CareerError, RecordError
+    CareerError, RecordError, StageError
 };
 
 struct CrowdState {
@@ -83,7 +85,7 @@ private:
     bool connected() const;
     bool fail(Phase error);
     void finish(Phase target);
-    void dispatch();
+    bool dispatch();
     void applyMix();
 };
 } // namespace ghx

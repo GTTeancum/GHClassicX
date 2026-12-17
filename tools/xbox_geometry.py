@@ -100,7 +100,12 @@ def read_mesh(body: bytes) -> Mesh:
     r.take(8)
     if r.take(1)[0]:
         raise ValueError("BSP mesh requires tree decoding")
-    vertices = r.take(r.word() * VERTEX.size)
+    vertices = bytearray(r.take(r.word() * VERTEX.size))
+    # Match render/scene.h vuFloat for VU exponents that IEEE reserves
+    # for infinities/NaNs. A venue normal can legitimately use these.
+    for i, (bits,) in enumerate(iter_unpack("<I", vertices)):
+        if (bits & 0x7f800000) == 0x7f800000:
+            pack_into("<I", vertices, i * 4, (bits & 0x807fffff) | (227 << 23))
     faces = r.word()
     indices = r.take(faces * 6)
     groups = r.take(r.word())
@@ -114,7 +119,7 @@ def read_mesh(body: bytes) -> Mesh:
     if not unpack_from("<I", bone_data)[0]:
         bone_data = b""
     return Mesh(local, world, children, constraint, target, scale, parent,
-                showing, draws, draw_order, material, owner, vertices, indices, bone_data)
+                showing, draws, draw_order, material, owner, bytes(vertices), indices, bone_data)
 
 
 def bounds(vertices, indices):

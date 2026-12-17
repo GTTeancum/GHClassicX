@@ -1,0 +1,309 @@
+#include "motion.h"
+#include "checksum.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+namespace ghx {
+namespace {
+using namespace motion;
+struct Header {
+    char magic[4];
+    uint32_t bytes, nodes, skins, tracks, plays, workspace, crc;
+};
+struct Point { uint32_t sample; float frame; };
+enum Kind : unsigned { Position, Scale, Quaternion, Packed, AxisX, AxisY, AxisZ, Path, Spline, Turn };
+constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20};
+static_assert(sizeof(Header) == 32 && sizeof(Track) == 24 && sizeof(Play) == 32 &&
+              sizeof(Rotation) == 32 && sizeof(Skin) == 208 && sizeof(Palette) == 196);
+
+bool finiteMatrix(const Transform& t) {
+    for (const auto& row : t.m)
+        for (float x : row) if (!__builtin_isfinite(x)) return false;
+    return true;
+}
+
+bool validate(const Header& h, const uint8_t* data, const Track* tracks, const Play* plays,
+              unsigned at) {
+    for (unsigned i = 0; i < h.tracks; ++i) {
+        const auto& t = tracks[i];
+        if (t.node >= h.nodes || t.kind > Turn || !t.count || t.offset != at ||
+            t.count > (h.bytes - at) / widths[t.kind] || !__builtin_isfinite(t.begin) ||
+            !__builtin_isfinite(t.end) || (t.kind < Path && t.count > 1 && t.begin >= t.end))
+            return false;
+        for (unsigned k = 0; k < t.count; ++k, at += widths[t.kind]) {
+            if (t.kind == Packed) {
+                const auto* q = reinterpret_cast<const int16_t*>(data + at);
+                if (!(q[0] | q[1] | q[2] | q[3])) return false;
+                continue;
+            }
+            const auto* key = reinterpret_cast<const float*>(data + at);
+            unsigned n = widths[t.kind] / 4;
+            for (unsigned j = 0; j < n; ++j) if (!__builtin_isfinite(key[j])) return false;
+            if (t.kind >= Path && k && key[n - 1] < key[-1]) return false;
+            if ((t.kind == Turn || t.kind == Quaternion) &&
+                !(key[0] || key[1] || key[2] || key[3])) return false;
+        }
+    }
+    for (unsigned i = 0; i < h.plays; ++i) {
+        const auto& p = plays[i];
+        if (p.begin >= p.end || p.fadeIn > p.end - p.begin || p.fadeOut > p.end - p.begin - p.fadeIn ||
+            p.first >= h.tracks || !p.count || p.count > h.tracks - p.first || p.offset != at ||
+            p.points < 2 || p.points > (h.bytes - at) / sizeof(Point)) return false;
+        const auto* clock = reinterpret_cast<const Point*>(data + at);
+        if (clock[0].sample != p.begin || clock[p.points - 1].sample != p.end) return false;
+        for (unsigned j = 0; j < p.points; ++j)
+            if (!__builtin_isfinite(clock[j].frame) || (j && clock[j - 1].sample >= clock[j].sample))
+                return false;
+        at += p.points * sizeof(Point);
+    }
+    return at == h.bytes;
+}
+
+float frameAt(const Point* points, unsigned count, unsigned sample) {
+    unsigned lo = 0, hi = count - 1;
+    while (hi - lo > 1) {
+        const unsigned mid = (lo + hi) / 2;
+        if (points[mid].sample <= sample) lo = mid;
+        else hi = mid;
+    }
+    const auto& a = points[lo];
+    const auto& b = points[hi];
+    const float t = float(sample - a.sample) / (b.sample - a.sample);
+    return a.frame + t * (b.frame - a.frame);
+}
+
+struct Interval { unsigned a, b; float t; };
+Interval interval(const Track& track, const float* keys, float frame) {
+    const unsigned last = track.count - 1;
+    if (!last) return {};
+    if (track.kind < Path) {
+        if (frame <= track.begin) return {};
+        if (frame >= track.end) return {last, last, 0};
+        const float at = (frame - track.begin) * last / (track.end - track.begin);
+        const unsigned i = unsigned(at);
+        return i >= last ? Interval{last, last, 0} : Interval{i, i + 1, at - i};
+    }
+    const unsigned stride = widths[track.kind] / 4;
+    auto time = [&](unsigned i) { return keys[(i + 1) * stride - 1]; };
+    if (frame <= time(0)) return {};
+    if (frame >= time(last)) return {last, last, 0};
+    unsigned lo = 0, hi = last;
+    while (hi - lo > 1) {
+        const unsigned mid = (lo + hi) / 2;
+        if (time(mid) < frame) lo = mid;
+        else hi = mid;
+    }
+    if (frame == time(hi)) return {hi, hi, 0};
+    return {lo, hi, (frame - time(lo)) / (time(hi) - time(lo))};
+}
+
+float tangent(const float* k, unsigned i, unsigned count) {
+    auto v = [&](unsigned j) { return k[4 * j]; };
+    if (count == 2) return v(1) - v(0);
+    if (!i) return 1.5f * (v(1) - v(0)) - .25f * (v(2) - v(0));
+    if (i + 1 == count) return 1.5f * (v(i) - v(i - 1)) - .25f * (v(i) - v(i - 2));
+    return .5f * (v(i + 1) - v(i - 1));
+}
+
+void normalize(float* q) {
+    const float n = q[0]*q[0] + q[1]*q[1] + q[2]*q[2] + q[3]*q[3];
+    if (n > 0) {
+        const float factor = 1.f / sqrtf(n);
+        for (unsigned i = 0; i < 4; ++i) q[i] *= factor;
+    } else {
+        q[0] = q[1] = q[2] = 0;
+        q[3] = 1;
+    }
+}
+
+void blend(float* a, const float* b, float t) {
+    float dot = 0;
+    for (unsigned i = 0; i < 4; ++i) dot += a[i] * b[i];
+    for (unsigned i = 0; i < 4; ++i) a[i] += ((dot < 0 ? -b[i] : b[i]) - a[i]) * t;
+    normalize(a);
+}
+
+void unpack(const Transform& m, Rotation& r) {
+    // Decompose only nodes whose rotation or scale is animated. Translation
+    // tracks leave even a sheared or reflected authored basis untouched.
+    float a[3][3];
+    for (unsigned i = 0; i < 3; ++i) {
+        const float* row = m.m[i];
+        const float len = sqrtf(row[0]*row[0] + row[1]*row[1] + row[2]*row[2]);
+        r.scale[i] = len;
+        for (unsigned j = 0; j < 3; ++j) a[i][j] = len > 0 ? row[j] / len : float(i == j);
+    }
+    float det = 0;
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned j = (i + 1) % 3, k = (i + 2) % 3;
+        det += a[0][i] * (a[1][j]*a[2][k] - a[1][k]*a[2][j]);
+    }
+    if (det < 0) {
+        for (float& x : a[2]) x = -x;
+        r.scale[2] = -r.scale[2];
+    }
+    const float trace = a[0][0] + a[1][1] + a[2][2];
+    if (trace > 0) {
+        const float s = 2 * sqrtf(trace + 1);
+        r.q[3] = s * .25f;
+        r.q[0] = (a[1][2] - a[2][1]) / s;
+        r.q[1] = (a[2][0] - a[0][2]) / s;
+        r.q[2] = (a[0][1] - a[1][0]) / s;
+    } else {
+        unsigned i = a[0][0] > a[1][1] ? 0 : 1;
+        if (a[2][2] > a[i][i]) i = 2;
+        const unsigned j = (i + 1) % 3, k = (i + 2) % 3;
+        const float s = 2 * sqrtf(1 + a[i][i] - a[j][j] - a[k][k]);
+        r.q[i] = s * .25f;
+        r.q[j] = (a[i][j] + a[j][i]) / s;
+        r.q[k] = (a[i][k] + a[k][i]) / s;
+        r.q[3] = (a[j][k] - a[k][j]) / s;
+    }
+    normalize(r.q);
+    r.changed = 1;
+}
+
+void composeRotation(const Rotation& r, Transform& result) {
+    const float* q = r.q;
+    for (unsigned i = 0; i < 3; ++i) {
+        const unsigned j = (i + 1) % 3, k = (i + 2) % 3;
+        float* row = result.m[i];
+        row[i] = (1 - 2 * (q[j]*q[j] + q[k]*q[k])) * r.scale[i];
+        row[j] = 2 * (q[i]*q[j] + q[k]*q[3]) * r.scale[i];
+        row[k] = 2 * (q[i]*q[k] - q[j]*q[3]) * r.scale[i];
+    }
+}
+}
+
+bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity) {
+    nodes = skins = playCount = 0;
+    sampled = false;
+    if (!path || !arena || (uintptr_t(arena) & 3) || (bytes & 3) || bytes < sizeof(Header) ||
+        bytes > capacity || bytes > 4 * 1024 * 1024 || offset > INT32_MAX - bytes) return false;
+    FILE* file = fopen(path, "rb");
+    if (!file) return false;
+    const bool read = !fseek(file, long(offset), SEEK_SET) && fread(arena, 1, bytes, file) == bytes;
+    fclose(file);
+    if (!read) return false;
+    auto& h = *static_cast<Header*>(arena);
+    const uint64_t fixed = sizeof(Header) + uint64_t(h.nodes) * 52 + uint64_t(h.skins) * sizeof(Skin)
+        + uint64_t(h.tracks) * sizeof(Track) + uint64_t(h.plays) * sizeof(Play);
+    if (memcmp(h.magic, "GXM1", 4) || h.bytes != bytes || !h.nodes || fixed > bytes ||
+        uint64_t(h.nodes) * 128 + uint64_t(h.skins) * sizeof(Palette) != h.workspace ||
+        h.workspace > capacity - bytes || h.workspace > 4 * 1024 * 1024 - bytes) return false;
+    const unsigned expected = h.crc;
+    h.crc = 0;
+    const unsigned actual = checksum(arena, bytes);
+    h.crc = expected;
+    if (actual != expected) return false;
+    data = static_cast<uint8_t*>(arena);
+    parents = reinterpret_cast<const uint32_t*>(data + sizeof(Header));
+    rest = reinterpret_cast<const Transform*>(parents + h.nodes);
+    bindings = reinterpret_cast<const Skin*>(rest + h.nodes);
+    tracks = reinterpret_cast<const Track*>(bindings + h.skins);
+    plays = reinterpret_cast<const Play*>(tracks + h.tracks);
+    if (!validate(h, data, tracks, plays, unsigned(fixed))) return false;
+    for (unsigned i = 0; i < h.nodes; ++i) if (!finiteMatrix(rest[i])) return false;
+    for (unsigned i = 0; i < h.skins; ++i)
+        for (const auto& b : bindings[i].bones) if (!finiteMatrix(b.bind)) return false;
+    local = reinterpret_cast<Transform*>(static_cast<uint8_t*>(arena) + bytes);
+    world = local + h.nodes;
+    rotations = reinterpret_cast<Rotation*>(world + h.nodes);
+    palette = reinterpret_cast<Palette*>(rotations + h.nodes);
+    if (!pose(parents, rest, world, h.nodes, bindings, palette, h.skins)) return false;
+    nodes = h.nodes;
+    skins = h.skins;
+    playCount = h.plays;
+    return true;
+}
+
+void Motion::apply(const Track& track, float frame, float weight) {
+    const auto* keys = reinterpret_cast<const float*>(data + track.offset);
+    const auto [lo, hi, t] = interval(track, keys, frame);
+    const unsigned kind = track.kind, stride = widths[kind] / 4;
+    Transform& m = local[track.node];
+    Rotation& r = rotations[track.node];
+    if (kind == Position || kind == Path || kind == Spline || kind == Scale) {
+        if (kind == Scale && !r.changed) unpack(m, r);
+        float* dest = kind == Scale ? r.scale : m.m[3];
+        for (unsigned j = 0; j < 3; ++j) {
+            const float a = keys[lo * stride + j], b = keys[hi * stride + j];
+            float value = a + (b - a) * t;
+            if (kind == Spline && lo != hi) {
+                const float s = tangent(keys + j, lo, track.count);
+                const float e = tangent(keys + j, hi, track.count);
+                value = a + t * (s + t * (3*(b-a) - 2*s - e + t * (2*(a-b) + s + e)));
+            }
+            dest[j] += (value - dest[j]) * weight;
+        }
+        return;
+    }
+    if (!r.changed) unpack(m, r);
+    float q[4]{};
+    if (kind >= AxisX && kind <= AxisZ) {
+        const float half = .5f * (keys[lo] + t * (keys[hi] - keys[lo]));
+        q[kind - AxisX] = sinf(half);
+        q[3] = cosf(half);
+    } else {
+        float next[4];
+        if (kind == Packed) {
+            const auto* packed = reinterpret_cast<const int16_t*>(keys);
+            for (unsigned i = 0; i < 4; ++i) {
+                q[i] = packed[lo * 4 + i];
+                next[i] = packed[hi * 4 + i];
+            }
+        } else {
+            memcpy(q, keys + lo * stride, sizeof(q));
+            memcpy(next, keys + hi * stride, sizeof(next));
+        }
+        blend(q, next, t);
+    }
+    if (weight == 1) memcpy(r.q, q, sizeof(q));
+    else blend(r.q, q, weight);
+}
+
+bool Motion::sample(uint32_t at) {
+    if (!nodes) return false;
+    if (sampled && at == previous) return true;
+    memcpy(local, rest, nodes * sizeof(Transform));
+    for (unsigned i = 0; i < nodes; ++i) rotations[i].changed = 0;
+    for (unsigned i = 0; i < playCount; ++i) {
+        const Play& play = plays[i];
+        if (at < play.begin || at >= play.end) continue;
+        float weight = 1;
+        if (at - play.begin < play.fadeIn) weight = float(at - play.begin) / play.fadeIn;
+        else if (play.end - at < play.fadeOut) weight = float(play.end - at) / play.fadeOut;
+        if (!weight) continue;
+        const auto* clock = reinterpret_cast<const Point*>(data + play.offset);
+        const float frame = frameAt(clock, play.points, at);
+        for (unsigned j = 0; j < play.count; ++j) apply(tracks[play.first + j], frame, weight);
+    }
+    for (unsigned i = 0; i < nodes; ++i)
+        if (rotations[i].changed) composeRotation(rotations[i], local[i]);
+    sampled = pose(parents, local, world, nodes, bindings, palette, skins);
+    previous = at;
+    return sampled;
+}
+
+StageEvents Motion::events(StageEvents cues) {
+    downstream = cues;
+    return {this,
+        [](void* context, const Chart& chart) {
+            auto& m = *static_cast<Motion*>(context);
+            m.sampled = false;
+            const auto& d = m.downstream;
+            if (d.reset) d.reset(d.context, chart);
+        },
+        [](void* context, const Chart& chart, const Event& event, bool restoring) {
+            const auto& d = static_cast<Motion*>(context)->downstream;
+            if (d.event) d.event(d.context, chart, event, restoring);
+        },
+        [](void* context, uint32_t at) {
+            auto& m = *static_cast<Motion*>(context);
+            const auto& d = m.downstream;
+            return m.sample(at) && (!d.advance || d.advance(d.context, at));
+        }};
+}
+} // namespace ghx

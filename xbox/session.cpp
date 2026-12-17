@@ -126,8 +126,7 @@ bool Session::restart() {
     running = true;
     playback.anchor(consumed);
     state = Phase::Playing;
-    dispatch();
-    return true;
+    return dispatch();
 }
 
 bool Session::practice(uint32_t first, uint32_t last, PlaybackRate speed) {
@@ -145,11 +144,14 @@ bool Session::practice(uint32_t first, uint32_t last, PlaybackRate speed) {
     return restart();
 }
 
-void Session::dispatch() {
+bool Session::dispatch() {
     while (const Event* e = playback.nextCue()) {
         if (e->sample > until || (e->sample == until && until < set->end())) break;
         if (stage.event) stage.event(stage.context, set->chart(), *e, false);
     }
+    const uint32_t at = playback.position() < until ? playback.position() : until;
+    if (stage.advance && !stage.advance(stage.context, at)) return fail(Phase::StageError);
+    return true;
 }
 
 void Session::applyMix() {
@@ -197,7 +199,7 @@ Phase Session::update() {
         state = input == InputStatus::Disconnected ? Phase::ControllerLost : Phase::Paused;
         pads.enterMenu();
     }
-    dispatch();
+    if (!dispatch()) return state;
     applyMix();
     if (meter.failed && !(set->config().mode == Mode::Quickplay && set->config().noFail)) {
         finish(Phase::Lost);
