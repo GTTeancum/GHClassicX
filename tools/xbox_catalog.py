@@ -220,7 +220,7 @@ class Packs:
                 raise ValueError("pack verification failed")
 
 
-def build(campaigns, destination, scenes):
+def build(campaigns, destination, scenes, flow):
     """Publish a new song library under the private folder. Never replace an install."""
     if not 1 <= len(campaigns) <= 4:
         raise ValueError("expected one to four campaigns")
@@ -315,7 +315,12 @@ def build(campaigns, destination, scenes):
                      len(packs.sizes), len(pool), 0)
     fingerprint = crc32(raw)
     pack_into("<I", raw, 28, fingerprint)
-    gameplay = ((len(raw) + 7) & ~7) + 8 * rows + ((history + 7) & ~7) + peak
+    navigation = flow.compile(directory, campaigns, seen, fingerprint)
+    ui = stage / "00000000.GXU"
+    ui.write_bytes(navigation)
+    if ui.read_bytes() != navigation:
+        raise ValueError("frontend readback failed")
+    gameplay = ((len(raw) + 7) & ~7) + 8 * rows + ((history + 7) & ~7) + len(navigation) + peak
     residency = directory.publish(stage, fingerprint, gameplay)
     index = stage / "00000000.GXL"
     index.write_bytes(raw)
@@ -323,6 +328,6 @@ def build(campaigns, destination, scenes):
         raise ValueError("catalog verification failed")
     packs.verify()
     stage.rename(destination)
-    return dict(catalog_bytes=len(raw), history_bytes=history, chart_peak_bytes=peak,
+    return dict(catalog_bytes=len(raw), history_bytes=history, chart_peak_bytes=peak, flow_bytes=len(navigation),
                 stream_bytes=131072 + 8 * FRAMES * 3 * 4, packs=packs.sizes,
                 songs=len(seen), silent_tail_samples=audio_tails, residency=residency)

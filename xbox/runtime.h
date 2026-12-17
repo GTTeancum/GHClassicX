@@ -2,9 +2,10 @@
 
 #include "scene.h"
 #include "trace.h"
+#include "flow.h"
 
 namespace ghx {
-enum class Screen { Closed, Library, Setlist, Concert, Error };
+enum class Screen { Closed, Library, Setlist, Concert, Error, Menu };
 
 // Application-lifetime owner. Keep this off the Xbox thread stack because
 // it includes the trace producer ring. The caller initializes SDL first.
@@ -19,9 +20,14 @@ public:
     bool show(unsigned campaign, unsigned slot, Mode mode, Engine engine,
               Difficulty difficulty, bool allAccess);
     bool turn(unsigned game);
+    bool menu(unsigned id);
+    bool drawMenu(uint32_t sample);
+    const Pad& port(unsigned index) const { return pads.port(index); }
+    void latch() { pads.enterMenu(); }
     bool browse(unsigned port, PaperEvent& event);
     bool start(unsigned venueScene, Setup setup);
-    bool play();
+    bool play(const track::Overlay* layer = nullptr);
+    bool execute();
     bool saveResults();
     Screen screen() const { return state; }
     Phase phase() const { return concert.play().phase(); }
@@ -36,6 +42,8 @@ public:
     SceneError sceneError() const { return loaded; }
     LoadError songError() const { return song; }
 private:
+    friend class Flow;
+    MenuValues values{};
     // Reverse destruction order keeps the arenas alive after GPU shutdown
     // and the stream buffers alive until the last worker has exited.
     Residency memory;
@@ -49,6 +57,7 @@ private:
     Scene scene;
     Paper paper;
     Concert concert;
+    Flow flow;
     MemoryUse usage{};
     Screen state = Screen::Closed;
     SaveStatus saved = SaveStatus::Invalid;
@@ -56,7 +65,7 @@ private:
     LoadError song = LoadError::None;
     Mode selectedMode = Mode::Quickplay;
     bool attempted = false, initialized = false;
-    bool change(unsigned id, const Setup* setup, const Pick* pick);
+    bool change(unsigned id, const Setup* setup, const Pick* pick, bool menu = false);
     bool finish(Screen target, bool ok);
 };
 } // namespace ghx

@@ -12,7 +12,7 @@ from xbox_highway import CameraBox
 @dataclass(frozen=True)
 class Scene:
     id: int  # setlist uses the campaign ID, venue variants have their own IDs
-    players: int  # zero for setlist
+    players: int  # zero for a menu or setlist
     clear: int
     camera: CameraBox
     nodes: dict
@@ -42,6 +42,9 @@ def add_bank(packs, tag, data, offset):
 class Scenes:
     def __init__(self, packs, scenes, games, longest, placements):
         self.pending = {}
+        self.kinds = {}
+        self.rigid = {}
+        self.nodes = {}
         self.peak = [0, 0, 0, 0]
         papers = set()
         seats = set()
@@ -66,6 +69,17 @@ class Scenes:
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
                 seats.add(s.players)
                 scratch = placements * 36
+            elif not s.layout and not s.fonts:
+                scratch = 0
+            elif s.id not in games:
+                if not 1 <= len(s.fonts) <= 64 or len(s.layout) != 16 + word(s.layout, 12)*64:
+                    raise ValueError("invalid menu labels")
+                raw.extend(add_bank(packs, b"GXD1", s.layout, 8))
+                for font in s.fonts:
+                    raw.extend(add_bank(packs, b"GXF1", font, 8))
+                    texture = ((texture + 3) & ~3) + len(font)
+                texture = ((texture + 3) & ~3) + len(s.layout)
+                scratch = 128*32 + word(s.layout, 12)*32*max(32, longest)
             else:
                 if not 1 <= len(s.fonts) <= 64 or s.id not in games or len(s.layout) < 524:
                     raise ValueError("invalid setlist scene")
@@ -83,6 +97,11 @@ class Scenes:
             self.peak = list(map(max, self.peak, use))
             pack_into("<I", raw, 4, len(raw))
             self.pending[s.id] = raw
+            self.kinds[s.id] = s.players if s.players else ("list" if s.id in games else "menu")
+            draw_at = word(s.geometry, 16)
+            self.rigid[s.id] = bytes(unpack_from("<II", s.geometry, draw_at + 20*i + 12) == (0, 2)
+                                     for i in range(word(s.geometry, 12)))
+            self.nodes[s.id] = s.nodes
         if papers != games or seats != {1, 2}:
             raise ValueError("missing campaign setlist or seat layout")
 

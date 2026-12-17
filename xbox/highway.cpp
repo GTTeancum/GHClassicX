@@ -204,8 +204,9 @@ bool Highway::hud(const Concert& concert, uint8_t seat) {
 bool Highway::render(const Concert& concert, const VideoInfo& video, DrawStats& stats) {
     stats = {};
     if (!seats || !concert.selection() || seats != concert.selection()->config().count()) return false;
-    if (!concert.play().song().playerCount()) return concert.play().phase() == Phase::ControllerLost;
-    for (unsigned pass = 0; pass < 2; ++pass) {
+    const bool ready = concert.play().song().playerCount() != 0;
+    if (!ready && concert.play().phase() != Phase::ControllerLost) return false;
+    for (unsigned pass = 0; ready && pass < 2; ++pass) {
         for (uint8_t i = 0; i < seats; ++i) {
             used = 0;
             if (!(pass ? hud(concert, i) : notes(concert, i))) return false;
@@ -215,6 +216,15 @@ bool Highway::render(const Concert& concert, const VideoInfo& video, DrawStats& 
             stats.draws += batch.draws;
             stats.triangles += batch.triangles;
         }
+    }
+    if (panel) {
+        Lens camera;
+        DrawStats batch{};
+        const Placement item{panel->group, 0, 0, 0};
+        if (!panel->camera.resolve(stage.nodeCount(), video, camera) ||
+            !stage.draw(camera, scene.lights, programs, batch, nullptr, &item, 1)) return false;
+        stats.draws += batch.draws;
+        stats.triangles += batch.triangles;
     }
     return true;
 }

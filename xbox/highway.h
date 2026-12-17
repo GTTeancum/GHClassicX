@@ -10,6 +10,7 @@ struct CameraBox {
     bool resolve(unsigned nodes, const VideoInfo& video, Lens& result) const;
 };
 struct Counter { float x, y, z, step; };
+struct Overlay { Group group; CameraBox camera; };
 struct Layout {
     CameraBox board, hud;
     float fret[5], horizon, behind, tailUnit;
@@ -29,11 +30,13 @@ public:
     unsigned players() const { return seats; }
     // Camera/light cues can change the venue view during Session::update.
     SceneFrame& venue() { return scene; }
+    void overlay(const track::Overlay* layer) { panel = layer; }
     GameDraw gameDraw();
 private:
     Stage& stage;
     const Program (&programs)[5];
     SceneFrame scene{};
+    const track::Overlay* panel = nullptr;
     track::Layout layouts[2]{};
     Placement* items = nullptr;
     unsigned seats = 0, limit = 0, used = 0;

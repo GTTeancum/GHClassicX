@@ -20,6 +20,7 @@ bool Runtime::open(Resolution mode, const char* build, const char* scenario) {
         r.saved = r.memory.library(r.catalog, r.saves, r.list);
         if (r.saved != SaveStatus::Ok && r.saved != SaveStatus::New &&
             r.saved != SaveStatus::Recovered) return false;
+        if (!r.memory.keep(r.flow.load(r.memory.chart(), r.memory.chartBytes(), r.catalog))) return false;
         r.usage.gameplay = r.memory.limits().gameplay - r.memory.chartBytes();
         r.initialized = true;
         return true;
@@ -43,9 +44,9 @@ bool Runtime::close() {
     return log.close() && ok;
 }
 
-bool Runtime::change(unsigned id, const Setup* setup, const Pick* pick) {
-    struct Request { Runtime& self; unsigned scene; const Setup* setup; const Pick* pick; };
-    Request change{*this, id, setup, pick};
+bool Runtime::change(unsigned id, const Setup* setup, const Pick* pick, bool menu) {
+    struct Request { Runtime& self; unsigned scene; const Setup* setup; const Pick* pick; bool menu; };
+    Request change{*this, id, setup, pick, menu};
     const bool ok = display.transition([](void* context) {
         auto& request = *static_cast<Request*>(context);
         auto& r = request.self;
@@ -56,9 +57,11 @@ bool Runtime::change(unsigned id, const Setup* setup, const Pick* pick) {
                                 config ? config->count() : 0, r.usage);
         if (r.loaded != SceneError::None) return false;
         if (!config) {
-            if (r.list.incoming() != r.list.current() && !r.list.take()) return false;
+            if (request.menu != r.scene.menu) return false;
             r.pads.poll();
             r.pads.enterMenu();
+            if (request.menu) return true;
+            if (r.list.incoming() != r.list.current() && !r.list.take()) return false;
             return r.paper.open(r.scene.layout);
         }
         r.song = r.catalog.start(r.concert, *request.pick, *config, r.memory.chart(),
@@ -68,7 +71,35 @@ bool Runtime::change(unsigned id, const Setup* setup, const Pick* pick) {
         r.usage.gameplay += r.concert.selection()->used();
         return true;
     }, &change);
-    return finish(setup ? Screen::Concert : Screen::Setlist, ok);
+    return finish(setup ? Screen::Concert : menu ? Screen::Menu : Screen::Setlist, ok);
+}
+
+bool Runtime::menu(unsigned id) {
+    if (!initialized || state == Screen::Closed || phase() == Phase::Playing) return false;
+    if ((state != Screen::Menu || usage.scene != id) && !change(id, nullptr, nullptr, true))
+        return false;
+    return scene.compose(values, list, saves);
+}
+
+bool Runtime::drawMenu(uint32_t sample) {
+    if (state != Screen::Menu || !display.acquire()) return false;
+    pads.poll();
+    const auto& video = display.info();
+    const auto& frame = scene.highway.venue();
+    if (!scene.stage.sample(sample)) return display.frameError();
+    display.menuSample(sample);
+    DrawStats stats{};
+    if (!scene.stage.beginFrame(video.width, video.height, frame.clear) ||
+        !scene.stage.draw(frame.camera, frame.lights, programs, stats, frame.visibility))
+        return display.frameError();
+    if (scene.text.size()) {
+        DrawStats labels{};
+        if (!scene.stage.draw(frame.camera, frame.lights, programs, labels, nullptr,
+                              nullptr, 0, scene.text.data(), scene.text.size())) return display.frameError();
+        stats.triangles += labels.triangles;
+        stats.draws += labels.draws;
+    }
+    return display.submit(stats);
 }
 
 bool Runtime::show(unsigned campaign, unsigned slot, Mode mode, Engine engine,
@@ -94,12 +125,21 @@ bool Runtime::browse(unsigned port, PaperEvent& event) {
 
 bool Runtime::start(unsigned venueScene, Setup setup) {
     Pick pick;
-    if (state != Screen::Setlist || setup.mode != selectedMode || !list.selection(pick)) return false;
+    if ((state != Screen::Setlist && state != Screen::Menu) ||
+        setup.mode != selectedMode || !list.selection(pick)) return false;
     return change(venueScene, &setup, &pick);
 }
 
-bool Runtime::play() {
+bool Runtime::execute() {
+    if (state != Screen::Library) return false;
+    if (flow.run(*this)) return true;
+    state = Screen::Error;
+    return false;
+}
+
+bool Runtime::play(const track::Overlay* layer) {
     if (state != Screen::Concert) return false;
+    scene.highway.overlay(layer);
     if (display.playFrame(concert, scene.stage, programs, scene.highway.gameDraw())) return true;
     state = Screen::Error;
     return false;

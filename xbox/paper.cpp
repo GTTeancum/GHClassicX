@@ -7,20 +7,28 @@
 namespace ghx {
 namespace {
 constexpr unsigned frames = 64, edge = 12;
-struct Style {
-    uint32_t font, node, material, align;
-    float x, z, width, height, tracking, limit, color[4];
-};
 struct Sheet {
     char tag[4];
     uint32_t bytes, crc, artist;
     float height;
     uint16_t above, below, controls[4];
     uint32_t clock[frames];
-    Style captions[4];
+    CaptionData captions[4];
     uint32_t store, extras;
 };
-static_assert(sizeof(Style) == 56 && sizeof(Sheet) == 520);
+static_assert(sizeof(CaptionData) == 56 && sizeof(Sheet) == 520);
+}
+
+bool CaptionData::resolve(Caption& out, const Typeface* faces, unsigned count, Stage& stage) const {
+    const auto* pass = stage.materials().get(material);
+    if (font >= count || !faces[font].ready() || node >= stage.nodeCount() || align > 2 ||
+        !pass || pass->texture == UINT32_MAX || !(pass->flags & Pass::Prelit) ||
+        !(width > 0 && height > 0 && limit >= 0) ||
+        !__builtin_isfinite(x + z + width + height + tracking + limit)) return false;
+    for (float v : color) if (!(v >= 0 && v <= 1)) return false;
+    out = {{faces + font, node, material, width, height, tracking, limit, {}, Align(align)}, x, z};
+    memcpy(out.style.color, color, sizeof(color));
+    return true;
 }
 
 bool PaperLayout::load(Extent file, void* storage, unsigned capacity, const Typeface* fonts,
@@ -51,16 +59,7 @@ bool PaperLayout::load(Extent file, void* storage, unsigned capacity, const Type
         if (!s.controls[i] || (mask & s.controls[i])) return false;
         mask |= s.controls[i];
         if (i == 3 && !s.artist) continue;
-        const Style& c = s.captions[i];
-        const auto* pass = stage.materials().get(c.material);
-        if (c.font >= fontCount || !fonts[c.font].ready() || c.node >= stage.nodeCount() || c.align > 2 ||
-            !pass || pass->texture == UINT32_MAX || !(pass->flags & Pass::Prelit) ||
-            !(c.width > 0 && c.height > 0 && c.limit >= 0) ||
-            !__builtin_isfinite(c.x + c.z + c.width + c.height + c.tracking + c.limit)) return false;
-        for (float v : c.color) if (!(v >= 0 && v <= 1)) return false;
-        *targets[i] = {{fonts + c.font, c.node, c.material, c.width, c.height, c.tracking,
-                        c.limit, {}, Align(c.align)}, c.x, c.z};
-        memcpy(targets[i]->style.color, c.color, sizeof(c.color));
+        if (!s.captions[i].resolve(*targets[i], fonts, fontCount, stage)) return false;
     }
     temp.store = raw + s.store;
     temp.extras = raw + s.extras;

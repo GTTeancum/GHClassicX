@@ -10,6 +10,12 @@ struct Caption {
     float x, z;
 };
 
+struct CaptionData {
+    uint32_t font, node, material, align;
+    float x, z, width, height, tracking, limit, color[4];
+    bool resolve(Caption& out, const Typeface* faces, unsigned count, Stage& stage) const;
+};
+
 struct PaperLayout {
     Caption header, title, focused, artist;
     const char *store, *extras;

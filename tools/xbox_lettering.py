@@ -104,6 +104,25 @@ class Caption:
         return pack("<4I10f", self.face, self.node, self.material, self.align, *values)
 
 
+def menu_fields(fields, materials, font_count, node_count):
+    kinds = ("input", "band", "profile", "title", "artist", "score", "stars", "streak", "percent")
+    if not 1 <= len(fields) <= 128:
+        raise ValueError("invalid menu label count")
+    raw = bytearray(pack("<4sIII", b"GXD1", 16 + 64 * len(fields), 0, len(fields)))
+    for name, index, caption in fields:
+        kind = kinds.index(name)
+        if (not 0 <= caption.face < font_count or not 0 <= caption.node < node_count or
+                not 0 <= caption.material < len(materials) or
+                materials[caption.material].texture is None or not materials[caption.material].flags & PRELIT or
+                (kind >= 5 and index not in (0, 1)) or (kind == 1 and index not in range(8)) or
+                (kind == 2 and index not in range(1, 8))):
+            raise ValueError("invalid menu label reference")
+        raw.extend(pack("<II", kind, index))
+        raw.extend(caption.encode())
+    pack_into("<I", raw, 8, crc32(raw))
+    return bytes(raw)
+
+
 def paper(game, frame_samples, row_height, visible, controls, header, title, focused,
           artist, store, extras, materials, font_count, node_count):
     """frame_samples maps authored sel_song.view frame numbers to GXM1 clock positions."""

@@ -25,16 +25,16 @@ bool read(unsigned id, unsigned players, const Catalog& catalog, Descriptor& d) 
     auto& h = d.h;
     const bool ok = fread(&h, 1, sizeof(h), f) == sizeof(h) &&
         !memcmp(h.tag, "GXS1", 4) && h.id == id && h.catalog == catalog.checksumValue() &&
-        players <= 2 && h.players == players && h.fonts <= 64 && (players ? !h.fonts : h.fonts) &&
-        h.bytes == sizeof(h) + (4 + h.fonts)*sizeof(Chunk) &&
-        fread(d.parts, sizeof(Chunk), 4 + h.fonts, f) == 4 + h.fonts &&
+        players <= 2 && h.players == players && h.fonts <= 64 && !(players && h.fonts) &&
+        h.bytes == sizeof(h) + (3 + unsigned(players || h.fonts) + h.fonts)*sizeof(Chunk) &&
+        fread(d.parts, 1, h.bytes - sizeof(h), f) == h.bytes - sizeof(h) &&
         fgetc(f) == EOF && !ferror(f);
     fclose(f);
     if (!ok) return false;
     const auto crc = h.crc;
     h.crc = 0;
     if (checksum(&d, h.bytes) != crc) return false;
-    for (unsigned i = 0; i < 4 + h.fonts; ++i) {
+    for (unsigned i = 0; i < (h.bytes - sizeof(h))/sizeof(Chunk); ++i) {
         const Chunk& c = d.parts[i];
         if (!catalog.contains(c.pack, c.offset, c.bytes)) return false;
     }
@@ -69,7 +69,6 @@ SceneError Scene::load(const Catalog& catalog, Residency& memory, const VideoInf
     if (!h.camera.resolve(stage.nodeCount(), video, frame.camera)) return SceneError::Camera;
     frame.lights = h.lights;
     frame.clear = h.clear;
-    const auto ui = extent(d.parts[3], paths[3]);
     usage = {};
     usage.scene = id;
     usage.meshes = parts[0].file.bytes;
@@ -77,6 +76,12 @@ SceneError Scene::load(const Catalog& catalog, Residency& memory, const VideoInf
     usage.motion = parts[2].file.bytes + static_cast<const uint32_t*>(parts[2].arena)[6];
     usage.gameplay = limit.gameplay - memory.chartBytes();
     usage.scratch = limit.scratch;
+    text.clear();
+    fieldCount = 0;
+    faceCount = h.fonts;
+    menu = !players && !h.fonts;
+    if (menu) return SceneError::None;
+    const auto ui = extent(d.parts[3], paths[3]);
     if (players) {
         auto* items = static_cast<Placement*>(memory.scratch());
         if (!highway.load(ui, items, limit.scratch / sizeof(Placement)) ||
@@ -98,7 +103,26 @@ SceneError Scene::load(const Catalog& catalog, Residency& memory, const VideoInf
         }
         void* at = reserve(ui.bytes);
         if (!at) return SceneError::Memory;
-        if (!layout.load(ui, at, ui.bytes, fonts, h.fonts, stage)) return SceneError::Layout;
+        menu = true;
+        for (unsigned i = 0; i < catalog.count(); ++i)
+            if (catalog.campaigns()[i].game == id) menu = false;
+        if (menu) {
+            struct Table { char magic[4]; uint32_t bytes, crc, count; };
+            static_assert(sizeof(Field) == 64);
+            FILE* f = fopen(ui.path, "rb");
+            if (!f) return SceneError::Layout;
+            const bool ok = !fseek(f, long(ui.offset), SEEK_SET) && fread(at, 1, ui.bytes, f) == ui.bytes;
+            fclose(f);
+            auto& table = *static_cast<Table*>(at);
+            if (!ok || ui.bytes < sizeof(Table) || memcmp(table.magic, "GXD1", 4) ||
+                table.bytes != ui.bytes || table.crc != ui.crc || table.count > 128 ||
+                sizeof(Table) + table.count*sizeof(Field) != ui.bytes) return SceneError::Layout;
+            table.crc = 0;
+            if (checksum(at, ui.bytes) != ui.crc) return SceneError::Layout;
+            table.crc = ui.crc;
+            fields = reinterpret_cast<const Field*>(&table + 1);
+            fieldCount = table.count;
+        } else if (!layout.load(ui, at, ui.bytes, fonts, h.fonts, stage)) return SceneError::Layout;
         constexpr unsigned lines = 128, bytes = lines * sizeof(Label);
         if (limit.scratch <= bytes) return SceneError::Memory;
         auto* labels = static_cast<Label*>(memory.scratch());
@@ -106,5 +130,38 @@ SceneError Scene::load(const Catalog& catalog, Residency& memory, const VideoInf
                          (limit.scratch - bytes) / sizeof(Letter));
     }
     return SceneError::None;
+}
+
+bool Scene::compose(const MenuValues& values, const Setlist& list, const Saves& saves) {
+    text.clear();
+    SongInfo song{};
+    list.read(list.cursor(), song);
+    for (unsigned i = 0; i < fieldCount; ++i) {
+        const auto& field = fields[i];
+        const unsigned n = field.index;
+        const char* value = nullptr;
+        char number[16];
+        switch (field.type) {
+        case 0: value = values.input; break;
+        case 1: value = saves.bandName(n); break;
+        case 2: if (const auto* p = saves.profile(n)) value = p->name; break;
+        case 3: value = song.title; break;
+        case 4: value = song.artist; break;
+        case 5: case 6: case 7: case 8: {
+            if (n >= values.players) continue;
+            const auto& result = values.results[n];
+            const unsigned numbers[] = {result.score, result.stars, result.longestStreak,
+                result.notes ? unsigned(uint64_t(result.hits) * 100 / result.notes) : 0};
+            snprintf(number, sizeof(number), "%u", numbers[field.type-5]);
+            value = number;
+            break;
+        }
+        default: return false;
+        }
+        Caption c{};
+        if (!field.caption.resolve(c, fonts, faceCount, stage)) return false;
+        if (value && !text.add(c.style, c.x, c.z, value)) return false;
+    }
+    return true;
 }
 } // namespace ghx

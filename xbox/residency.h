@@ -28,6 +28,11 @@ public:
     void* motion() const { return poses; }
     void* chart() const { return data + fixed; }
     unsigned chartBytes() const { return budget.gameplay - fixed; }
+    bool keep(unsigned bytes) {
+        if (!bytes || (bytes & 3) || bytes >= chartBytes()) return false;
+        fixed += bytes;
+        return true;
+    }
     void* streams() const { return stream; }
     void* scratch() const { return temporary; }
 private:
