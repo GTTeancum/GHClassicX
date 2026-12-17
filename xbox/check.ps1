@@ -25,7 +25,7 @@ $scratch = Join-Path $root 'build/xbox'
 if (!(Test-Path -LiteralPath $scratch -PathType Container)) {
     $scratch = (New-Item -ItemType Directory -Path $scratch -Force).FullName
 }
-foreach ($key in 'HOME', 'TMPDIR', 'TEMP', 'TMP') { $process.Environment[$key] = $scratch }
+foreach ($key in 'HOME','USERPROFILE','TEMP','TMP','TMPDIR','XDG_CACHE_HOME') { $process.Environment[$key] = $scratch }
 $flags = @('--noprofile', '--norc', "$prefix/bin/nxdk-cxx", '-DXBOX', '-DGHX_SYNTAX_ONLY',
            '-fms-compatibility-version=19.29', '-std=c++17', '-O2',
            '-Wall', '-Wextra', '-Werror', '-fsyntax-only', '-isystem',

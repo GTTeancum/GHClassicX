@@ -20,6 +20,10 @@ function Invoke-XboxTool([string]$program, [string[]]$parameters) {
     }
     $info.Environment['NXDK_DIR'] = $prefix
     $info.Environment['PATH'] = "$Msys\clang64\bin;$Msys\usr\bin;$sdk\bin;$env:PATH"
+    # cxbe depends on the MinGW GCC runtime. Keep clang first for NXDK.
+    if ([IO.Path]::GetFileName($program) -eq 'cxbe.exe') {
+        $info.Environment['PATH'] = "$Msys\mingw64\bin;" + $info.Environment['PATH']
+    }
     foreach ($arg in $parameters) { $info.ArgumentList.Add($arg) }
     $job = [Diagnostics.Process]::Start($info)
     try {
@@ -60,12 +64,15 @@ $link = @('--noprofile','--norc',"$prefix/bin/nxdk-link",'-opt:ref','-include:_a
           '-map:build/xbox/GHClassicX.map','-out:build/xbox/GHClassicX.exe') + $objects
 foreach ($library in $libraries) { $link += "$prefix/lib/$library.lib" }
 Invoke-XboxTool $bash $link
-Invoke-XboxTool (Join-Path $sdk 'tools/cxbe/cxbe.exe') @('-OUT:build/xbox/default.xbe',
-    '-TITLE:GHClassicX', 'build/xbox/GHClassicX.exe')
-$image = Join-Path $out 'default.xbe'
-$bytes = [IO.File]::ReadAllBytes($image)
-if ($bytes.Length -lt 376 -or [Text.Encoding]::ASCII.GetString($bytes, 0, 4) -ne 'XBEH') {
-    throw 'Invalid Xbox executable header.'
+$candidate = Join-Path $out ("ghx-" + [guid]::NewGuid().ToString('N') + ".xbe")
+try {
+    Invoke-XboxTool (Join-Path $sdk 'tools/cxbe/cxbe.exe') @("-OUT:$candidate",
+        '-TITLE:GHClassicX', 'build/xbox/GHClassicX.exe')
+    & (Join-Path $PSScriptRoot 'verify-xbe.ps1') -Bytes ([IO.File]::ReadAllBytes($candidate))
+    $image = Join-Path $out 'default.xbe'
+    [IO.File]::Move($candidate, $image, $true)
+} finally {
+    if (Test-Path -LiteralPath $candidate) { Remove-Item -LiteralPath $candidate }
 }
-Write-Output "Xbox build $build ($($bytes.Length) bytes)"
+Write-Output "Xbox build $build"
 Get-FileHash -LiteralPath $image -Algorithm SHA256

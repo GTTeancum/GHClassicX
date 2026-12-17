@@ -8,7 +8,7 @@ $scratch = Join-Path $root 'build/xbox'
 [void][IO.Directory]::CreateDirectory($scratch)
 $assembly = Join-Path $scratch ("mesh-" + [guid]::NewGuid().ToString('N') + ".vp")
 $saved = @{}
-foreach ($key in 'HOME','USERPROFILE','TMP','TEMP') {
+foreach ($key in 'HOME','USERPROFILE','TMP','TEMP','TMPDIR','XDG_CACHE_HOME') {
     $saved[$key] = [Environment]::GetEnvironmentVariable($key)
     [Environment]::SetEnvironmentVariable($key, $scratch)
 }
