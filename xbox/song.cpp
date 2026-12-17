@@ -114,8 +114,12 @@ bool Song::update(uint64_t consumed, const Control* controls, uint32_t count) {
             player.advance(at);
             player.whammy(c.whammy);
             if (c.activate) player.activate();
-            player.fret(at, c.frets);
-            if (c.swing) player.strum(at);
+            if (c.joypad) {
+                player.pad(at, c.frets, c.fretPresses);
+            } else {
+                player.fret(at, c.frets);
+                if (c.swing) player.strum(at);
+            }
         }
     }
     step(consumed);

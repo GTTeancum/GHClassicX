@@ -39,6 +39,7 @@ public:
                uint8_t faceOffMask, ResultSink sink);
     void seek(uint32_t songSample);
     void fret(InputTime time, uint8_t mask);
+    void pad(InputTime time, uint8_t mask, uint8_t pressed);
     void strum(InputTime time);
     void advance(InputTime time);
     void activate() { performance.activate(); }
@@ -60,7 +61,7 @@ private:
     uint32_t first, next, lastHit, locked, pending, hammered;
     uint32_t hitPoll, swingPoll;
     int64_t lastMiss, lastSwing, expires;
-    uint8_t held, seats;
+    uint8_t held, seats, chord;
     bool strummed, inPhrase, lostPhrase, pendingAfterHammer;
 
     uint32_t eligible(uint32_t from) const;

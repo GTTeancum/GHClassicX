@@ -27,6 +27,8 @@ struct Control {
     bool swing;
     uint8_t whammy = 0;
     bool activate = false;
+    bool joypad = false;
+    uint8_t fretPresses = 0;
 };
 
 struct SongResult {
@@ -46,6 +48,8 @@ public:
     // batch share a poll number even if no video frame was submitted.
     bool update(uint64_t consumed, const Control* controls, uint32_t count);
     uint32_t epoch() const { return generation; }
+    uint8_t playerCount() const { return seats; }
+    bool isPaused() const { return paused; }
     uint32_t position() const { return uint32_t(sourceQ32 >> 32); }
     const Streak& stats(uint8_t seat) const { return guitars[seat].stats(); }
     const Event* nextCue() { return cues.nextThrough(position()); }

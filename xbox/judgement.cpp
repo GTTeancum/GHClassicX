@@ -27,7 +27,7 @@ void Guitar::seek(uint32_t songSample) {
     lastHit = locked = pending = hammered = none;
     hitPoll = swingPoll = none;
     lastMiss = lastSwing = expires = before;
-    held = 0;
+    held = chord = 0;
     strummed = inPhrase = lostPhrase = pendingAfterHammer = false;
     performance.reset(songSample);
     streak = {};
@@ -181,6 +181,55 @@ void Guitar::strum(InputTime time) {
         pending = index;
         expires = time.sample + grace;
         pendingAfterHammer = hammered != none;
+    }
+}
+
+// Gamepad fret-downs supply their own swings. They are not guitar strums
+// and never consume the optional 52 ms strum limiter. See gh1/watcher.cpp.
+void Guitar::pad(InputTime time, uint8_t mask, uint8_t pressed) {
+    advance(time);
+    held = mask & 31;
+    performance.changeFrets(held);
+    pressed &= held;
+    if (!pressed || first == lane.count) return;
+    if (hitPoll == time.poll && lastHit != none) {
+        const uint8_t prior = lane.gems[lastHit].frets;
+        if (prior & (prior - 1)) return;
+    }
+
+    const bool gh1 = rules.engine == Engine::GH1;
+    uint32_t index = pending;
+    if (index == none) {
+        index = closest(time.sample);
+        if (index < next) {
+            if (gh1 || next == lane.count) {
+                miss(next < lane.count ? next : none, time.sample, false);
+                return;
+            }
+            index = next;
+        }
+        if (index >= lane.count) return;
+        const int64_t delta = time.sample - lane.gems[index].sample;
+        if (delta < -slop || delta > slop) {
+            miss(index, time.sample, false);
+            return;
+        }
+        chord = 0;
+    }
+
+    const uint8_t required = lane.gems[index].frets;
+    // GH1 permits holding one chord fret and pressing its partner again.
+    // GH2 collects down edges within the chord window, even across releases.
+    chord = gh1 ? held : uint8_t(chord | pressed);
+    if (gh1 ? matches(chord, required) : chord == required) {
+        hit(index, time, false);
+    } else if (!(required & (required - 1)) || (!gh1 && (chord & ~required))) {
+        pending = none;
+        miss(index, time.sample, false);
+    } else if (pending == none) {
+        pending = index;
+        expires = time.sample + grace;
+        pendingAfterHammer = false;
     }
 }
 
