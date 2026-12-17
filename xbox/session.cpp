@@ -1,4 +1,5 @@
 #include "session.h"
+#include <string.h>
 
 namespace ghx {
 
@@ -9,6 +10,14 @@ void Session::receive(void* context, const Decision& decision) {
 
 void Session::judge(uint8_t seat, const Decision& decision) {
     const Setup& setup = set->config();
+    if (decision.verdict == Verdict::Strum || decision.verdict == Verdict::Hammer) {
+        const unsigned i = decision.index;
+        set->hits[seat][i >> 3] |= uint8_t(1u << (i & 7));
+        const auto frets = set->seats()[seat].lane.gems[i].frets;
+        const int64_t time = decision.sample - setup.player[seat].syncSamples;
+        for (unsigned j = 0; j < 5; ++j)
+            if (frets & (1u << j)) strikes[seat][j] = time < 0 ? 0 : uint32_t(time);
+    }
     if (setup.hasMeter() && !meter.failed) {
         const auto& rules = setup.crowd;
         const auto& delta = rules.player[seat];
@@ -84,6 +93,9 @@ bool Session::restart() {
     if (!set) return false;
     earned = {};
     if (running) finish(Phase::Idle);
+    memset(strikes, 0xff, sizeof(strikes));
+    for (unsigned i = 0; i < set->config().count(); ++i)
+        memset(set->hits[i], 0, (set->seats()[i].lane.count + 7) / 8);
     pads.poll();
     if (!connected()) return fail(Phase::ControllerLost);
     const Setup& setup = set->config();
@@ -235,6 +247,11 @@ Phase Session::update() {
     }
     finish(Phase::Results);
     return state;
+}
+
+bool Session::hit(uint8_t seat, uint32_t index) const {
+    return set && seat < set->config().count() && index < set->seats()[seat].lane.count &&
+           (set->hits[seat][index >> 3] & (1u << (index & 7)));
 }
 
 const SongResult* Session::result(uint8_t seat) const {

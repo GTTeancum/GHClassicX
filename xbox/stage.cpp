@@ -104,16 +104,29 @@ bool Stage::beginFrame(unsigned w, unsigned h, uint32_t argb) {
 }
 
 bool Stage::draw(const Lens& lens, const Lighting& lights, const Program (&programs)[5],
-                 DrawStats& stats, const int8_t* visibility) const {
+                 DrawStats& stats, const int8_t* visibility,
+                 const Placement* placements, unsigned count) const {
     if (!loaded || !lens.width || !lens.height || lens.x >= width || lens.y >= height ||
         lens.width > width - lens.x || lens.height > height - lens.y) return false;
     View view{};
     motion.view(view);
     view.visibility = visibility;
+    view.placements = placements;
+    view.placementCount = count;
     Camera camera{};
     const float aspect = (float(lens.height) / height) / (float(lens.width) / width) * lens.yRatio;
     if (!project(view, camera, lens, aspect)) return false;
     window(lens.x, lens.y, lens.width, lens.height);
+    if (placements) {
+        // Isolate track depth and the highway stencil bit from the venue
+        // and the other player. Preserve the colour under the overlay.
+        auto* p = pb_begin();
+        p = pb_push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL,
+                     lens.x | ((lens.x + lens.width - 1) << 16),
+                     lens.y | ((lens.y + lens.height - 1) << 16));
+        p = pb_push1(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0);
+        pb_end(pb_push1(p, NV097_CLEAR_SURFACE, 3));
+    }
     return surfaces.draw(geometry, view, camera, motion.palettes(), motion.skinCount(),
                          programs, lights, stats);
 }

@@ -88,7 +88,7 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
     for (unsigned i = 0; i < h.draws; ++i) {
         const Instance& d = instances[i];
         if (d.geometry >= h.ranges || d.node >= limits.nodes || d.material >= limits.materials ||
-            d.skin > limits.skins || d.showing > 1) return false;
+            d.skin > limits.skins || d.showing > 2 || (d.showing == 2 && d.skin)) return false;
     }
     base = data;
     draws = h.draws;
@@ -99,33 +99,28 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
 void Geometry::submit(const MeshRange& range) const {
     const uint32_t vertex = address + range.vertices;
     auto* p = pb_begin();
-    constexpr unsigned format = NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F;
-    pb_push(p++, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16);
-    for (unsigned i = 0; i < 16; ++i) {
-        const unsigned size = i == 0 || i == 2 ? 3 : i == 3 ? 4 : i == 9 ? 2 : 0;
-        *p++ = format | (size << 4) | (size ? stride << 8 : 0);
-    }
     constexpr unsigned offset = NV097_SET_VERTEX_DATA_ARRAY_OFFSET;
     p = pb_push1(p, offset, vertex);
     p = pb_push2(p, offset + 8, vertex + 12, vertex + 24);
     p = pb_push1(p, offset + 36, vertex + 40);
     p = pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
-    pb_end(p);
-
-    // Stock pbkit permits 128 DWORDs per pb_begin/pb_end pair. Keep
-    // each non-incrementing element packet below that limit.
+    // Small groups fit in one 128-DWORD packet including offsets (7),
+    // begin/end (4), element header (1) and optional odd index (2).
     const auto* indices = base + range.indices;
     unsigned pairs = range.indexCount / 2;
+    unsigned available = 112;
     while (pairs) {
-        const unsigned n = pairs > 126 ? 126 : pairs;
-        p = pb_begin();
+        const unsigned n = pairs > available ? available : pairs;
         pb_push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
         memcpy(p, indices, n * 4);
-        pb_end(p + n);
+        p += n;
         indices += n * 4;
         pairs -= n;
+        if (!pairs) break;
+        pb_end(p);
+        p = pb_begin();
+        available = 122;
     }
-    p = pb_begin();
     if (range.indexCount & 1)
         p = pb_push1(p, NV097_ARRAY_ELEMENT32, *reinterpret_cast<const uint16_t*>(indices));
     pb_end(pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END));
@@ -134,8 +129,45 @@ void Geometry::submit(const MeshRange& range) const {
 bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats) const {
     stats = {};
     if (!draws || !bind || !view.world || view.nodeCount < nodes) return false;
+    // Vertex layout is identical across the entire scene and track templates.
+    auto* formats = pb_begin();
+    pb_push(formats++, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16);
+    for (unsigned i = 0; i < 16; ++i) {
+        const unsigned size = i == 0 || i == 2 ? 3 : i == 3 ? 4 : i == 9 ? 2 : 0;
+        *formats++ = NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F | (size << 4) | (size ? stride << 8 : 0);
+    }
+    pb_end(formats);
+    if (view.placements) {
+        // Rigid templates share the original vertex buffers and pass order.
+        // Place the already evaluated group relative to its authored origin.
+        for (unsigned i = 0; i < view.placementCount; ++i) {
+            const auto& p = view.placements[i];
+            if (p.group.first >= draws || !p.group.count || p.group.count > draws - p.group.first)
+                return false;
+            for (unsigned j = 0; j < p.group.count; ++j) {
+                const auto& d = instances[p.group.first + j];
+                if (d.skin || d.showing != 2) return false;
+                Transform t = view.world[d.node];
+                for (auto& row : t.m) {
+                    row[0] *= p.sx;
+                    row[1] *= p.sy;
+                    row[2] *= p.sz;
+                }
+                t.m[3][0] += p.x;
+                t.m[3][1] += p.y;
+                t.m[3][2] += p.z;
+                if (!bind(context, d, t)) return false;
+                const auto& range = ranges[d.geometry];
+                submit(range);
+                ++stats.draws;
+                stats.triangles += range.indexCount / 3;
+            }
+        }
+        return true;
+    }
     for (unsigned i = 0; i < draws; ++i) {
         const auto& d = instances[i];
+        if (d.showing == 2) continue;
         const int showing = view.visibility ? view.visibility[d.node] : -1;
         if (!(showing < 0 ? d.showing : showing != 0)) {
             ++stats.hidden;

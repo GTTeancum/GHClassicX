@@ -49,6 +49,8 @@ public:
         return next == lane.count && pending == none && !performance.holding();
     }
     const Streak& stats() const { return streak; }
+    uint8_t frets() const { return held; }
+    const Gem* sustain() const { return performance.heldGem(); }
 
 private:
     static constexpr uint32_t none = 0xffffffffu;

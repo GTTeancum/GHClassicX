@@ -50,6 +50,7 @@ public:
     void activate();
     const PerformanceState& state() const { return result; }
     bool holding() const { return sustain != nullptr; }
+    const Gem* heldGem() const { return sustain; }
 
 private:
     const Chart* chart = nullptr;

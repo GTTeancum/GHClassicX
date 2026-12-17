@@ -178,20 +178,17 @@ bool Materials::animate(uint32_t id, uint32_t image, Vector color, const float (
     return true;
 }
 
-bool Materials::bind(void* context, const Instance& instance, Surface& s) {
+bool Materials::bind(void* context, uint32_t material, Surface& s) {
     auto& state = *static_cast<Binding*>(context);
     const auto& bank = state.bank;
-    if (instance.material >= bank.passes) return false;
-    const Pass& m = bank.records[instance.material];
+    if (material >= bank.passes) return false;
+    const Pass& m = bank.records[material];
     const Image* t = m.texture == UINT32_MAX ? nullptr : bank.images + m.texture;
-    if (state.last != instance.material) {
-        auto* p = pb_begin();
-        sample(p, t, bank.address, m.flags);
-        combine(p, t != nullptr, m.flags);
-        raster(p, m);
-        pb_end(p);
-        state.last = instance.material;
-    }
+    auto* p = pb_begin();
+    sample(p, t, bank.address, m.flags);
+    combine(p, t != nullptr, m.flags);
+    raster(p, m);
+    pb_end(p);
     const float u = t ? float(t->width) / t->allocatedWidth : 1;
     const float v = t ? float(t->height) / t->allocatedHeight : 1;
     s.u = {u * m.uv[0], u * m.uv[2], u * m.uv[4], 0};

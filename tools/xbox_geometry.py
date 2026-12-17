@@ -138,14 +138,14 @@ def bounds(vertices, indices):
     return lo + hi
 
 
-def geometry(meshes, order, nodes, materials, skins):
+def geometry(meshes, order, nodes, materials, skins, templates=None):
     """Compile a directory using resolved zero-based node/material/skin IDs.
 
     order comes from the authored draw hierarchy and may repeat objects.
     Bone palettes belong to instances, independent of shared vertex storage.
     """
     unique, ranges, draws = {}, [], []
-    for name in order:
+    def append(name, template=False):
         mesh = owner = meshes[name]
         seen = {name}
         key = name
@@ -156,7 +156,7 @@ def geometry(meshes, order, nodes, materials, skins):
             seen.add(key)
             owner = meshes[key]
         if not owner.indices and not owner.vertices:
-            continue  # transform-only node
+            return  # transform-only node
         data = owner.vertices, owner.indices
         if data not in unique:
             unique[data] = len(ranges)
@@ -170,7 +170,18 @@ def geometry(meshes, order, nodes, materials, skins):
         if not passes:
             raise ValueError("empty material pass list")
         for material in passes:
-            draws.append((unique[data], nodes[name], material, skin, mesh.showing))
+            draws.append((unique[data], nodes[name], material, skin, 2 if template else mesh.showing))
+    for name in order:
+        append(name)
+    groups = {}
+    if templates is not None:
+        for role, names in templates.items():
+            first = len(draws)
+            for name in names:
+                append(name, True)
+            if len(draws) == first or any(d[3] for d in draws[first:]):
+                raise ValueError("empty or skinned rigid template")
+            groups[role] = (first, len(draws) - first)
     if not draws:
         raise ValueError("empty scene")
     draw_at = HEADER.size + len(ranges) * RANGE.size
@@ -190,4 +201,4 @@ def geometry(meshes, order, nodes, materials, skins):
     HEADER.pack_into(raw, 0, b"GXG1", len(raw), len(ranges), len(draws),
                      draw_at, VERTEX.size, RANGE.size, 0)
     pack_into("<I", raw, 28, crc32(raw))
-    return bytes(raw)
+    return bytes(raw) if templates is None else (bytes(raw), groups)

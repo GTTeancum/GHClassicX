@@ -57,6 +57,8 @@ public:
     const Streak& stats(uint8_t seat) const { return guitars[seat].stats(); }
     const Event* nextCue() { return cues.nextThrough(position()); }
     const PerformanceState& performance(uint8_t seat) const { return guitars[seat].state(); }
+    uint8_t frets(uint8_t seat) const { return guitars[seat].frets(); }
+    const Gem* sustain(uint8_t seat) const { return guitars[seat].sustain(); }
     // Called only after the song's end event. Practice jumps invalidate a
     // full-song result. The caller decides which modes may save results.
     bool result(uint8_t seat, SongResult& out) const;

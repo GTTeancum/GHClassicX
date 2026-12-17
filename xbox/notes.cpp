@@ -118,6 +118,11 @@ LoadResult loadLane(const Chart& chart, Part part, Difficulty difficulty,
         if (g) return LoadResult::InvalidNotes;
     if (!count) return LoadResult::Empty;
     if (phraseLast) phraseLast->flags |= Gem::Last;
+    uint32_t through = 0;
+    for (unsigned i = 0; i < count; ++i) {
+        if (arena[i].endSample > through) through = arena[i].endSample;
+        arena[i].through = through;
+    }
     out = {arena, count};
     return LoadResult::Ready;
 }
@@ -127,6 +132,16 @@ uint32_t Lane::lowerBound(uint32_t sample) const {
     while (first < end) {
         const uint32_t mid = first + (end - first) / 2;
         if (gems[mid].sample < sample) first = mid + 1;
+        else end = mid;
+    }
+    return first;
+}
+
+uint32_t Lane::firstVisible(uint32_t sample) const {
+    uint32_t first = 0, end = count;
+    while (first < end) {
+        const uint32_t mid = first + (end - first) / 2;
+        if (gems[mid].through < sample) first = mid + 1;
         else end = mid;
     }
     return first;

@@ -63,6 +63,10 @@ public:
     const CrowdState& crowd() const { return meter; }
     const Award& award() const { return earned; }
     const SongResult* result(uint8_t seat) const;
+    uint32_t startSample() const { return from; }
+    uint32_t endSample() const { return until; }
+    bool hit(uint8_t seat, uint32_t index) const;
+    uint32_t strike(uint8_t seat, unsigned fret) const { return strikes[seat][fret]; }
 private:
     Controllers& pads;
     SongAudio& audio;
@@ -73,6 +77,7 @@ private:
     Award earned{};
     Song playback{};
     SongResult results[2]{};
+    uint32_t strikes[2][5]{};
     struct Listener { Session* session; uint8_t seat; };
     Listener listeners[2]{};
     CrowdState meter{};

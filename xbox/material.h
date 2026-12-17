@@ -39,9 +39,8 @@ private:
     struct Binding {
         const Materials& bank;
         const Lighting& lights;
-        uint32_t last = UINT32_MAX;
     };
-    static bool bind(void* context, const Instance& instance, Surface& surface);
+    static bool bind(void* context, uint32_t material, Surface& surface);
     bool valid(const Pass& pass) const;
     const Image* images = nullptr;
     Pass* records = nullptr;

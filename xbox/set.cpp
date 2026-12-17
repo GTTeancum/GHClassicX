@@ -32,6 +32,7 @@ bool sameLane(const PlayerSetup& a, const PlayerSetup& b) {
 }
 
 bool selectable(const Setup& config) {
+    if (!config.easySpeed || !config.hardSpeed) return false;
     if (!config.rate.numerator || !config.rate.denominator || config.mode > Mode::Coop) return false;
     if (config.hasMeter() && !config.crowd.valid(config.count())) return false;
     for (unsigned i = 0; i < config.count(); ++i) {
@@ -45,7 +46,7 @@ bool selectable(const Setup& config) {
 
 SetError Set::load(const char* path, uint32_t offset, uint32_t bytes,
                    void* storage, uint32_t capacity, const Setup& config) {
-    residentBytes = sections = finish = 0;
+    residentBytes = sections = finish = lines = 0;
     markers = nullptr;
     source = {};
     if (!selectable(config)) return SetError::InvalidSetup;
@@ -117,6 +118,49 @@ SetError Set::index(void* storage, uint32_t capacity, uint32_t bytes) {
         if (lane.gems[lane.count - 1].sample > finish) return SetError::InvalidNotes;
         const uint8_t mask = setup.mode == Mode::FaceOff ? uint8_t(1u << i) : 3;
         players[i] = {lane, p.rules, p.sink, p.syncSamples, mask, p.scoring};
+    }
+    // Generate beat lines once. The integral clock is in 1/256 ticks so
+    // signatures with a denominator up to 256 do not lose fractional ticks.
+    grid = reinterpret_cast<Beat*>(base + used);
+    const uint64_t denominator = uint64_t(source.division) * 256 * 125;
+    uint64_t next = 0, anchor = 0, elapsed = 0, step = source.division * 256u;
+    uint32_t tempo = 500000, numerator = 4, beat = 0;
+    for (uint32_t i = 0; i <= source.count; ++i) {
+        const Event* e = i < source.count ? source.events + i : nullptr;
+        if (e && (e->track || e->status != 255 || (e->meta != 81 && e->meta != 88))) continue;
+        const uint64_t boundary = e ? uint64_t(e->tick) * 256 : UINT64_MAX;
+        while (next < boundary) {
+            const uint64_t units = elapsed + (next - anchor) * tempo;
+            // 48000/1000000 reduces to 6/125. Avoid overflow on long songs.
+            if (units > (UINT64_MAX - denominator / 2) / 6) return SetError::Chart;
+            const uint64_t sample = (units * 6 + denominator / 2) / denominator;
+            if (sample >= finish) break;
+            if (capacity - used < sizeof(Beat)) return SetError::Capacity;
+            grid[lines++] = {uint32_t(sample), !beat};
+            used += sizeof(Beat);
+            next += step;
+            beat = (beat + 1) % numerator;
+        }
+        if (!e || e->sample >= finish) break;
+        elapsed += (boundary - anchor) * tempo;
+        anchor = boundary;
+        uint32_t size;
+        const auto* p = source.payload(*e, size);
+        if (e->meta == 81 && size >= 3) {
+            const unsigned value = (p[0] << 16) | (p[1] << 8) | p[2];
+            if (value) tempo = value;
+        } else if (e->meta == 88 && size >= 2 && p[0] && p[1] <= 8) {
+            numerator = p[0];
+            step = (uint64_t(source.division) * 1024) >> p[1];
+            next = anchor;
+            beat = 0;
+        }
+    }
+    for (unsigned i = 0; i < setup.count(); ++i) {
+        const unsigned size = (players[i].lane.count + 7) / 8;
+        if (size > capacity - used) return SetError::Capacity;
+        hits[i] = base + used;
+        used += size;
     }
     residentBytes = used;
     return SetError::None;

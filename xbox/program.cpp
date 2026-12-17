@@ -42,6 +42,7 @@ struct Pipeline {
     MaterialBind material;
     void* context;
     unsigned resident = 0, active = UINT32_MAX;
+    uint32_t lastMaterial = UINT32_MAX;
 };
 
 bool bind(void* context, const Instance& instance, const Transform& world) {
@@ -49,8 +50,13 @@ bool bind(void* context, const Instance& instance, const Transform& world) {
     if (instance.skin > state.count) return false;
     const Palette* palette = instance.skin ? state.palettes + instance.skin - 1 : nullptr;
     if (palette && (!palette->count || palette->count > 4)) return false;
-    Surface surface{};
-    if (!state.material(state.context, instance, surface)) return false;
+    // Pose and program switches leave the surface constant range intact.
+    if (instance.material != state.lastMaterial) {
+        Surface surface{};
+        if (!state.material(state.context, instance.material, surface)) return false;
+        constants(18, &surface, 12);
+        state.lastMaterial = instance.material;
+    }
     const unsigned bones = uploadPose(world, palette);
     if (state.active != bones) {
         // Keep the rigid program resident alongside the current skin variant.
@@ -62,7 +68,6 @@ bool bind(void* context, const Instance& instance, const Transform& world) {
         pb_end(pb_push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_START, start));
         state.active = bones;
     }
-    constants(18, &surface, 12);
     return true;
 }
 }

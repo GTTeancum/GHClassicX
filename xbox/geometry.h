@@ -17,11 +17,19 @@ struct Instance {
 static_assert(sizeof(MeshRange) == 40 && sizeof(Instance) == 20);
 
 struct SceneLimits { uint32_t nodes, materials, skins; };
+struct Group { uint32_t first, count; };
+struct Placement {
+    Group group;
+    float x, y, z;
+    float sx = 1, sy = 1, sz = 1;
+};
 struct View {
     Plane planes[6]; // inward-facing world planes
     const Transform* world;
     const int8_t* visibility; // by node, -1 inherits authored state
     uint32_t nodeCount;
+    const Placement* placements = nullptr;
+    unsigned placementCount = 0;
 };
 struct DrawStats { uint32_t hidden, culled, draws, triangles; };
 

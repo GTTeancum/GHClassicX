@@ -18,14 +18,16 @@ struct Rules {
 struct Gem {
     uint32_t sample, tick, endSample, endTick;
     uint8_t frets, seats, flags;
+    uint32_t through = 0; // maximum tail endpoint up to and including this chord
     enum : uint8_t { Hopo = 1, Star = 2, First = 4, Last = 8 };
 };
-static_assert(sizeof(Gem) == 20);
+static_assert(sizeof(Gem) == 24);
 
 struct Lane {
     const Gem* gems;
     uint32_t count;
     uint32_t lowerBound(uint32_t sample) const;
+    uint32_t firstVisible(uint32_t sample) const;
 };
 
 enum class LoadResult { Ready, MissingPart, Empty, Capacity, InvalidNotes };
