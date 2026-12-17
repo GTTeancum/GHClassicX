@@ -1,0 +1,45 @@
+#pragma once
+
+#include <stdint.h>
+
+namespace ghx {
+// Milo row vectors. Rows 0..2 are the axes and row 3 is translation.
+struct Transform { float m[4][3]; };
+struct Plane { float n[3], d; };
+struct Bounds { float low[3], high[3]; };
+struct MeshRange {
+    uint32_t vertices, vertexCount, indices, indexCount;
+    Bounds bounds;
+};
+struct Instance {
+    uint32_t geometry, node, material, skin, showing;
+};
+static_assert(sizeof(MeshRange) == 40 && sizeof(Instance) == 20);
+
+struct SceneLimits { uint32_t nodes, materials, skins; };
+struct View {
+    Plane planes[6]; // inward-facing world planes
+    const Transform* world;
+    const int8_t* visibility; // by node, -1 inherits authored state
+    uint32_t nodeCount;
+};
+struct DrawStats { uint32_t hidden, culled, draws, triangles; };
+
+class Geometry {
+public:
+    // Load into a contiguous GPU-visible scene arena. The application
+    // retains this memory through completion of the final GPU reference.
+    bool load(const char* path, uint32_t offset, uint32_t bytes, void* storage,
+              uint32_t capacity, SceneLimits limits);
+    using Bind = bool (*)(void*, const Instance&, const Transform&);
+    // Binder selects material, shader and transform constants for this draw.
+    bool draw(const View& view, Bind bind, void* context, DrawStats& stats) const;
+    uint32_t count() const { return draws; }
+private:
+    const uint8_t* base = nullptr;
+    const MeshRange* ranges = nullptr;
+    const Instance* instances = nullptr;
+    uint32_t address = 0, draws = 0, nodes = 0;
+    void submit(const MeshRange& range) const;
+};
+} // namespace ghx

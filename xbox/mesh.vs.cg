@@ -1,0 +1,64 @@
+// vp20 variants BONES=0..4. c0..11 hold affine transforms by column.
+// c12..15 project world coordinates, c16..17 map to the active viewport.
+// c18..19 animate UVs, c20 tints, c21 is ambient, c22..24 are packed
+// light directions and c25..28 are their respective diffuse intensities.
+#ifndef BONES
+#define BONES 0
+#endif
+
+struct Input {
+    float4 position : POSITION;
+    float3 normal : NORMAL;
+    float4 color : DIFFUSE;
+    float2 tex : TEXCOORD0;
+};
+struct Output {
+    float4 position : POSITION;
+    float4 color : COLOR0;
+    float4 tex : TEXCOORD0;
+};
+
+float3 point(float4 p, float4 x, float4 y, float4 z) {
+    return float3(dot(p,x), dot(p,y), dot(p,z));
+}
+float3 direction(float3 n, float4 x, float4 y, float4 z) {
+    return float3(dot(n,x.xyz), dot(n,y.xyz), dot(n,z.xyz));
+}
+
+Output main(Input v, uniform float4 k[29] : C0) {
+    Output o;
+    float3 p = point(v.position,k[0],k[1],k[2]);
+    float3 n = direction(v.normal,k[0],k[1],k[2]);
+    float4 tint = k[20];
+#if BONES == 0
+    tint *= v.color;
+#else
+    float4 w = v.color;
+    p = p*w.x + point(v.position,k[3],k[4],k[5])*w.y
+              + point(v.position,k[6],k[7],k[8])*w.z
+              + point(v.position,k[9],k[10],k[11])*w.w;
+#if BONES == 4
+    n = normalize(n*w.x + direction(v.normal,k[3],k[4],k[5])*w.y
+                        + direction(v.normal,k[6],k[7],k[8])*w.z
+                        + direction(v.normal,k[9],k[10],k[11])*w.w);
+#elif BONES == 3
+    n = lerp(n, direction(v.normal,k[3],k[4],k[5]), step(w.x,w.y));
+    n = lerp(direction(v.normal,k[6],k[7],k[8]), n, step(w.z,max(w.x,w.y)));
+#elif BONES == 2
+    // Retail takes Z from the second bone even when X and Y use the first.
+    float3 xy = float3(v.normal.xy,0.0);
+    float3 z = float3(v.normal.z*k[3].z,v.normal.z*k[4].z,v.normal.z*k[5].z);
+    n = lerp(direction(xy,k[0],k[1],k[2])+z,
+             direction(v.normal,k[3],k[4],k[5]), step(w.x,w.y));
+#endif
+#endif
+    float4 clipPos = p.x*k[12] + p.y*k[13] + p.z*k[14] + k[15];
+    o.position.xyz = clipPos.xyz * (1.0/clipPos.w) * k[16].xyz + k[17].xyz;
+    o.position.w = clipPos.w;
+    float4 light = max(n.x*k[22] + n.y*k[23] + n.z*k[24],0.0);
+    float4 lit = k[21] + light.x*k[25] + light.y*k[26] + light.z*k[27] + light.w*k[28];
+    o.color = float4(tint.rgb * lit.rgb, tint.a);
+    float3 uv = float3(v.tex,1.0);
+    o.tex = float4(dot(uv,k[18].xyz),dot(uv,k[19].xyz),0.0,1.0);
+    return o;
+}

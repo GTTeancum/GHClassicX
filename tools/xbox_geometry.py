@@ -1,0 +1,182 @@
+"""Convert Milo mesh bodies into shared NV2A vertex and index ranges."""
+
+from dataclasses import dataclass
+from math import isfinite
+from struct import Struct, pack_into, unpack_from, iter_unpack
+from zlib import crc32
+
+
+HEADER = Struct("<4s7I")
+RANGE = Struct("<4I6f")
+DRAW = Struct("<5I")
+VERTEX = Struct("<12f")
+LIMIT = 6 * 1024 * 1024
+
+
+class Reader:
+    def __init__(self, body):
+        self.body = body
+        self.at = 0
+
+    def take(self, size):
+        start = self.at
+        self.at += size
+        if self.at > len(self.body):
+            raise ValueError("truncated mesh")
+        return self.body[start:self.at]
+
+    def word(self):
+        return int.from_bytes(self.take(4), "little")
+
+    def string(self):
+        return self.take(self.word())
+
+    def names(self):
+        return tuple(self.string() for _ in range(self.word()))
+
+    def array(self, depth=0):
+        if depth >= 64:
+            raise ValueError("excessive mesh property nesting")
+        for _ in range(unpack_from("<H", self.take(6))[0]):
+            kind = self.word()
+            if kind in (16, 17, 19):
+                self.array(depth + 1)
+            elif kind in (0, 1):
+                self.take(4)
+            elif kind in (4, 5, 18):
+                self.string()
+            else:
+                raise ValueError(f"unknown property node {kind}")
+
+
+@dataclass(frozen=True)
+class Mesh:
+    local: tuple
+    world: tuple
+    children: tuple
+    constraint: int
+    target: bytes
+    preserve_scale: int
+    parent: bytes
+    showing: bool
+    draws: tuple
+    draw_order: float
+    material: bytes
+    owner: bytes
+    vertices: bytes
+    indices: bytes
+    bone_data: bytes
+
+
+def read_mesh(body: bytes) -> Mesh:
+    """Read Mesh 25/28. Keep object references in their original byte encoding."""
+    r = Reader(body)
+    rev = r.word()
+    if rev == 28:
+        r.word()
+        r.string()
+        if r.take(1)[0]:
+            r.array()
+    elif rev != 25:
+        raise ValueError(f"unsupported mesh revision {rev}")
+    trans = r.word()
+    if trans not in (8, 9):
+        raise ValueError(f"unsupported transform revision {trans}")
+    local, world = VERTEX.unpack(r.take(48)), VERTEX.unpack(r.take(48))
+    if not all(map(isfinite, local + world)):
+        raise ValueError("invalid mesh transform")
+    children = r.names() if trans == 8 else ()
+    constraint, target, scale, parent = r.word(), r.string(), r.take(1)[0], r.string()
+    draw = r.word()
+    if draw not in (1, 3):
+        raise ValueError(f"unsupported draw revision {draw}")
+    showing = bool(r.take(1)[0])
+    draws = r.names() if draw == 1 else ()
+    r.take(16)  # recompute bounds from the actual geometry
+    draw_order = unpack_from("<f", r.take(4))[0] if draw == 3 else 0.0
+    if not isfinite(draw_order):
+        raise ValueError("invalid draw order")
+    material, owner = r.string(), r.string()
+    r.take(8)
+    if r.take(1)[0]:
+        raise ValueError("BSP mesh requires tree decoding")
+    vertices = r.take(r.word() * VERTEX.size)
+    faces = r.word()
+    indices = r.take(faces * 6)
+    groups = r.take(r.word())
+    if groups and sum(groups) != faces:
+        raise ValueError("invalid face groups")
+    # A null bone reference precedes the optional strip cache. The Xbox
+    # uses the original faces. Preserve nonempty bindings for rig resolution.
+    bone_data = body[r.at:]
+    if len(bone_data) < 4:
+        raise ValueError("missing bone reference")
+    if not unpack_from("<I", bone_data)[0]:
+        bone_data = b""
+    return Mesh(local, world, children, constraint, target, scale, parent,
+                showing, draws, draw_order, material, owner, vertices, indices, bone_data)
+
+
+def bounds(vertices, indices):
+    count = len(vertices) // VERTEX.size
+    if not 0 < count <= 65536 or not indices or len(indices) % 6:
+        raise ValueError("invalid triangle list")
+    if any(i >= count for i, in iter_unpack("<H", indices)):
+        raise ValueError("face outside vertex range")
+    lo, hi = [float("inf")] * 3, [-float("inf")] * 3
+    for v in VERTEX.iter_unpack(vertices):
+        if not all(map(isfinite, v)):
+            raise ValueError("nonfinite vertex")
+        for axis in range(3):
+            lo[axis] = min(lo[axis], v[axis])
+            hi[axis] = max(hi[axis], v[axis])
+    return lo + hi
+
+
+def geometry(meshes, order, nodes, materials, skins):
+    """Compile a directory using resolved zero-based node/material/skin IDs.
+
+    order comes from the authored draw hierarchy and may repeat objects.
+    Bone palettes belong to instances, independent of shared vertex storage.
+    """
+    unique, ranges, draws = {}, [], []
+    for name in order:
+        mesh = owner = meshes[name]
+        seen = {name}
+        key = name
+        while owner.owner and owner.owner != key:
+            key = owner.owner
+            if key in seen:
+                raise ValueError("cyclic geometry owner")
+            seen.add(key)
+            owner = meshes[key]
+        if not owner.indices and not owner.vertices:
+            continue  # transform-only node
+        data = owner.vertices, owner.indices
+        if data not in unique:
+            unique[data] = len(ranges)
+            ranges.append((*data, bounds(*data)))
+        skin = skins[name] + 1 if mesh.bone_data else 0
+        if mesh.bone_data and skin <= 0:
+            raise ValueError("unresolved skin")
+        draws.append((unique[data], nodes[name], materials[mesh.material], skin, mesh.showing))
+    if not draws:
+        raise ValueError("empty scene")
+    draw_at = HEADER.size + len(ranges) * RANGE.size
+    raw = bytearray(draw_at + len(draws) * DRAW.size)
+    for i, draw in enumerate(draws):
+        DRAW.pack_into(raw, draw_at + i * DRAW.size, *draw)
+    for i, (vertices, indices, box) in enumerate(ranges):
+        raw.extend(bytes(-len(raw) % 64))
+        start = len(raw)
+        raw.extend(vertices)
+        index_at = len(raw)
+        raw.extend(indices)
+        RANGE.pack_into(raw, HEADER.size + i * RANGE.size, start, len(vertices) // 48,
+                        index_at, len(indices) // 2, *box)
+        if len(raw) > LIMIT:
+            raise ValueError("scene exceeds resident geometry budget")
+    HEADER.pack_into(raw, 0, b"GXG1", len(raw), len(ranges), len(draws),
+                     draw_at, VERTEX.size, RANGE.size, 0)
+    pack_into("<I", raw, 28, crc32(raw))
+    return bytes(raw)
