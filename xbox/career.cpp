@@ -73,12 +73,17 @@ bool Career::open(unsigned venue, unsigned d) const {
 
 bool Career::allows(uint64_t song, Engine engine, Difficulty difficulty) const {
     const int index = lookup(song);
-    if (index < 0 || engine != band->engine || difficulty > Difficulty::Expert) return false;
+    return index >= 0 && engine == band->engine && access(index, difficulty) == Access::Playable;
+}
+
+Access Career::access(uint16_t index, Difficulty difficulty) const {
+    if (!plan || index >= plan->songCount || difficulty > Difficulty::Expert) return Access::Hidden;
     const unsigned d = unsigned(difficulty), t = tierOf(*plan, index);
-    if (!open(t, d)) return false;
+    if (!open(t, d)) return Access::Hidden;
     const Venue& v = plan->venues[t];
-    return !plan->encores || !d || index + 1 != v.first + v.count ||
-           passed(t, d) + 1 >= v.required[d];
+    if (plan->encores && d && index + 1 == v.first + v.count && passed(t, d) + 1 < v.required[d])
+        return Access::LockedEncore;
+    return Access::Playable;
 }
 
 bool Career::complete(uint64_t song, Engine engine, Difficulty difficulty,

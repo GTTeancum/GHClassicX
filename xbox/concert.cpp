@@ -24,7 +24,7 @@ LoadError Concert::load(Setup setup, Extent chart, Extent music, unsigned game, 
     Career* career = nullptr;
     saveStatus = saves.prepare(setup, game, slot, career);
     if (saveStatus != SaveStatus::Ok) return LoadError::Save;
-    error = selected.load(chart.path, chart.offset, chart.bytes, chartMemory, chartBytes, setup);
+    error = selected.load(chart.path, chart.offset, chart.bytes, chartMemory, chartBytes, setup, chart.crc);
     if (error != SetError::None) return LoadError::Set;
     if (!bank.open(music.path, music.offset, music.bytes, selected.config(), streamMemory, streamBytes))
         return LoadError::Audio;

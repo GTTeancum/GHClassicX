@@ -1,4 +1,5 @@
 #include "set.h"
+#include "checksum.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -45,7 +46,7 @@ bool selectable(const Setup& config) {
 }
 
 SetError Set::load(const char* path, uint32_t offset, uint32_t bytes,
-                   void* storage, uint32_t capacity, const Setup& config) {
+                   void* storage, uint32_t capacity, const Setup& config, uint32_t chartCrc) {
     residentBytes = sections = finish = lines = 0;
     markers = nullptr;
     source = {};
@@ -59,7 +60,7 @@ SetError Set::load(const char* path, uint32_t offset, uint32_t bytes,
     const bool read = !fseek(file, long(offset), SEEK_SET) && fread(storage, 1, bytes, file) == bytes;
     fclose(file);
     if (!read) return SetError::File;
-    if (!source.bind(storage, bytes)) return SetError::Chart;
+    if (checksum(storage, bytes) != chartCrc || !source.bind(storage, bytes)) return SetError::Chart;
     setup = config;
     const SetError status = index(storage, capacity, bytes);
     if (status != SetError::None) {

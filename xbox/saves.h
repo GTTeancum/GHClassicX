@@ -38,15 +38,21 @@ public:
     bool nameBand(unsigned slot, const char* name);
     bool eraseBand(unsigned slot);
     Access access(unsigned game, uint16_t song, bool allAccess) const;
+    const Band* band(unsigned game, unsigned slot, Engine engine) const;
     // Applies session-only sign-ins to a fresh copy of the menu selection.
     SaveStatus prepare(Setup& setup, unsigned game, unsigned slot, Career*& career);
 private:
+    friend class Catalog;
+    friend class Setlist;
+    bool purchase(unsigned game, unsigned slot, Engine engine, unsigned bonus, uint32_t price);
     static constexpr unsigned maxGames = 4, slots = 8;
     struct Account {
         uint32_t wallet;
         uint8_t started, reserved[3];
     };
     struct Directory {
+        uint64_t lastSong[maxGames];
+        uint32_t campaign, shown;
         Profile people[7];
         char names[slots][32];
         Account accounts[maxGames][slots * 2];

@@ -7,9 +7,10 @@ namespace ghx {
 struct Extent {
     const char* path;
     uint32_t offset, bytes;
+    uint32_t crc = 0;
 };
 
-enum class LoadError : uint8_t { None, Memory, Save, Set, Audio, Session };
+enum class LoadError : uint8_t { None, Memory, Save, Set, Audio, Session, Selection };
 
 // Application lifetime. Session must release the device before the bank
 // closes, and the disk worker must exit before reclaiming scene storage.
@@ -18,8 +19,7 @@ public:
     Concert(Controllers& controllers, StageEvents stage, Saves& storage)
         : saves(storage), audio(bank), session(controllers, audio, stage, storage.records()) {}
     bool initialize() { return audio.initialize(); }
-    LoadError load(Setup setup, Extent chart, Extent music, unsigned game, unsigned slot,
-                   void* chartMemory, uint32_t chartBytes, void* streamMemory, uint32_t streamBytes);
+    const Saves& storage() const { return saves; }
     SaveStatus unload();
     SaveStatus saveError() const { return saveStatus; }
     SaveStatus saveResults();
@@ -29,6 +29,9 @@ public:
     SetError chartError() const { return error; }
     uint32_t emptyPolls() const { return bank.waitingPolls(); }
 private:
+    friend class Catalog;
+    LoadError load(Setup setup, Extent chart, Extent music, unsigned game, unsigned slot,
+                   void* chartMemory, uint32_t chartBytes, void* streamMemory, uint32_t streamBytes);
     Saves& saves;
     SaveStatus saveStatus = SaveStatus::Ok;
     Set selected;

@@ -73,7 +73,7 @@ public:
     Set(const Set&) = delete;
     Set& operator=(const Set&) = delete;
     SetError load(const char* path, uint32_t offset, uint32_t bytes,
-                  void* storage, uint32_t capacity, const Setup& config);
+                  void* storage, uint32_t capacity, const Setup& config, uint32_t chartCrc);
     const Chart& chart() const { return source; }
     const Setup& config() const { return setup; }
     const Seat* seats() const { return players; }

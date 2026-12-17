@@ -68,7 +68,7 @@ struct Saves::Stream {
 };
 
 SaveStatus Saves::scan(unsigned file, uint32_t& sequence, bool load, Stream* copy, bool select) {
-    static_assert(sizeof(Profile) == 40 && sizeof(Directory) == 1048);
+    static_assert(sizeof(Profile) == 40 && sizeof(Directory) == 1088);
     sequence = 0;
     Stream input{CreateFileA(paths[file], GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                              FILE_ATTRIBUTE_NORMAL, nullptr)};
@@ -83,7 +83,7 @@ SaveStatus Saves::scan(unsigned file, uint32_t& sequence, bool load, Stream* cop
     if (h.tag != magic || !h.generation) return SaveStatus::Corrupt;
     unsigned left = unsigned(size.QuadPart) - sizeof(h) - 4;
     Score batch[64];
-    const bool matches = h.version == 1 && h.catalog == catalog && h.historyBytes == length;
+    const bool matches = h.version == 2 && h.catalog == catalog && h.historyBytes == length;
     const unsigned prefix = sizeof(directory) + length;
     if (matches && (left < prefix || (left - prefix) % sizeof(Score))) return SaveStatus::Corrupt;
     if (matches && load) {
@@ -145,7 +145,7 @@ SaveStatus Saves::commit() {
     const unsigned destination = generation ? target : initial;
     Stream output{CreateFileA(paths[destination], GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
                               FILE_ATTRIBUTE_NORMAL, nullptr)};
-    const Header h{magic, 1, generation + 1, catalog, length};
+    const Header h{magic, 2, generation + 1, catalog, length};
     if (output.file == INVALID_HANDLE_VALUE || !output.write(&h, sizeof(h)) ||
         !output.write(&directory, sizeof(directory)) || !output.write(history, length))
         return SaveStatus::Io;

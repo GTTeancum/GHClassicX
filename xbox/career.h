@@ -21,6 +21,7 @@ struct Campaign {
     bool encores;
     uint32_t starting;
     uint32_t stars[4][5]; // incremental payout for each new star
+    uint16_t bonusCount = 0; // store IDs follow the career IDs in songs
     bool valid() const;
 };
 
@@ -38,6 +39,7 @@ struct Band {
     SongHistory* history;
     uint8_t* venuePaid;
     uint16_t songs, venues;
+    uint8_t* purchased = nullptr;
 };
 
 struct Award {
@@ -53,6 +55,7 @@ public:
     // has zeroed history, venuePaid, started and wallet.
     bool bind(const Campaign& campaign, Band& band);
     bool allows(uint64_t song, Engine engine, Difficulty difficulty) const;
+    Access access(uint16_t index, Difficulty difficulty) const;
     bool complete(uint64_t song, Engine engine, Difficulty difficulty,
                   const SongResult& result, Award& award);
     unsigned progress() const;

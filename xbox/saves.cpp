@@ -29,7 +29,8 @@ uint32_t Saves::bytes(const Campaign* plans, unsigned count) {
         if (!plans[g].valid()) return 0;
         for (unsigned j = 0; j < g; ++j)
             if (plans[g].game == plans[j].game) return 0;
-        n += (plans[g].songCount * sizeof(SongHistory) + plans[g].venueCount) * slots * 2;
+        n += (plans[g].songCount * sizeof(SongHistory) + plans[g].venueCount +
+              (plans[g].bonusCount + 7) / 8) * slots * 2;
     }
     return n;
 }
@@ -48,9 +49,9 @@ SaveStatus Saves::open(const Campaign* list, unsigned count, void* arena, unsign
     catalog = 0;
     for (unsigned i = 0; i < games; ++i) {
         const auto& p = plans[i];
-        const uint32_t key[] = {p.game, p.songCount, p.venueCount, p.encores};
+        const uint32_t key[] = {p.game, p.songCount, p.venueCount, p.encores, p.bonusCount};
         catalog = checksum(key, sizeof(key), catalog);
-        catalog = checksum(p.songs, p.songCount * sizeof(*p.songs), catalog);
+        catalog = checksum(p.songs, (p.songCount + p.bonusCount) * sizeof(*p.songs), catalog);
         for (unsigned j = 0; j < p.venueCount; ++j)
             catalog = checksum(&p.venues[j].count, sizeof(uint16_t), catalog);
     }
@@ -99,6 +100,8 @@ bool Saves::restore() {
             for (unsigned j = 0; j < b.venues; ++j)
                 if (at[j] > 15) return false;
             at += b.venues;
+            b.purchased = at;
+            at += (plan.bonusCount + 7) / 8;
             Career check;
             if (!check.bind(plan, b)) return false;
         }
@@ -164,6 +167,7 @@ bool Saves::eraseBand(unsigned slot) {
             b.wallet = b.started = 0;
             memset(b.history, 0, b.songs * sizeof(SongHistory));
             memset(b.venuePaid, 0, b.venues);
+            memset(b.purchased, 0, (plans[game].bonusCount + 7) / 8);
         }
     }
     active = {};
@@ -173,7 +177,33 @@ bool Saves::eraseBand(unsigned slot) {
 
 Access Saves::access(unsigned game, uint16_t song, bool allAccess) const {
     if (!ready || game >= games) return Access::Hidden;
+    const auto& p = plans[game];
+    if (song >= p.songCount) {
+        const unsigned index = song - p.songCount;
+        if (index >= p.bonusCount) return Access::Hidden;
+        if (allAccess) return Access::Playable;
+        for (const auto& b : bands[game])
+            if (b.purchased[index / 8] & (1u << (index % 8))) return Access::Playable;
+        return Access::Hidden;
+    }
     return Career::quickplay(plans[game], bands[game], slots * 2, song, allAccess);
+}
+
+const Band* Saves::band(unsigned game, unsigned slot, Engine engine) const {
+    if (!bandName(slot) || game >= games || engine > Engine::GH2) return nullptr;
+    return &bands[game][slot * 2 + unsigned(engine)];
+}
+
+bool Saves::purchase(unsigned game, unsigned slot, Engine engine, unsigned bonus, uint32_t price) {
+    if (!band(game, slot, engine) || bonus >= plans[game].bonusCount) return false;
+    auto& b = bands[game][slot * 2 + unsigned(engine)];
+    auto& flags = b.purchased[bonus / 8];
+    const unsigned bit = 1u << (bonus % 8);
+    if (b.wallet < price || (flags & bit)) return false;
+    b.wallet -= price;
+    flags |= bit;
+    modified = true;
+    return true;
 }
 
 SaveStatus Saves::prepare(Setup& setup, unsigned game, unsigned slot, Career*& career) {
