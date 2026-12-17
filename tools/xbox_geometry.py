@@ -159,7 +159,13 @@ def geometry(meshes, order, nodes, materials, skins):
         skin = skins[name] + 1 if mesh.bone_data else 0
         if mesh.bone_data and skin <= 0:
             raise ValueError("unresolved skin")
-        draws.append((unique[data], nodes[name], materials[mesh.material], skin, mesh.showing))
+        passes = materials[mesh.material]
+        if isinstance(passes, int):
+            passes = (passes,)
+        if not passes:
+            raise ValueError("empty material pass list")
+        for material in passes:
+            draws.append((unique[data], nodes[name], material, skin, mesh.showing))
     if not draws:
         raise ValueError("empty scene")
     draw_at = HEADER.size + len(ranges) * RANGE.size

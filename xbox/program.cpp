@@ -5,7 +5,7 @@
 
 namespace ghx {
 namespace {
-static_assert(sizeof(Vector) == 16 && sizeof(Camera) == 96 && sizeof(Surface) == 176);
+static_assert(sizeof(Vector) == 16 && sizeof(Camera) == 96 && sizeof(Surface) == 192);
 
 void constants(unsigned first, const void* values, unsigned vectors) {
     const auto* src = static_cast<const uint8_t*>(values);
@@ -62,7 +62,7 @@ bool bind(void* context, const Instance& instance, const Transform& world) {
         pb_end(pb_push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_START, start));
         state.active = bones;
     }
-    constants(18, &surface, 11);
+    constants(18, &surface, 12);
     return true;
 }
 }
@@ -84,7 +84,7 @@ bool drawMeshes(const Geometry& geometry, const View& view, const Camera& camera
     upload(0, programs[0]);
     constants(12, &camera, 6);
     constexpr Vector literals{0, 1, 0, 0};
-    constants(29, &literals, 1);
+    constants(30, &literals, 1);
     Pipeline pipeline{palettes, count, programs, material, context};
     return geometry.draw(view, bind, &pipeline, stats);
 }

@@ -15,6 +15,7 @@ struct Camera {
 struct Surface {
     Vector u, v, tint, ambient;
     Vector lights[3], diffuse[4];
+    Vector mode;
 };
 
 // Select textures, blending and depth state and return current lighting

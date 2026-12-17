@@ -18,7 +18,7 @@ try {
         & (Join-Path $Nxdk 'tools/cg/win/cgc.exe') -profile vp20 "-DBONES=$bones" -o $assembly xbox/mesh.vs.cg
         if ($LASTEXITCODE) { throw "Cg failed for $bones bones" }
         $constants = @(Get-Content -LiteralPath $assembly | Where-Object { $_ -match '^#const ' })
-        if ($constants.Count -ne 1 -or $constants[0].Trim() -ne '#const c[29] = 0 1') {
+        if ($constants.Count -ne 1 -or $constants[0].Trim() -ne '#const c[30] = 0 1') {
             throw "Unexpected compiler constants for $bones bones"
         }
         $words = @(& (Join-Path $Nxdk 'tools/vp20compiler/vp20compiler.exe') $assembly |

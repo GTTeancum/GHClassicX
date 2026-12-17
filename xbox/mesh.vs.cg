@@ -25,14 +25,14 @@ float3 direction(float3 n, float4 x, float4 y, float4 z) {
     return float3(dot(n,x.xyz), dot(n,y.xyz), dot(n,z.xyz));
 }
 
-Output main(Input v, uniform float4 k[29] : C0) {
+Output main(Input v, uniform float4 k[30] : C0) {
     Output o;
     float3 p = point(v.position,k[0],k[1],k[2]);
     float3 n = direction(v.normal,k[0],k[1],k[2]);
-    float4 tint = k[20];
 #if BONES == 0
-    tint *= v.color;
+    float4 vertex = v.color;
 #else
+    float4 vertex = float4(1.0,1.0,1.0,1.0);
     float4 w = v.color;
     p = p*w.x + point(v.position,k[3],k[4],k[5])*w.y
               + point(v.position,k[6],k[7],k[8])*w.z
@@ -56,8 +56,11 @@ Output main(Input v, uniform float4 k[29] : C0) {
     o.position.xyz = clipPos.xyz * (1.0/clipPos.w) * k[16].xyz + k[17].xyz;
     o.position.w = clipPos.w;
     float4 light = max(n.x*k[22] + n.y*k[23] + n.z*k[24],0.0);
-    float4 lit = k[21] + light.x*k[25] + light.y*k[26] + light.z*k[27] + light.w*k[28];
-    o.color = float4(tint.rgb * lit.rgb, tint.a);
+    float4 lit = light.x*k[25] + light.y*k[26] + light.z*k[27] + light.w*k[28];
+    // Prelit and GH1 dynamic vertex colour select independent light scales.
+    float4 base = lerp(k[20],vertex,k[29].x);
+    float3 scale = lerp(k[20].rgb,vertex.rgb,k[29].y);
+    o.color = float4(min(base.rgb*k[21].rgb + lit.rgb*scale,1.0)*k[29].z, base.a);
     float3 uv = float3(v.tex,1.0);
     o.tex = float4(dot(uv,k[18].xyz),dot(uv,k[19].xyz),0.0,1.0);
     return o;
