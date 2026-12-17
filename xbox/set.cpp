@@ -4,6 +4,20 @@
 #include <string.h>
 
 namespace ghx {
+bool CrowdRules::valid(uint8_t count) const {
+    if (!(minimum < lose && lose <= initial && initial <= maximum) || count > 2)
+        return false;
+    const float range = maximum - minimum;
+    if (!(range > 0 && range <= 3.40282346e38f)) return false;
+    for (uint8_t i = 0; i < count; ++i) {
+        const auto& p = player[i];
+        if (!(p.hit > 0 && p.hit <= range && p.poweredHit > 0 && p.poweredHit <= range &&
+              p.miss < 0 && p.miss >= -range && p.pass < 0 && p.pass >= -range))
+            return false;
+    }
+    return true;
+}
+
 namespace {
 bool textIs(const Chart& chart, const Event& event, const char* token) {
     uint32_t size;
@@ -19,6 +33,7 @@ bool sameLane(const PlayerSetup& a, const PlayerSetup& b) {
 
 bool selectable(const Setup& config) {
     if (!config.rate.numerator || !config.rate.denominator || config.mode > Mode::Coop) return false;
+    if (config.hasMeter() && !config.crowd.valid(config.count())) return false;
     for (unsigned i = 0; i < config.count(); ++i) {
         const PlayerSetup& p = config.player[i];
         if (p.port >= 4 || p.difficulty > Difficulty::Expert || p.part > Part::Bass ||

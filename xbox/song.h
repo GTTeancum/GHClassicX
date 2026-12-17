@@ -35,6 +35,7 @@ struct SongResult {
     uint32_t score, baseScore, notes, hits, passed, misses, longestStreak, phrases;
     uint8_t stars;
     bool fullCombo;
+    bool failed = false; // finished after the meter ran out in Quickplay
 };
 
 class Song {

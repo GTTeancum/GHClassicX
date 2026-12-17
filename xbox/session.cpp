@@ -2,6 +2,36 @@
 
 namespace ghx {
 
+void Session::receive(void* context, const Decision& decision) {
+    const auto& listener = *static_cast<const Listener*>(context);
+    listener.session->judge(listener.seat, decision);
+}
+
+void Session::judge(uint8_t seat, const Decision& decision) {
+    const Setup& setup = set->config();
+    if (setup.hasMeter() && !meter.failed) {
+        const auto& rules = setup.crowd;
+        const auto& delta = rules.player[seat];
+        switch (decision.verdict) {
+        case Verdict::Hammer:
+        case Verdict::Strum:
+            meter.value += playback.performance(seat).active ? delta.poweredHit : delta.hit;
+            break;
+        case Verdict::Miss: meter.value += delta.miss; break;
+        case Verdict::Pass: meter.value += delta.pass; break;
+        }
+        if (meter.value > rules.maximum) meter.value = rules.maximum;
+        if (meter.value < rules.minimum) meter.value = rules.minimum;
+        if (meter.value < rules.lose) {
+            meter.failed = true;
+            const int64_t at = decision.sample - setup.player[seat].syncSamples;
+            meter.failedAt = at < 0 ? 0 : uint32_t(at);
+        }
+    }
+    const auto& sink = setup.player[seat].sink;
+    if (sink.emit) sink.emit(sink.context, decision);
+}
+
 bool Session::connected() const {
     if (!set) return false;
     const Setup& setup = set->config();
@@ -10,9 +40,16 @@ bool Session::connected() const {
     return true;
 }
 
-bool Session::begin(const Set& loaded) {
+bool Session::begin(const Set& loaded, Career* active) {
     if (!loaded.used()) return false;
+    const Setup& setup = loaded.config();
+    if (!bests.fits(setup)) return false;
+    const PlayerSetup& lead = setup.player[0];
+    if (setup.mode == Mode::Career &&
+        (!active || !active->allows(setup.songId, lead.rules.engine, lead.difficulty)))
+        return false;
     stop();
+    career = setup.mode == Mode::Career ? active : nullptr;
     set = &loaded;
     from = 0;
     until = set->end();
@@ -38,11 +75,14 @@ void Session::stop() {
     pads.unassign(0);
     pads.unassign(1);
     set = nullptr;
+    career = nullptr;
+    earned = {};
     playback = {};
 }
 
 bool Session::restart() {
     if (!set) return false;
+    earned = {};
     if (running) finish(Phase::Idle);
     pads.poll();
     if (!connected()) return fail(Phase::ControllerLost);
@@ -55,8 +95,11 @@ bool Session::restart() {
     }
     // Prepare both watchers and restore stage state before starting audio.
     Seat players[2]{};
+    meter = {setup.crowd.initial, false, 0};
     for (uint8_t i = 0; i < setup.count(); ++i) {
         players[i] = set->seats()[i];
+        listeners[i] = {this, i};
+        players[i].sink = {&listeners[i], receive};
         // Keep the original gem indices for the highway and hit callbacks.
         // A fret press just before the next section cannot hit its first gem.
         if (until < set->end())
@@ -156,6 +199,10 @@ Phase Session::update() {
     }
     dispatch();
     applyMix();
+    if (meter.failed && !(set->config().mode == Mode::Quickplay && set->config().noFail)) {
+        finish(Phase::Lost);
+        return state;
+    }
     if (playback.position() < until) return state;
     if (set->config().mode == Mode::Practice) {
         finish(Phase::PracticeEnd);
@@ -166,6 +213,23 @@ Phase Session::update() {
             finish(Phase::ChartError);
             return state;
         }
+        results[i].failed = meter.failed;
+    }
+    const Setup& setup = set->config();
+    if (!bests.fits(setup)) {
+        finish(Phase::RecordError);
+        return state;
+    }
+    if (career) {
+        const PlayerSetup& lead = setup.player[0];
+        if (!career->complete(setup.songId, lead.rules.engine, lead.difficulty, results[0], earned)) {
+            finish(Phase::CareerError);
+            return state;
+        }
+    }
+    if (!bests.keep(setup, results)) {
+        finish(Phase::RecordError);
+        return state;
     }
     finish(Phase::Results);
     return state;

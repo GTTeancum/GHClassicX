@@ -1,6 +1,8 @@
 #pragma once
 
 #include "set.h"
+#include "career.h"
+#include "records.h"
 
 namespace ghx {
 
@@ -30,18 +32,25 @@ struct StageEvents {
 };
 
 enum class Phase : uint8_t {
-    Idle, Playing, Paused, ControllerLost, PracticeEnd, Results, AudioError, ChartError
+    Idle, Playing, Paused, ControllerLost, PracticeEnd, Results, Lost, AudioError, ChartError,
+    CareerError, RecordError
+};
+
+struct CrowdState {
+    float value;
+    bool failed;
+    uint32_t failedAt;
 };
 
 // Dependencies are owned by the application and must outlive the session.
 class Session {
 public:
-    Session(Controllers& input, SongAudio& device, StageEvents events)
-        : pads(input), audio(device), stage(events) {}
+    Session(Controllers& input, SongAudio& device, StageEvents events, Records& records)
+        : pads(input), audio(device), stage(events), bests(records) {}
     Session(const Session&) = delete;
     Session& operator=(const Session&) = delete;
     ~Session() { stop(); }
-    bool begin(const Set& loaded);
+    bool begin(const Set& loaded, Career* career = nullptr);
     bool restart();
     bool practice(uint32_t firstSection, uint32_t lastSection, PlaybackRate speed);
     bool resume();
@@ -49,14 +58,24 @@ public:
     Phase update();
     Phase phase() const { return state; }
     const Song& song() const { return playback; }
+    const CrowdState& crowd() const { return meter; }
+    const Award& award() const { return earned; }
     const SongResult* result(uint8_t seat) const;
 private:
     Controllers& pads;
     SongAudio& audio;
     StageEvents stage;
+    Records& bests;
     const Set* set = nullptr;
+    Career* career = nullptr;
+    Award earned{};
     Song playback{};
     SongResult results[2]{};
+    struct Listener { Session* session; uint8_t seat; };
+    Listener listeners[2]{};
+    CrowdState meter{};
+    static void receive(void* context, const Decision& decision);
+    void judge(uint8_t seat, const Decision& decision);
     Phase state = Phase::Idle;
     PlaybackRate rate{};
     uint32_t from = 0, until = 0;

@@ -6,6 +6,18 @@ namespace ghx {
 
 enum class Mode : uint8_t { Career, Quickplay, Practice, FaceOff, ProFaceOff, Coop };
 
+// Co-op uses one meter with per-seat difficulty adjustments. Deltas are
+// expressed in the same units as the installed meter range.
+struct CrowdDeltas {
+    float hit, poweredHit, miss, pass;
+};
+
+struct CrowdRules {
+    float minimum, maximum, initial, lose;
+    CrowdDeltas player[2];
+    bool valid(uint8_t count) const;
+};
+
 struct PlayerSetup {
     Part part;
     Difficulty difficulty;
@@ -15,12 +27,19 @@ struct PlayerSetup {
     int32_t syncSamples;
     uint8_t port;
     Layout layout;
+    uint32_t profile = 0; // zero is the unassigned guest
 };
 
 struct Setup {
     Mode mode;
     PlaybackRate rate;
     PlayerSetup player[2];
+    CrowdRules crowd{};
+    bool noFail = false;
+    uint64_t songId = 0;
+    bool hasMeter() const {
+        return mode == Mode::Career || mode == Mode::Quickplay || mode == Mode::Coop;
+    }
     uint8_t count() const {
         return mode == Mode::FaceOff || mode == Mode::ProFaceOff || mode == Mode::Coop ? 2 : 1;
     }
