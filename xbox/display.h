@@ -65,6 +65,8 @@ public:
     // submit, then the GPU owns it until the display advances past it.
     bool acquire();
     void simulation(const Concert& concert);
+    void menuSample(uint32_t at);
+    bool frameError() { return fail(VideoError::Frame); }
     bool submit(const DrawStats& stats);
     bool playFrame(Concert& concert, Stage& stage, const Program (&programs)[5], GameDraw game);
     bool retire();

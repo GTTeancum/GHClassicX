@@ -45,7 +45,7 @@ bool Setlist::fill(unsigned game) {
         if (!career.bind(plan, view)) return false;
     }
     auto& prefs = saves.directory;
-    unsigned selected = 0, visible = 0;
+    unsigned selected = 0, visible = 0, tier = 0;
     for (unsigned i = 0; i < count; ++i) {
         SongInfo info;
         if (!catalog.describe(saves, {game, i, slot, all}, info)) return false;
@@ -53,7 +53,10 @@ bool Setlist::fill(unsigned game) {
         if (access == Access::Hidden) continue;
         if (mode == Mode::Coop && (!(info.lanes & 0xff) || !(info.lanes & 0xff00))) continue;
         if (shared() && info.id == prefs.lastSong[game]) selected = visible;
-        rows[visible++] = {uint16_t(i), access};
+        while (tier < plan.venueCount && i >= unsigned(plan.venues[tier].first + plan.venues[tier].count))
+            ++tier;
+        const unsigned group = tier + (tier == plan.venueCount && !info.store);
+        rows[visible++] = {uint16_t(i), access, group};
     }
     if (!visible) return false;
     size = visible;

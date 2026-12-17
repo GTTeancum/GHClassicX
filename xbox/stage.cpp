@@ -105,7 +105,8 @@ bool Stage::beginFrame(unsigned w, unsigned h, uint32_t argb) {
 
 bool Stage::draw(const Lens& lens, const Lighting& lights, const Program (&programs)[5],
                  DrawStats& stats, const int8_t* visibility,
-                 const Placement* placements, unsigned count) const {
+                 const Placement* placements, unsigned count,
+                 const Label* labels, unsigned labelCount) const {
     if (!loaded || !lens.width || !lens.height || lens.x >= width || lens.y >= height ||
         lens.width > width - lens.x || lens.height > height - lens.y) return false;
     View view{};
@@ -113,11 +114,13 @@ bool Stage::draw(const Lens& lens, const Lighting& lights, const Program (&progr
     view.visibility = visibility;
     view.placements = placements;
     view.placementCount = count;
+    view.labels = labels;
+    view.labelCount = labelCount;
     Camera camera{};
     const float aspect = (float(lens.height) / height) / (float(lens.width) / width) * lens.yRatio;
     if (!project(view, camera, lens, aspect)) return false;
     window(lens.x, lens.y, lens.width, lens.height);
-    if (placements) {
+    if (placements || labels) {
         // Isolate track depth and the highway stencil bit from the venue
         // and the other player. Preserve the colour under the overlay.
         auto* p = pb_begin();

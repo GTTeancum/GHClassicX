@@ -3,7 +3,7 @@
 #include "catalog.h"
 
 namespace ghx {
-struct ListRow { uint16_t index; Access access; };
+struct ListRow { uint16_t index; Access access; uint32_t tier; };
 
 // The outgoing paper keeps its original rows through the turn animation.
 // The incoming screen calls take() once at the authored transition point.
@@ -20,6 +20,7 @@ public:
     unsigned incoming() const { return next; }
     unsigned count() const { return size; }
     unsigned cursor() const { return at; }
+    unsigned tier(unsigned row) const { return row < size ? rows[row].tier : UINT32_MAX; }
     bool focus(unsigned row);
     bool read(unsigned row, SongInfo& out) const;
     bool selection(Pick& out) const;

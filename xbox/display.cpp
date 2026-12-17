@@ -170,6 +170,13 @@ void Display::simulation(const Concert& concert) {
     }
 }
 
+void Display::menuSample(uint32_t at) {
+    if (!recording) return;
+    next.simulated = KeQueryPerformanceCounter();
+    next.phase = Phase::Idle;
+    next.sample = at;
+}
+
 bool Display::submit(const DrawStats& stats) {
     if (!recording || !next.simulated || failure != VideoError::None) return fail(VideoError::Frame);
     if (!poll()) return false;

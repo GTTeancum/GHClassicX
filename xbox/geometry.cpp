@@ -15,6 +15,35 @@ struct Header {
 };
 static_assert(sizeof(Header) == 32);
 
+// Inline quads are copied to the command stream before the caller reuses
+// the text arena. No GPU-facing allocation or per-glyph state changes.
+void printLabel(const Label& label) {
+    const auto* c = label.color;
+    auto* p = pb_begin();
+    p = pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_QUADS);
+    for (unsigned at = 0; at < label.count;) {
+        const unsigned n = label.count - at > 2 ? 2 : label.count - at;
+        pb_push(p++, 0x40000000u | NV097_INLINE_ARRAY, 48 * n);
+        auto vertex = [&](float x, float z, float u, float v) {
+            const float values[] = {x, 0, z, 0, -1, 0, c[0], c[1], c[2], c[3], u, v};
+            memcpy(p, values, stride);
+            p += 12;
+        };
+        for (unsigned i = 0; i < n; ++i) {
+            const auto& q = label.letters[at++];
+            vertex(q.left, q.top, q.u0, q.v0);
+            vertex(q.right, q.top, q.u1, q.v0);
+            vertex(q.right, q.bottom, q.u1, q.v1);
+            vertex(q.left, q.bottom, q.u0, q.v1);
+        }
+        if (at != label.count) {
+            pb_end(p);
+            p = pb_begin();
+        }
+    }
+    pb_end(pb_push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END));
+}
+
 bool valid(const MeshRange& range, const uint8_t* data, uint32_t start, uint32_t bytes) {
     if (!range.vertexCount || range.vertexCount > 65536 || !range.indexCount ||
         range.indexCount % 3 || range.vertices != ((start + 63) & ~63u) ||
@@ -137,7 +166,8 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
         *formats++ = NV097_SET_VERTEX_DATA_ARRAY_FORMAT_TYPE_F | (size << 4) | (size ? stride << 8 : 0);
     }
     pb_end(formats);
-    if (view.placements) {
+    if (view.placements || view.labels) {
+        if ((view.placementCount && !view.placements) || (view.labelCount && !view.labels)) return false;
         // Rigid templates share the original vertex buffers and pass order.
         // Place the already evaluated group relative to its authored origin.
         for (unsigned i = 0; i < view.placementCount; ++i) {
@@ -162,6 +192,15 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
                 ++stats.draws;
                 stats.triangles += range.indexCount / 3;
             }
+        }
+        for (unsigned i = 0; i < view.labelCount; ++i) {
+            const Label& label = view.labels[i];
+            if (label.node >= view.nodeCount || !label.letters || !label.count) return false;
+            const Instance d{0, label.node, label.material, 0, 1};
+            if (!bind(context, d, view.world[label.node], 1)) return false;
+            printLabel(label);
+            ++stats.draws;
+            stats.triangles += 2 * label.count;
         }
         return true;
     }

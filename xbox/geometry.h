@@ -24,6 +24,16 @@ struct Placement {
     float sx = 1, sy = 1, sz = 1;
     float tileV = 1;
 };
+// Local X/Z coordinates in the animated label node's plane.
+struct Letter {
+    float left, top, right, bottom, u0, v0, u1, v1;
+};
+struct Label {
+    uint32_t node, material;
+    const Letter* letters;
+    unsigned count;
+    float color[4];
+};
 struct View {
     Plane planes[6]; // inward-facing world planes
     const Transform* world;
@@ -31,6 +41,8 @@ struct View {
     uint32_t nodeCount;
     const Placement* placements = nullptr;
     unsigned placementCount = 0;
+    const Label* labels = nullptr;
+    unsigned labelCount = 0;
 };
 struct DrawStats { uint32_t hidden, culled, draws, triangles; };
 
