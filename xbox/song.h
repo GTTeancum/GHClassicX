@@ -49,6 +49,8 @@ public:
     // batch share a poll number even if no video frame was submitted.
     bool update(uint64_t consumed, const Control* controls, uint32_t count);
     uint32_t epoch() const { return generation; }
+    uint32_t inputPoll() const { return poll; }
+    uint64_t consumedFrames() const { return lastDevice; }
     uint8_t playerCount() const { return seats; }
     bool isPaused() const { return paused; }
     uint32_t position() const { return uint32_t(sourceQ32 >> 32); }

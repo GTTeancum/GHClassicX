@@ -21,6 +21,7 @@ public:
                    void* chartMemory, uint32_t chartBytes, void* streamMemory, uint32_t streamBytes);
     void unload();
     Session& play() { return session; }
+    const Session& play() const { return session; }
     const Set* selection() const { return loaded ? &selected : nullptr; }
     SetError chartError() const { return error; }
     uint32_t emptyPolls() const { return bank.waitingPolls(); }

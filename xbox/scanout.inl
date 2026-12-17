@@ -1,0 +1,88 @@
+// Included in the project-local pbkit translation unit. The ISR records
+// the address already programmed BEFORE requesting a change. The DPC
+// independently reads it back and only releases an entry selected by ISR.
+#include "scanout.h"
+
+static volatile uint32_t ghx_tags[3];
+static volatile uint64_t ghx_done[3];
+static volatile uint32_t ghx_head, ghx_tail, ghx_overflow, ghx_enabled;
+static volatile uint32_t ghx_before, ghx_selected, ghx_interrupt;
+static volatile uint64_t ghx_tick;
+static uint32_t ghx_wraps;
+static volatile GhxBlank ghx_events[256];
+
+static void ghx_complete(unsigned index)
+{
+    ghx_done[index] = KeQueryPerformanceCounter();
+}
+
+static void ghx_select(void)
+{
+    const int next = pb_BackBufferNxtVBL;
+    ghx_before = VIDEOREG(PCRTC_START) & 0x03ffffff;
+    ghx_selected = 0;
+    if (!pb_debug_screen_active && pb_BackBufferbReady[next]) {
+        const unsigned index = pb_BackBufferIndex[next];
+        VIDEOREG(PCRTC_START) = pb_FBAddr[index] & 0x03ffffff;
+        ghx_selected = index + 1;
+    }
+    ghx_tick = KeQueryPerformanceCounter();
+    ghx_interrupt = 1;
+}
+
+static int ghx_observe(int next)
+{
+    const unsigned after = VIDEOREG(PCRTC_START) & 0x03ffffff;
+    const unsigned selected = ghx_selected;
+    const int swap = selected && pb_BackBufferbReady[next] &&
+                     pb_BackBufferIndex[next] == selected - 1;
+    if (ghx_enabled) {
+        if (ghx_head - ghx_tail == 256) {
+            ghx_overflow = 1;
+        } else {
+            volatile GhxBlank* b = &ghx_events[ghx_head & 255];
+            b->tick = ghx_interrupt ? ghx_tick : KeQueryPerformanceCounter();
+            b->blank = pb_vbl_counter;
+            b->before = ghx_interrupt ? ghx_before : after;
+            b->after = after;
+            b->selected = swap ? pb_FBAddr[selected - 1] & 0x03ffffff : 0;
+            b->frame = swap ? ghx_tags[selected - 1] : 0;
+            b->completed = swap ? ghx_done[selected - 1] : 0;
+            ++ghx_head;
+        }
+    }
+    ghx_interrupt = ghx_selected = 0;
+    return swap;
+}
+
+void ghx_begin_scanout(GhxBuffers* buffers)
+{
+    const KIRQL level = KeRaiseIrqlToDpcLevel();
+    buffers->front = pb_FBAddr[0] & 0x03ffffff;
+    buffers->depthPitch = pb_DepthStencilPitch;
+    buffers->depthBytes = pb_DSSize;
+    buffers->colorBytes = pb_FBSize;
+    buffers->colorFormat = pb_ColorFmt;
+    buffers->depthFormat = pb_DepthFmt;
+    ghx_head = ghx_tail = ghx_overflow = 0;
+    ghx_enabled = 1;
+    KfLowerIrql(level);
+}
+
+void ghx_end_scanout(void) { ghx_enabled = 0; }
+uint32_t ghx_wrap_count(void) { return ghx_wraps; }
+
+int ghx_next_blank(GhxBlank* out)
+{
+    if (ghx_overflow) return -1;
+    if (ghx_head == ghx_tail) return 0;
+    *out = ghx_events[ghx_tail & 255];
+    ++ghx_tail;
+    return 1;
+}
+
+int ghx_queue(uint32_t frame)
+{
+    ghx_tags[pb_back_index] = frame;
+    return pb_finished();
+}
