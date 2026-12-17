@@ -22,6 +22,7 @@ struct Placement {
     Group group;
     float x, y, z;
     float sx = 1, sy = 1, sz = 1;
+    float tileV = 1;
 };
 struct View {
     Plane planes[6]; // inward-facing world planes
@@ -39,7 +40,7 @@ public:
     // retains this memory through completion of the final GPU reference.
     bool load(const char* path, uint32_t offset, uint32_t bytes, void* storage,
               uint32_t capacity, SceneLimits limits);
-    using Bind = bool (*)(void*, const Instance&, const Transform&);
+    using Bind = bool (*)(void*, const Instance&, const Transform&, float tileV);
     // Binder selects material, shader and transform constants for this draw.
     bool draw(const View& view, Bind bind, void* context, DrawStats& stats) const;
     uint32_t count() const { return draws; }

@@ -20,7 +20,7 @@ struct Surface {
 
 // Select textures, blending and depth state and return current lighting
 // and UV constants. This callback must leave vertex program memory intact.
-using MaterialBind = bool (*)(void*, uint32_t material, Surface&);
+using MaterialBind = bool (*)(void*, uint32_t material, float tileV, Surface&);
 bool drawMeshes(const Geometry& geometry, const View& view, const Camera& camera,
                 const Palette* palettes, uint32_t count, const Program (&programs)[5],
                 MaterialBind material, void* context, DrawStats& stats);

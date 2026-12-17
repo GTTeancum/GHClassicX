@@ -30,6 +30,7 @@ struct PlayerSetup {
     uint32_t profile = 0; // zero is the unassigned guest
     uint16_t speedTenths = 0; // zero inherits the difficulty mix
     bool leftHanded = false;
+    uint16_t highwayLength = 0;
 };
 
 struct Setup {

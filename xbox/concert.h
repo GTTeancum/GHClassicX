@@ -1,6 +1,7 @@
 #pragma once
 
 #include "playback.h"
+#include "saves.h"
 
 namespace ghx {
 struct Extent {
@@ -8,24 +9,28 @@ struct Extent {
     uint32_t offset, bytes;
 };
 
-enum class LoadError : uint8_t { None, Memory, Set, Audio, Session };
+enum class LoadError : uint8_t { None, Memory, Save, Set, Audio, Session };
 
 // Application lifetime. Session must release the device before the bank
 // closes, and the disk worker must exit before reclaiming scene storage.
 class Concert {
 public:
-    Concert(Controllers& controllers, StageEvents stage, Records& records)
-        : audio(bank), session(controllers, audio, stage, records) {}
+    Concert(Controllers& controllers, StageEvents stage, Saves& storage)
+        : saves(storage), audio(bank), session(controllers, audio, stage, storage.records()) {}
     bool initialize() { return audio.initialize(); }
-    LoadError load(const Setup& setup, Extent chart, Extent music, Career* career,
+    LoadError load(Setup setup, Extent chart, Extent music, unsigned game, unsigned slot,
                    void* chartMemory, uint32_t chartBytes, void* streamMemory, uint32_t streamBytes);
-    void unload();
+    SaveStatus unload();
+    SaveStatus saveError() const { return saveStatus; }
+    SaveStatus saveResults();
     Session& play() { return session; }
     const Session& play() const { return session; }
     const Set* selection() const { return loaded ? &selected : nullptr; }
     SetError chartError() const { return error; }
     uint32_t emptyPolls() const { return bank.waitingPolls(); }
 private:
+    Saves& saves;
+    SaveStatus saveStatus = SaveStatus::Ok;
     Set selected;
     Stems bank;
     Playback audio;

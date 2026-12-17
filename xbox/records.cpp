@@ -1,14 +1,12 @@
 #include "records.h"
 
 namespace ghx {
-namespace {
-RecordKey keyFor(const Setup& setup, unsigned seat) {
+RecordKey RecordKey::forSeat(const Setup& setup, unsigned seat) {
     const auto& player = setup.player[seat];
     // src/save/results.cpp modeBests groups solo runs together.
     const Mode mode = setup.mode == Mode::Career ? Mode::Quickplay : setup.mode;
     return {setup.songId, player.profile, setup.rate, player.rules.engine, player.part,
             player.difficulty, mode, player.layout.joypad};
-}
 }
 
 bool RecordKey::operator==(const RecordKey& other) const {
@@ -27,7 +25,7 @@ unsigned Records::locate(const RecordKey& key) const {
 const Record* Records::lookup(const Setup& setup, unsigned player) const {
     if (!rows || size > limit || player >= setup.count() || setup.mode == Mode::Practice)
         return nullptr;
-    const unsigned index = locate(keyFor(setup, player));
+    const unsigned index = locate(RecordKey::forSeat(setup, player));
     return index < size ? rows + index : nullptr;
 }
 
@@ -35,10 +33,15 @@ bool Records::fits(const Setup& setup) const {
     if (setup.mode == Mode::Practice) return true;
     if (!rows || size > limit || !setup.songId || !setup.rate.numerator || !setup.rate.denominator)
         return false;
-    const RecordKey first = keyFor(setup, 0);
+    if (paged) {
+        if (selectedCount != setup.count()) return false;
+        for (unsigned i = 0; i < selectedCount; ++i)
+            if (!(selected[i] == RecordKey::forSeat(setup, i))) return false;
+    }
+    const RecordKey first = RecordKey::forSeat(setup, 0);
     unsigned extra = locate(first) == size;
     if (setup.count() == 2) {
-        const RecordKey second = keyFor(setup, 1);
+        const RecordKey second = RecordKey::forSeat(setup, 1);
         if (!(second == first) && locate(second) == size) ++extra;
     }
     return extra <= limit - size;
@@ -48,7 +51,7 @@ bool Records::keep(const Setup& setup, const SongResult* results) {
     if (!results || setup.mode == Mode::Practice || !fits(setup)) return false;
     for (unsigned i = 0; i < setup.count(); ++i) {
         const SongResult& run = results[i];
-        const RecordKey key = keyFor(setup, i);
+        const RecordKey key = RecordKey::forSeat(setup, i);
         const unsigned at = locate(key);
         bool combo = run.fullCombo;
         if (at < size) {
@@ -64,6 +67,7 @@ bool Records::keep(const Setup& setup, const SongResult* results) {
         rows[at] = {key, run.score, run.hits, run.notes, run.longestStreak,
                     uint8_t(run.stars), combo, run.failed};
     }
+    changed = true;
     return true;
 }
 } // namespace ghx

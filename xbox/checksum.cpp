@@ -16,9 +16,9 @@ struct Crc {
 constexpr Crc crc{};
 }
 
-uint32_t checksum(const void* data, uint32_t bytes) {
+uint32_t checksum(const void* data, uint32_t bytes, uint32_t previous) {
     const auto* p = static_cast<const uint8_t*>(data);
-    uint32_t value = UINT32_MAX;
+    uint32_t value = ~previous;
     while (bytes--) value = (value >> 8) ^ crc.table[(value ^ *p++) & 255];
     return ~value;
 }

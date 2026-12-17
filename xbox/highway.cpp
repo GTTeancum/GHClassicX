@@ -111,14 +111,17 @@ bool Highway::notes(const Concert& concert, uint8_t seat) {
     const float scale = unitsPerSample(setup, seat);
     auto distance = [&](uint32_t at) { return float(int64_t(at) - now) * scale; };
     auto x = [&](unsigned fret) { return l.fret[left ? 4 - fret : fret]; };
-    if (!put(l.surface[power])) return false;
+    const float horizon = setup.player[seat].highwayLength ?
+        float(setup.player[seat].highwayLength) : l.horizon;
+    if (!put(l.surface[power], 0, 0, 0, 1, horizon / l.horizon)) return false;
+    items[used - 1].tileV = horizon / l.horizon;
     const auto behind = l.behind / scale;
     const auto nearSample = behind >= now ? 0u : now - uint32_t(behind);
     const uint32_t stop = session.endSample();
     for (unsigned i = firstBeat(set, nearSample); i < set.beatCount(); ++i) {
         const Beat& beat = set.beats()[i];
         const float y = distance(beat.sample);
-        if (beat.sample >= stop || y > l.horizon) break;
+        if (beat.sample >= stop || y > horizon) break;
         if (!put(l.line[beat.measure], 0, y)) return false;
     }
     const unsigned start = lane.lowerBound(session.startSample());
@@ -126,7 +129,7 @@ bool Highway::notes(const Concert& concert, uint8_t seat) {
     if (first < start) first = start;
     unsigned end = first;
     while (end < lane.count && lane.gems[end].sample < stop &&
-           distance(lane.gems[end].sample) <= l.horizon) ++end;
+           distance(lane.gems[end].sample) <= horizon) ++end;
     const Gem* held = song.sustain(seat);
     // Keep tail blending behind the heads. Draw translucent parts far to near.
     for (unsigned pass = 0; pass < 2; ++pass) {
@@ -139,7 +142,7 @@ bool Highway::notes(const Concert& concert, uint8_t seat) {
             if (!pass) {
                 if (gem.endSample == gem.sample) continue;
                 float finish = distance(gem.endSample < stop ? gem.endSample : stop);
-                if (finish > l.horizon) finish = l.horizon;
+                if (finish > horizon) finish = horizon;
                 const float base = hit ? 0.f : y < -l.behind ? -l.behind : y;
                 if (finish <= base) continue;
                 const unsigned style = hit && held != &gem ? 3 : power ? 2 : star ? 1 : 0;

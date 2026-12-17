@@ -156,7 +156,7 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
                 t.m[3][0] += p.x;
                 t.m[3][1] += p.y;
                 t.m[3][2] += p.z;
-                if (!bind(context, d, t)) return false;
+                if (!bind(context, d, t, p.tileV)) return false;
                 const auto& range = ranges[d.geometry];
                 submit(range);
                 ++stats.draws;
@@ -180,7 +180,7 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
             ++stats.culled;
             continue;
         }
-        if (!bind(context, d, world)) return false;
+        if (!bind(context, d, world, 1)) return false;
         submit(range);
         ++stats.draws;
         stats.triangles += range.indexCount / 3;

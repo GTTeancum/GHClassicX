@@ -40,7 +40,7 @@ private:
         const Materials& bank;
         const Lighting& lights;
     };
-    static bool bind(void* context, uint32_t material, Surface& surface);
+    static bool bind(void* context, uint32_t material, float tileV, Surface& surface);
     bool valid(const Pass& pass) const;
     const Image* images = nullptr;
     Pass* records = nullptr;

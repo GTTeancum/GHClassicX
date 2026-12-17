@@ -43,19 +43,21 @@ struct Pipeline {
     void* context;
     unsigned resident = 0, active = UINT32_MAX;
     uint32_t lastMaterial = UINT32_MAX;
+    float lastTile = 1;
 };
 
-bool bind(void* context, const Instance& instance, const Transform& world) {
+bool bind(void* context, const Instance& instance, const Transform& world, float tileV) {
     auto& state = *static_cast<Pipeline*>(context);
     if (instance.skin > state.count) return false;
     const Palette* palette = instance.skin ? state.palettes + instance.skin - 1 : nullptr;
     if (palette && (!palette->count || palette->count > 4)) return false;
     // Pose and program switches leave the surface constant range intact.
-    if (instance.material != state.lastMaterial) {
+    if (instance.material != state.lastMaterial || tileV != state.lastTile) {
         Surface surface{};
-        if (!state.material(state.context, instance.material, surface)) return false;
+        if (!state.material(state.context, instance.material, tileV, surface)) return false;
         constants(18, &surface, 12);
         state.lastMaterial = instance.material;
+        state.lastTile = tileV;
     }
     const unsigned bones = uploadPose(world, palette);
     if (state.active != bones) {

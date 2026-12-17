@@ -178,7 +178,7 @@ bool Materials::animate(uint32_t id, uint32_t image, Vector color, const float (
     return true;
 }
 
-bool Materials::bind(void* context, uint32_t material, Surface& s) {
+bool Materials::bind(void* context, uint32_t material, float tileV, Surface& s) {
     auto& state = *static_cast<Binding*>(context);
     const auto& bank = state.bank;
     if (material >= bank.passes) return false;
@@ -193,6 +193,12 @@ bool Materials::bind(void* context, uint32_t material, Surface& s) {
     const float v = t ? float(t->height) / t->allocatedHeight : 1;
     s.u = {u * m.uv[0], u * m.uv[2], u * m.uv[4], 0};
     s.v = {v * m.uv[1], v * m.uv[3], v * m.uv[5], 0};
+    // Extend tiled board art from the fret line without scaling the
+    // animated scroll offset or modifying the other seat's material.
+    if (m.flags & Pass::Wrap) {
+        s.u.y *= tileV;
+        s.v.y *= tileV;
+    }
     s.tint = m.color;
     // The register combiner doubles RGB after sampling. Together with
     // this scale that gives the authored 255/128 intensify factor.
