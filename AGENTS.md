@@ -1365,4 +1365,17 @@ largest free block, and validate actual pitch and auxiliary allocations.
 Retire old scene references after GPU completion before reclaiming their
 arena. Overlap only within the transition allowance. Reuse stage memory for
 movie playback where lifetimes permit. These are design caps, not measured
-usage or proof of fit. Gate installation reports on actual converted peaks.
+  usage or proof of fit. Gate installation reports on actual converted peaks.
+
+### Implementation record
+
+The 360 image (415607E7) arrived after the first survey. Priority 1 is in
+progress. tools/xbox_charts.py reads all four USA ISOs and writes intermediate
+GXC1 streams under the ignored staging folder. The chart index is installer
+metadata. Xbox playback will consume the packed binary records directly.
+The offline pass found 254 MIDI files including auxiliary tracks, with
+4,388,275 events. Checked output SHA-256, record lengths, monotonic ticks,
+payload bounds and tempo-derived sample positions. Largest stream 1,105,837
+bytes. Share one arena across seats. xbox/chart.cpp cross-compiled with
+nxdk-cxx. This is raw event timing only. Track interpretation, note judgement,
+clock integration, a linked XBE and all runtime verification are outstanding.
