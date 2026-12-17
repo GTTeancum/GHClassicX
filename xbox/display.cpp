@@ -75,7 +75,7 @@ bool Display::open(Resolution resolution, Trace sink) {
     front = {};
     front.address = video.buffers.front;
     tick = 0;
-    started = active = recording = false;
+    active = recording = false;
     return true;
 }
 
@@ -109,7 +109,6 @@ bool Display::observe(const GhxBlank& b) {
         }
         observedId = front.id;
         active = playing;
-        started = true;
     }
     tick = b.tick;
     blank = b.blank;
@@ -120,7 +119,6 @@ bool Display::observe(const GhxBlank& b) {
         front = pending[0];
         front.completed = b.completed;
         if (--queued) pending[0] = pending[1];
-        started = false;
     }
     return true;
 }
@@ -217,9 +215,42 @@ bool Display::retire() {
     const uint64_t start = KeQueryPerformanceCounter();
     for (;;) {
         if (!poll()) return false;
-        if (!queued && (!front.id || started) && !pb_busy()) return true;
+        // The selected buffer is confirmed on the next blank. A previous
+        // frame's confirmation cannot retire the last frame of a scene.
+        if (!queued && observedId == front.id && !pb_busy()) return true;
         if (KeQueryPerformanceCounter() - start > video.frequency) return fail(VideoError::Timeout);
         SDL_Delay(1);
     }
+}
+
+bool Display::transition(bool (*load)(void*), void* context) {
+    if (!load || !retire() || front.phase == Phase::Playing) return false;
+    // A long HDD load can span more than the ISR ring's 256 blanks. Give
+    // this thread exclusive ownership of poll and the trace producer until
+    // the load returns. Never stop scanout accounting across transitions.
+    struct Pump { Display* display; SDL_sem* stop; SDL_atomic_t done; } pump{this, SDL_CreateSemaphore(0), {}};
+    if (!pump.stop) return fail(VideoError::Logging);
+    SDL_Thread* worker = SDL_CreateThread([](void* data) -> int {
+        auto& p = *static_cast<Pump*>(data);
+        while (!SDL_AtomicGet(&p.done)) {
+            if (!p.display->poll()) return 1;
+            const int status = SDL_SemWaitTimeout(p.stop, 4);
+            if (!status) return 0;
+            if (status != SDL_MUTEX_TIMEDOUT) return 1;
+        }
+        return 0;
+    }, "GHX load scanout", &pump);
+    if (!worker) {
+        SDL_DestroySemaphore(pump.stop);
+        return fail(VideoError::Logging);
+    }
+    const bool loaded = load(context);
+    SDL_AtomicSet(&pump.done, 1);
+    SDL_SemPost(pump.stop);
+    int result = 1;
+    SDL_WaitThread(worker, &result);
+    SDL_DestroySemaphore(pump.stop);
+    if (result) return fail(VideoError::Logging);
+    return poll() && loaded;
 }
 } // namespace ghx

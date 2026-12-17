@@ -1,0 +1,109 @@
+"""Cross-reference compiled Xbox scenes and derive shared arena capacities."""
+
+from dataclasses import dataclass
+from io import BytesIO
+from math import isfinite
+from struct import pack, pack_into, unpack_from
+from zlib import crc32
+
+from xbox_highway import CameraBox
+
+
+@dataclass(frozen=True)
+class Scene:
+    id: int  # setlist uses the campaign ID, venue variants have their own IDs
+    players: int  # zero for setlist
+    clear: int
+    camera: CameraBox
+    nodes: dict
+    lights: tuple  # ambient, three packed direction vectors, four diffuse vectors
+    geometry: bytes
+    textures: bytes
+    motion: bytes
+    layout: bytes
+    fonts: tuple = ()
+
+
+def word(data, at):
+    return unpack_from("<I", data, at)[0]
+
+
+def add_bank(packs, tag, data, offset):
+    if len(data) < 16 or data[:4] != tag or (tag != b"GXH1" and word(data, 4) != len(data)):
+        raise ValueError(f"bad {tag!r} bank")
+    expected = word(data, offset)
+    crc = crc32(bytes(4), crc32(data[:offset]))
+    if crc32(memoryview(data)[offset + 4:], crc) != expected:
+        raise ValueError(f"invalid {tag!r} checksum")
+    index, start, length, _ = packs.add(tag, BytesIO(data))
+    return pack("<4I", index, start, length, expected)
+
+
+class Scenes:
+    def __init__(self, packs, scenes, games, longest, placements):
+        self.pending = {}
+        self.peak = [0, 0, 0, 0]
+        papers = set()
+        seats = set()
+        for s in scenes:
+            if not s.id or s.id in self.pending or s.players not in (0, 1, 2):
+                raise ValueError("invalid or duplicate scene ID")
+            if len(s.lights) != 8 or any(len(v) != 4 or not all(map(isfinite, v)) for v in s.lights):
+                raise ValueError("invalid scene lighting")
+            if len(s.nodes) != word(s.motion, 8) or set(s.nodes.values()) != set(range(len(s.nodes))):
+                raise ValueError("motion node table mismatch")
+            raw = bytearray(pack("<4s7I", b"GXS1", 0, 0, s.id, 0, s.players, len(s.fonts), s.clear))
+            raw.extend(s.camera.encode(s.nodes))
+            raw.extend(pack("<32f", *(n for v in s.lights for n in v)))
+            raw.extend(add_bank(packs, b"GXG1", s.geometry, 28))
+            raw.extend(add_bank(packs, b"GXT1", s.textures, 28))
+            raw.extend(add_bank(packs, b"GXM1", s.motion, 28))
+            texture = len(s.textures)
+            if s.players:
+                if (s.fonts or word(s.layout, 4) != s.players or word(s.layout, 8) != 1108 or
+                        len(s.layout) != 16 + 1108 * s.players):
+                    raise ValueError("invalid gameplay layout")
+                raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
+                seats.add(s.players)
+                scratch = placements * 36
+            else:
+                if not 1 <= len(s.fonts) <= 64 or s.id not in games or len(s.layout) < 524:
+                    raise ValueError("invalid setlist scene")
+                papers.add(s.id)
+                raw.extend(add_bank(packs, b"GXP1", s.layout, 8))
+                for font in s.fonts:
+                    raw.extend(add_bank(packs, b"GXF1", font, 8))
+                    texture = ((texture + 3) & ~3) + len(font)
+                texture = ((texture + 3) & ~3) + len(s.layout)
+                # Up to two labels per paper line. Each UTF-8 byte can
+                # contribute at most one quad. Include both local headings.
+                heading = max(map(len, s.layout[520:].split(b"\0")))
+                scratch = 128 * 32 * (1 + max(longest, heading))
+            use = (len(s.geometry), texture, len(s.motion) + word(s.motion, 24), scratch)
+            self.peak = list(map(max, self.peak, use))
+            pack_into("<I", raw, 4, len(raw))
+            self.pending[s.id] = raw
+        if papers != games or seats != {1, 2}:
+            raise ValueError("missing campaign setlist or seat layout")
+
+    def publish(self, stage, catalog_crc, gameplay):
+        mesh, textures, motion, scratch = self.peak
+        limits = mesh, textures, motion, gameplay, scratch
+        if any(not 0 < value <= cap << 20 for value, cap in zip(limits, (6, 10, 4, 2, 2))):
+            raise ValueError(f"scene residency exceeds stock Xbox allocation: {limits}")
+        for key, data in self.pending.items():
+            pack_into("<I", data, 16, catalog_crc)
+            pack_into("<I", data, 8, 0)
+            pack_into("<I", data, 8, crc32(data))
+            path = stage / f"{key:08X}.GXS"
+            path.write_bytes(data)
+            if path.read_bytes() != data:
+                raise ValueError("scene descriptor readback failed")
+        data = pack("<4s6I", b"GXB1", catalog_crc, *limits)
+        data += pack("<I", crc32(data))
+        path = stage / "00000000.GXB"
+        path.write_bytes(data)
+        if path.read_bytes() != data:
+            raise ValueError("allocation table readback failed")
+        return dict(meshes=mesh, textures=textures, motion=motion, gameplay=gameplay,
+                    scratch=scratch, scenes=len(self.pending))

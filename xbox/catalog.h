@@ -25,6 +25,9 @@ public:
     Catalog& operator=(const Catalog&) = delete;
     bool load(void* arena, unsigned capacity);
     unsigned count() const { return games; }
+    unsigned bytes() const { return resident; }
+    unsigned checksumValue() const { return fingerprint; }
+    bool contains(unsigned pack, unsigned offset, unsigned length) const;
     const Campaign* campaigns() const { return plans; }
     const char* name(unsigned game) const;
     unsigned rows(unsigned game) const;
@@ -50,6 +53,7 @@ private:
     const uint64_t* ids = nullptr;
     const uint32_t* labels = nullptr;
     const char* strings = nullptr;
-    unsigned games = 0;
+    const uint32_t* sizes = nullptr;
+    unsigned games = 0, resident = 0, packs = 0, fingerprint = 0;
 };
 } // namespace ghx

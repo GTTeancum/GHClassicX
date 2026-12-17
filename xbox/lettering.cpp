@@ -52,7 +52,7 @@ bool Typeface::load(Extent file, void* storage, unsigned capacity) {
     h.crc = 0;
     const bool valid = checksum(storage, file.bytes) == expected;
     h.crc = expected;
-    if (!valid) return false;
+    if (!valid || expected != file.crc) return false;
     glyphs = reinterpret_cast<const Glyph*>(&h + 1);
     pairs = reinterpret_cast<const Pair*>(glyphs + h.count);
     for (unsigned i = 0; i < h.count; ++i) {

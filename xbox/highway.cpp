@@ -66,6 +66,13 @@ unsigned firstBeat(const Set& set, unsigned at) {
 }
 }
 
+bool track::CameraBox::resolve(unsigned nodes, const VideoInfo& video, Lens& result) const {
+    if (!cameraValid(*this, nodes) || !__builtin_isfinite(nearPlane) ||
+        !__builtin_isfinite(farPlane)) return false;
+    result = lens(*this, video);
+    return result.width && result.height;
+}
+
 bool Highway::load(Extent file, Placement* scratch, unsigned capacity) {
     seats = 0;
     if (!file.path || !scratch || !capacity || file.bytes > sizeof(Header) + sizeof(layouts) ||
@@ -80,7 +87,7 @@ bool Highway::load(Extent file, Placement* scratch, unsigned capacity) {
         h.stride != sizeof(track::Layout) || file.bytes != sizeof(h) + h.seats * sizeof(track::Layout)) return false;
     const auto crc = h.crc;
     h.crc = 0;
-    if (checksum(&bank, file.bytes) != crc) return false;
+    if (crc != file.crc || checksum(&bank, file.bytes) != crc) return false;
     for (unsigned i = 0; i < h.seats; ++i) {
         if (!valid(bank.body[i], stage)) return false;
         layouts[i] = bank.body[i];

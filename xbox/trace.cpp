@@ -14,6 +14,7 @@ bool label(const char* s) {
 bool TraceLog::open(const char* build, const char* scenario) {
     if (file || !label(build) || !label(scenario)) return false;
     head = tail = 0;
+    runtimeFailed = false;
     SDL_AtomicSet(&quit, 0);
     SDL_AtomicSet(&ready, 0);
     SDL_AtomicSet(&failed, 0);
@@ -59,7 +60,19 @@ Trace TraceLog::sink() {
         }};
 }
 
+bool TraceLog::memory(const MemoryUse& snapshot) {
+    Entry e{};
+    e.type = Entry::Memory;
+    e.memory = snapshot;
+    return push(e);
+}
+
 bool TraceLog::output(const Entry& e) {
+    if (e.type == Entry::Memory) {
+        const auto& m = e.memory;
+        return fprintf(file, "GXM %u %u %u %u %u %u %u %u\n", m.scene, m.availablePages,
+                       m.peakPages, m.meshes, m.textures, m.motion, m.gameplay, m.scratch) > 0;
+    }
     if (e.type == Entry::Video) {
         const auto& v = e.video;
         const auto& b = v.buffers;
@@ -104,6 +117,15 @@ int SDLCALL TraceLog::write(void* context) {
     }
 }
 
+void TraceLog::runtimeError(unsigned screen, unsigned scene, unsigned song, unsigned save) {
+    if (runtimeFailed) return;
+    failure[0] = screen;
+    failure[1] = scene;
+    failure[2] = song;
+    failure[3] = save;
+    runtimeFailed = true;
+}
+
 bool TraceLog::close() {
     if (!file) return true;
     if (thread) {
@@ -111,7 +133,9 @@ bool TraceLog::close() {
         SDL_SemPost(wake);
         SDL_WaitThread(thread, nullptr);
     }
-    bool ok = thread && !SDL_AtomicGet(&failed) && !SDL_AtomicGet(&fault);
+    bool ok = thread && !runtimeFailed && !SDL_AtomicGet(&failed) && !SDL_AtomicGet(&fault);
+    if (runtimeFailed)
+        fprintf(file, "GXE runtime %u %u %u %u\n", failure[0], failure[1], failure[2], failure[3]);
     if (fprintf(file, "GXZ %u\n", unsigned(ok)) < 0) ok = false;
     if (fclose(file)) ok = false;
     if (wake) SDL_DestroySemaphore(wake);

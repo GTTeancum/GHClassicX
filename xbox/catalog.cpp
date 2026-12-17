@@ -44,7 +44,7 @@ bool Catalog::load(void* arena, unsigned capacity) {
     tracks = reinterpret_cast<const Track*>(lists + h.games);
     const auto* venues = reinterpret_cast<const Venue*>(tracks + h.tracks);
     labels = reinterpret_cast<const uint32_t*>(venues + h.venues);
-    const auto* sizes = labels + h.venues;
+    sizes = labels + h.venues;
     strings = reinterpret_cast<const char*>(sizes + h.packs);
     if (strings[0] || strings[h.pool - 1]) return false;
     auto text = [&](unsigned offset) {
@@ -87,7 +87,15 @@ bool Catalog::load(void* arena, unsigned capacity) {
     }
     if (first != h.tracks || tier != h.venues) return false;
     games = h.games;
+    packs = h.packs;
+    resident = h.bytes;
+    fingerprint = crc;
     return true;
+}
+
+bool Catalog::contains(unsigned pack, unsigned offset, unsigned length) const {
+    return pack < packs && !(offset & 4095) && length && offset < sizes[pack] &&
+           length <= sizes[pack] - offset;
 }
 
 const char* Catalog::name(unsigned game) const {

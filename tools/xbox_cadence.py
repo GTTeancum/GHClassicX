@@ -43,6 +43,7 @@ class Run:
     start: int
     video: tuple = ()
     frames: list = field(default_factory=list)
+    memory: list = field(default_factory=list)
     errors: list = field(default_factory=list)
     closed: bool = False
 
@@ -68,6 +69,12 @@ def runs(lines):
                 current.video = tuple(map(int, args))
             elif tag == "GXF":
                 current.frames.append(Frame(*map(int, args)))
+            elif tag == "GXM":
+                scene, free, peak, mesh, textures, motion, gameplay, scratch = map(int, args)
+                current.memory.append(dict(scene=scene, available_bytes=4096*free,
+                                           sampled_system_peak_bytes=4096*peak, geometry_bytes=mesh,
+                                           texture_bytes=textures, motion_bytes=motion,
+                                           gameplay_bytes=gameplay, scratch_reserved_bytes=scratch))
             elif tag == "GXE":
                 current.errors.append(" ".join(args))
             elif tag == "GXZ":
@@ -174,7 +181,7 @@ def report(run):
         errors.append("no gameplay intervals")
     return dict(build=run.build, scenario=run.scenario, resolution=[w, h], encoder=encoder,
                 color_format=cf, depth_format=df, measured_hz=hz, budget_ms=1000 / hz if hz else None,
-                errors=errors, segments=groups,
+                errors=errors, segments=groups, memory=run.memory,
                 cadence_failure=bool(errors or any(s["cadence_failure"] for s in groups)))
 
 

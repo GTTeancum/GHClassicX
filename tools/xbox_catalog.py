@@ -9,6 +9,7 @@ from zlib import crc32
 
 from xbox_audio import ALIGN, FRAMES, HEADER as AUDIO
 from xbox_charts import HEADER as CHART, EVENT, PRIVATE
+from xbox_scenes import Scenes
 
 
 LIMIT = 0x7fffffff
@@ -83,7 +84,7 @@ def chart_info(data):
     if (tag != b"GXC1" or not 0 < division < 32768 or not tracks or rate != 48000
             or not count or reserved or base + size != len(data)):
         raise ValueError("invalid chart")
-    names, masks, chords = {}, {}, {}
+    names, masks, chords, heads = {}, {}, {}, {}
     last_tick = last_sample = sections = end = beats = 0
     next_beat, step = 0, division * 256
     for sample, tick, track, status, meta, value in EVENT.iter_unpack(memoryview(data)[CHART.size:base]):
@@ -119,7 +120,8 @@ def chart_info(data):
             if 0 <= difficulty < 4 and fret < 5:
                 masks[track] = masks.get(track, 0) | (1 << difficulty)
                 chords.setdefault((track, difficulty), set()).add(tick)
-    lanes = largest = 0
+                heads[track, difficulty] = heads.get((track, difficulty), 0) + 1
+    lanes = largest = frets = 0
     used = set()
     for track, name in names.items():
         if name in PARTS:
@@ -129,12 +131,15 @@ def chart_info(data):
             lanes |= masks.get(track, 0) << (4 * PARTS[name])
             for d in range(4):
                 largest = max(largest, len(chords.get((track, d), ())))
+                frets = max(frets, heads.get((track, d), 0))
     if not lanes or not end:
         raise ValueError("chart lacks playable notes or an end marker")
     # Two independently interpreted lanes and their hit bitsets, even if
     # both players choose the densest part. Mirrors Set::index on i386.
     peak = ((len(data) + 3) & ~3) + sections * 12 + beats * 8 + 2 * (24 * largest + (largest + 7) // 8)
-    return lanes, end, peak
+    # A single list is recycled for each board and HUD. Count every
+    # head and potential tail even on a chart with very dense chords.
+    return lanes, end, peak, max(32, beats + 2 * frets + 11)
 
 
 def check_audio(f, song):
@@ -215,7 +220,7 @@ class Packs:
                 raise ValueError("pack verification failed")
 
 
-def build(campaigns, destination):
+def build(campaigns, destination, scenes):
     """Publish a new song library under the private folder. Never replace an install."""
     if not 1 <= len(campaigns) <= 4:
         raise ValueError("expected one to four campaigns")
@@ -228,7 +233,7 @@ def build(campaigns, destination):
     ids, games, tracks, venues, labels = (bytearray() for _ in range(5))
     pool = bytearray(b"\0")
     offsets, seen, game_ids = {}, set(), set()
-    peak = history = 0
+    peak = history = placements = rows = 0
     audio_tails = {}
 
     def text(value):
@@ -264,6 +269,7 @@ def build(campaigns, destination):
         order.extend(game.extras)
         if len(order) > 65535:
             raise ValueError("setlist exceeds row limit")
+        rows = max(rows, len(order))
         history += 16 * (career * 9 + len(game.tiers) + (bonus + 7) // 8)
         games.extend(GAME.pack(key, text(game.title), len(ids) // 8, len(order), career, bonus,
                                first, len(game.tiers), int(game.encores), game.starting,
@@ -274,8 +280,9 @@ def build(campaigns, destination):
             seen.add(song.id)
             ids.extend(pack("<Q", song.id))
             data = private(song.chart).read_bytes()
-            lanes, end, resident = chart_info(data)
+            lanes, end, resident, items = chart_info(data)
             peak = max(peak, resident)
+            placements = max(placements, items)
             chart = packs.add("GXC1", BytesIO(data))
             streams = []
             for path in (song.solo, song.coop):
@@ -296,6 +303,8 @@ def build(campaigns, destination):
             tracks.extend(TRACK.pack(text(song.symbol), text(song.title),
                                      text(song.artist) if song.artist else 0, song.price,
                                      lanes, song.hopo, *chart, *streams[0], *streams[1]))
+    longest = max(len(value.encode("utf-8")) for value in offsets)
+    directory = Scenes(packs, scenes, game_ids, longest, placements)
     raw = bytearray(HEADER.size)
     for table in (ids, games, tracks, venues, labels):
         raw.extend(table)
@@ -304,9 +313,10 @@ def build(campaigns, destination):
     raw.extend(pool)
     HEADER.pack_into(raw, 0, b"GXL1", len(raw), len(campaigns), len(seen), len(labels) // 4,
                      len(packs.sizes), len(pool), 0)
-    pack_into("<I", raw, 28, crc32(raw))
-    if len(raw) + history + peak > 2 << 20:
-        raise ValueError("catalog, campaign history and chart exceed gameplay allocation")
+    fingerprint = crc32(raw)
+    pack_into("<I", raw, 28, fingerprint)
+    gameplay = ((len(raw) + 7) & ~7) + 8 * rows + ((history + 7) & ~7) + peak
+    residency = directory.publish(stage, fingerprint, gameplay)
     index = stage / "00000000.GXL"
     index.write_bytes(raw)
     if index.read_bytes() != raw:
@@ -315,4 +325,4 @@ def build(campaigns, destination):
     stage.rename(destination)
     return dict(catalog_bytes=len(raw), history_bytes=history, chart_peak_bytes=peak,
                 stream_bytes=131072 + 8 * FRAMES * 3 * 4, packs=packs.sizes,
-                songs=len(seen), silent_tail_samples=audio_tails)
+                songs=len(seen), silent_tail_samples=audio_tails, residency=residency)

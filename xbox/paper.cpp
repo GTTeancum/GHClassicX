@@ -43,7 +43,7 @@ bool PaperLayout::load(Extent file, void* storage, unsigned capacity, const Type
     s.crc = 0;
     const bool intact = checksum(storage, file.bytes) == expected;
     s.crc = expected;
-    if (!intact) return false;
+    if (!intact || expected != file.crc) return false;
     PaperLayout temp{};
     Caption* targets[] = {&temp.header, &temp.title, &temp.focused, &temp.artist};
     unsigned mask = 0;

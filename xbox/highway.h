@@ -7,6 +7,7 @@ namespace track {
 struct CameraBox {
     uint32_t node;
     float nearPlane, farPlane, fov, zStart, zEnd, left, top, right, bottom;
+    bool resolve(unsigned nodes, const VideoInfo& video, Lens& result) const;
 };
 struct Counter { float x, y, z, step; };
 struct Layout {
@@ -25,6 +26,7 @@ class Highway {
 public:
     Highway(Stage& scene, const Program (&shaders)[5]) : stage(scene), programs(shaders) {}
     bool load(Extent file, Placement* scratch, unsigned capacity);
+    unsigned players() const { return seats; }
     // Camera/light cues can change the venue view during Session::update.
     SceneFrame& venue() { return scene; }
     GameDraw gameDraw();

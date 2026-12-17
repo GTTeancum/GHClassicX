@@ -70,6 +70,9 @@ public:
     bool submit(const DrawStats& stats);
     bool playFrame(Concert& concert, Stage& stage, const Program (&programs)[5], GameDraw game);
     bool retire();
+    // Run a blocking scene change on the application thread after retirement.
+    // The callback may read info(), but must not submit or poll the display.
+    bool transition(bool (*load)(void*), void* context);
 private:
     VideoInfo video{};
     Trace trace{};
@@ -78,7 +81,7 @@ private:
     unsigned queued = 0, serial = 0, startWrap = 0;
     uint32_t blank = 0, distinctBlank = 0, observedId = 0, distinctEpoch = 0, distinctSample = 0;
     uint64_t tick = 0;
-    bool initialized = false, recording = false, started = false, active = false;
+    bool initialized = false, recording = false, active = false;
     bool poll();
     bool observe(const GhxBlank& b);
     bool fail(VideoError error);

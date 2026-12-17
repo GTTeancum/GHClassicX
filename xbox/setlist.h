@@ -11,6 +11,11 @@ class Setlist {
 public:
     Setlist(const Catalog& library, Saves& storage, ListRow* scratch, unsigned capacity)
         : catalog(library), saves(storage), rows(scratch), limit(capacity) {}
+    void attach(ListRow* scratch, unsigned capacity) {
+        rows = scratch;
+        limit = capacity;
+        size = at = 0;
+    }
     bool open(unsigned campaign, unsigned slot, Mode mode, Engine engine,
               Difficulty difficulty, bool allAccess);
     bool queue(unsigned game);
