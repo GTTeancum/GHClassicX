@@ -4,7 +4,7 @@ from array import array
 from dataclasses import dataclass
 from io import BytesIO
 from math import gcd, isfinite
-from struct import iter_unpack
+from struct import iter_unpack, unpack_from
 from typing import BinaryIO
 
 import numpy as np
@@ -76,13 +76,38 @@ def decode(source: BinaryIO):
 def write_vgs(out: BinaryIO, song_id: int, source: BinaryIO,
               routes: list[Route], delay: int = 0) -> int:
     """Consume one VGS extent. Delay is signed and measured at 48 kHz."""
+    return mix_song(out, song_id, decode(source), routes, delay)
+
+
+def write_mogg(out: BinaryIO, song_id: int, data: bytes,
+               routes: list[Route], delay: int = 0) -> int:
+    """GH2 Xbox 360 version 10 MOGG. Keep Vorbis channels in file order."""
+    import soundfile as sf
+
+    if len(data) < 8:
+        raise ValueError("short MOGG header")
+    version, start = unpack_from("<II", data)
+    if version != 10 or start < 8 or data[start:start + 4] != b"OggS":
+        raise ValueError("expected unencrypted GH2 MOGG")
+    with sf.SoundFile(BytesIO(data[start:])) as stream:
+        if (stream.format != "OGG" or stream.subtype != "VORBIS" or
+                stream.channels != len(routes) or not 4000 <= stream.samplerate <= 96000):
+            raise ValueError("incompatible MOGG recording")
+        pcm = stream.read(dtype="float32", always_2d=True)
+        if not len(pcm) or len(pcm) != stream.frames or not np.isfinite(pcm).all():
+            raise ValueError("invalid Vorbis samples")
+        pcm *= 32768
+        channels = [(stream.samplerate, col) for col in pcm.T]
+    return mix_song(out, song_id, channels, routes, delay)
+
+
+def mix_song(out, song_id, channels, routes, delay):
     voices = {r.voice for r in routes}
     if voices not in ({0, 1}, {0, 1, 2}) or any(
             not isfinite(v) for r in routes for v in (r.left, r.right)):
-        raise ValueError("invalid VGS routing")
-    channels = decode(source)
+        raise ValueError("invalid stem routing")
     if len(channels) != len(routes):
-        raise ValueError("VGS channel count differs from routing")
+        raise ValueError("recording channel count differs from routing")
     stems = []
     for voice in range(len(voices)):
         group = [(route, rate, pcm) for route, (rate, pcm) in zip(routes, channels)
@@ -90,7 +115,7 @@ def write_vgs(out: BinaryIO, song_id: int, source: BinaryIO,
         frames = max((len(pcm) * 48000 + rate - 1) // rate for _, rate, pcm in group)
         mix = np.zeros((frames, 2), dtype=np.float32)
         for route, rate, pcm in group:
-            signal = np.frombuffer(pcm, dtype=np.int16).astype(np.float32)
+            signal = np.asarray(pcm, dtype=np.float32)
             if rate != 48000:
                 divisor = gcd(rate, 48000)
                 signal = resample_poly(signal, 48000 // divisor, rate // divisor,

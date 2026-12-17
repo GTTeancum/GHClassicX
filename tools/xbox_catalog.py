@@ -14,7 +14,7 @@ from xbox_scenes import Scenes
 
 LIMIT = 0x7fffffff
 HEADER = Struct("<4s7I")
-TRACK = Struct("<18I")
+TRACK = Struct("<32I")
 GAME = Struct("<34I")
 VENUE = Struct("<6H4I")
 PARTS = {b"PART GUITAR": 0, b"T1 GEMS": 0, b"PART GUITAR COOP": 1,
@@ -22,7 +22,7 @@ PARTS = {b"PART GUITAR": 0, b"T1 GEMS": 0, b"PART GUITAR COOP": 1,
 
 
 def identifier(namespace, symbol, size=8):
-    """Use the same ID when writing GXA1 and GXL1, independent of pack order."""
+    """Use the same ID when writing GXA1 and GXL2, independent of pack order."""
     if not namespace or not symbol or "\0" in namespace + symbol:
         raise ValueError("empty or ambiguous song identity")
     key = (namespace.casefold() + "\0" + symbol.casefold()).encode("utf-8")
@@ -43,6 +43,9 @@ class Song:
     coop: Path | None = None
     price: int = 0
     hopo: int = 170
+    coop_chart: Path | None = None
+    versus: Path | None = None
+    versus_chart: Path | None = None
 
     @property
     def id(self):
@@ -220,6 +223,28 @@ class Packs:
                 raise ValueError("pack verification failed")
 
 
+def arrangements(song, packs, audio_tails):
+    charts, recordings = {}, {}
+    fields = []
+    for i, (chart, audio) in enumerate(((song.chart, song.solo),
+                                        (song.coop_chart or song.chart, song.coop or song.solo),
+                                        (song.versus_chart or song.chart, song.versus or song.solo))):
+        if chart not in charts:
+            data = private(chart).read_bytes()
+            charts[chart] = (*chart_info(data), packs.add("GXC1", BytesIO(data)))
+        lanes, end, _, _, source = charts[chart]
+        if audio not in recordings:
+            with private(audio).open("rb") as f:
+                recordings[audio] = (*check_audio(f, song.id), packs.add("GXA1", f))
+        voices, frames, stream = recordings[audio]
+        if i == 1 and lanes & 0xff00 and voices != 3:
+            raise ValueError(f"missing second instrument for {song.symbol}")
+        if frames < end:
+            audio_tails[f"{song.id:016x}.{i}"] = end - frames
+        fields.extend((lanes, *source, *stream))
+    return fields, max(c[2] for c in charts.values()), max(c[3] for c in charts.values())
+
+
 def build(campaigns, destination, scenes, flow):
     """Publish a new song library under the private folder. Never replace an install."""
     if not 1 <= len(campaigns) <= 4:
@@ -279,30 +304,12 @@ def build(campaigns, destination, scenes, flow):
                 raise ValueError(f"duplicate identity or invalid price for {song.symbol}")
             seen.add(song.id)
             ids.extend(pack("<Q", song.id))
-            data = private(song.chart).read_bytes()
-            lanes, end, resident, items = chart_info(data)
+            variants, resident, items = arrangements(song, packs, audio_tails)
             peak = max(peak, resident)
             placements = max(placements, items)
-            chart = packs.add("GXC1", BytesIO(data))
-            streams = []
-            for path in (song.solo, song.coop):
-                if path is None:
-                    streams.append((0, 0, 0, 0))
-                    continue
-                with private(path).open("rb") as f:
-                    voices, frames = check_audio(f, song.id)
-                    if (path == song.coop or not song.coop) and lanes & 0xff00 and voices != 3:
-                        raise ValueError(f"missing second instrument for {song.symbol}")
-                    # Authored silence between the recording and [end] is
-                    # handled by Playback. Report it for installation review.
-                    if frames < end:
-                        audio_tails[f"{song.id:016x}.{len(streams)}"] = end - frames
-                    streams.append(packs.add("GXA1", f))
-            if not streams[0][2]:
-                raise ValueError("missing main recording")
             tracks.extend(TRACK.pack(text(song.symbol), text(song.title),
                                      text(song.artist) if song.artist else 0, song.price,
-                                     lanes, song.hopo, *chart, *streams[0], *streams[1]))
+                                     song.hopo, *variants))
     longest = max(len(value.encode("utf-8")) for value in offsets)
     directory = Scenes(packs, scenes, game_ids, longest, placements)
     raw = bytearray(HEADER.size)
@@ -311,7 +318,7 @@ def build(campaigns, destination, scenes, flow):
     for size in packs.sizes:
         raw.extend(pack("<I", size))
     raw.extend(pool)
-    HEADER.pack_into(raw, 0, b"GXL1", len(raw), len(campaigns), len(seen), len(labels) // 4,
+    HEADER.pack_into(raw, 0, b"GXL2", len(raw), len(campaigns), len(seen), len(labels) // 4,
                      len(packs.sizes), len(pool), 0)
     fingerprint = crc32(raw)
     pack_into("<I", raw, 28, fingerprint)

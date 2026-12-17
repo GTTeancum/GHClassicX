@@ -1,0 +1,149 @@
+"""Synthetic installer inputs only. No source images or staging files."""
+
+from io import BytesIO
+from struct import pack, unpack_from
+from unittest import TestCase, main
+from unittest.mock import patch
+
+import numpy as np
+import soundfile as sf
+
+from xbox_audio import ALIGN, FRAMES, Stem, write_song
+from xbox_catalog import Song, TRACK, arrangements, identifier
+from xbox_charts import compile_chart
+from xbox_dtb import Config, field
+from xbox_songs import recording, routes
+
+
+def binary(nodes):
+    def encode(node):
+        if isinstance(node, list):
+            return pack("<I", 16) + body(node)
+        if isinstance(node, int):
+            return pack("<Ii", 0, node)
+        if isinstance(node, float):
+            return pack("<If", 1, node)
+        kind, text = node if isinstance(node, tuple) else (5, node)
+        if kind in (8, 9):
+            return pack("<II", kind, 0)
+        return pack("<II", kind, len(text)) + text.encode("ascii")
+
+    def body(items):
+        return pack("<HI", len(items), 0) + b"".join(map(encode, items))
+
+    return b"\x01" + body(nodes)
+
+
+class SongTest(TestCase):
+    def test_arrangements(self):
+        class File:
+            def __init__(self, data):
+                self.data = data
+
+            def read_bytes(self):
+                return self.data
+
+            def open(self, mode):
+                return BytesIO(self.data)
+
+        class Pack:
+            def __init__(self):
+                self.items = []
+
+            def add(self, kind, source):
+                source.seek(0)
+                data = source.read()
+                self.items.append((kind, data))
+                return 0, len(self.items) * ALIGN, len(data), 0
+
+        def chart(*parts):
+            tracks = []
+            for name in (*parts, b"EVENTS"):
+                data = b"\x00\xff\x03" + bytes([len(name)]) + name
+                data += (b"\x60\xff\x01\x05[end]" if name == b"EVENTS" else
+                         b"\x00\x90\x3c\x64\x30\x80\x3c\x00")
+                data += b"\x00\xff\x2f\x00"
+                tracks.append(pack(">4sI", b"MTrk", len(data)) + data)
+            return File(compile_chart(pack(">4sIHHH", b"MThd", 6, 1, len(tracks), 96)
+                                      + b"".join(tracks)))
+
+        def audio(count, level):
+            output = BytesIO()
+            stem = Stem(BytesIO(bytes([level]) * 4), 1)
+            write_song(output, identifier("gh2", "sample"), *([stem] * count))
+            return File(output.getvalue())
+
+        song = Song("gh2", "sample", "Sample", "", chart(b"PART GUITAR"), audio(2, 1),
+                    coop=audio(3, 2), coop_chart=chart(b"PART GUITAR COOP", b"PART BASS"),
+                    versus=audio(2, 3))
+        with patch("xbox_catalog.private", lambda path: path):
+            packs = Pack()
+            fields, _, _ = arrangements(song, packs, {})
+            self.assertEqual(len(TRACK.pack(1, 2, 3, 0, 170, *fields)), 128)
+            self.assertEqual(fields[::9], [1, 0x1010, 1])
+            self.assertEqual(fields[2::9], [ALIGN, 3 * ALIGN, ALIGN])
+            self.assertEqual(fields[6::9], [2 * ALIGN, 4 * ALIGN, 5 * ALIGN])
+            fallback = Song("gh2", "sample", "Sample", "", song.chart, song.solo)
+            packs = Pack()
+            fields, _, _ = arrangements(fallback, packs, {})
+            self.assertEqual(len(packs.items), 2)
+            self.assertEqual(fields, fields[:9] * 3)
+
+    def test_gh1(self):
+        files = {
+            "config/gen/songs.dtb": binary([(0x20, "PAIR"), [[2, 3]], (0x21, "more.dta")]),
+            "config/gen/more.dtb": binary([
+                (7, "PAIR"), ["example", ["song", ["name", "demo"],
+                                          ["slip_tracks", ["PAIR"]], ["tracks", 1],
+                                          ["pans", [-1, 1, -1, 1]], ["vols", [1, 1, 0.5, 1]]]],
+                (8, ""), ["other"], (9, "")]),
+            "demo.vgs": (pack("<4sI", b"VgS!", 2) + pack("<II", 48000, 1) * 4).ljust(128, b"\0")
+                        + b"".join(bytes([8, 128 + i]) + bytes([(i + 1) * 17]) * 14 for i in range(4)),
+        }
+        entries = Config(files.__getitem__).load("config/songs.dta")
+        self.assertEqual(len(entries), 1)
+        audio = field(field(entries, "example"), "song")
+        out = BytesIO()
+        self.assertEqual(recording(files.__getitem__, "gh1", audio, 99, out), (2, 28))
+        self.assertEqual(unpack_from("<hh", out.getvalue(), ALIGN), (16, 32))
+        self.assertEqual(unpack_from("<hh", out.getvalue(), ALIGN + FRAMES * 4), (24, 64))
+
+    def test_gh2(self):
+        audio = ["song", ["tracks", [["guitar", [2, 3]], ["rhythm", 4]]],
+                 ["vols", [0, 0, -6, 0, 0]], ["pans", [-1, 1, -1, 1, 0]]]
+        mix = routes(audio, "gh2")
+        self.assertEqual([r.voice for r in mix], [0, 0, 1, 1, 2])
+        self.assertAlmostEqual(mix[2].left, 0.50118723)
+        self.assertEqual(mix[4].right, 180 / 255)
+        audio[1][1][1][1] = 3
+        with self.assertRaises(ValueError):
+            routes(audio, "gh80s")
+
+    def test_mogg(self):
+        audio = ["song_coop", ["name", "alternate"],
+                 ["tracks", [["guitar", [2, 3]], ["bass", [4, 5]]]],
+                 ["vols", [0] * 6], ["pans", [-1, 1] * 3]]
+        ogg = BytesIO()
+        t = np.arange(FRAMES)[:, None] / 48000
+        # The six-channel Vorbis encoder low-passes its final (LFE) input.
+        frequencies = np.array([375, 750, 1125, 1500, 1875, 93.75])
+        sf.write(ogg, 0.25 * np.sin(2 * np.pi * t * frequencies), 48000,
+                 format="OGG", subtype="VORBIS")
+        files = {"alternate.mogg": pack("<II", 10, 16) + bytes(8) + ogg.getvalue()}
+        out = BytesIO()
+        self.assertEqual(recording(files.__getitem__, "gh2x", audio, 777, out), (3, FRAMES))
+        planes = np.frombuffer(out.getvalue(), dtype="<i2", offset=ALIGN).reshape(3, FRAMES, 2)
+        peaks = np.abs(np.fft.rfft(planes, axis=1)).argmax(axis=1)
+        self.assertTrue((planes.std(axis=1) > 3000).all())
+        np.testing.assert_array_equal(peaks.ravel(), frequencies * FRAMES // 48000)
+        files["alternate.mogg"] = pack("<II", 11, 8) + ogg.getvalue()
+        with self.assertRaises(ValueError):
+            recording(files.__getitem__, "gh2x", audio, 777, BytesIO())
+
+    def test_include_cycle(self):
+        with self.assertRaisesRegex(ValueError, "include chain"):
+            Config(lambda _: binary([(0x21, "a.dta")])).load("config/a.dta")
+
+
+if __name__ == "__main__":
+    main()

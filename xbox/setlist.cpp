@@ -48,7 +48,7 @@ bool Setlist::fill(unsigned game) {
     unsigned selected = 0, visible = 0, tier = 0;
     for (unsigned i = 0; i < count; ++i) {
         SongInfo info;
-        if (!catalog.describe(saves, {game, i, slot, all}, info)) return false;
+        if (!catalog.describe(saves, {game, i, slot, all}, info, mode)) return false;
         const auto access = mode == Mode::Career ? career.access(i, difficulty) : info.access;
         if (access == Access::Hidden) continue;
         if (mode == Mode::Coop && (!(info.lanes & 0xff) || !(info.lanes & 0xff00))) continue;
@@ -87,7 +87,7 @@ bool Setlist::focus(unsigned row) {
 }
 
 bool Setlist::read(unsigned row, SongInfo& out) const {
-    if (row >= size || !catalog.metadata({shown, rows[row].index, slot, all}, out))
+    if (row >= size || !catalog.metadata({shown, rows[row].index, slot, all}, out, mode))
         return false;
     out.access = rows[row].access;
     if (out.access == Access::LockedEncore) {

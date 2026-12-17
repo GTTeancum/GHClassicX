@@ -19,13 +19,13 @@ bool supports(uint32_t lanes, const PlayerSetup& player) {
 }
 
 bool Catalog::load(void* arena, unsigned capacity) {
-    static_assert(sizeof(Game) == 136 && sizeof(Track) == 72);
+    static_assert(sizeof(Game) == 136 && sizeof(Track) == 128);
     if (games || !arena || (uintptr_t(arena) & 7) || capacity < sizeof(Header)) return false;
     auto* raw = static_cast<uint8_t*>(arena);
     FILE* f = fopen("D:\\00000000.GXL", "rb");
     if (!f) return false;
     auto& h = *reinterpret_cast<Header*>(raw);
-    const bool ok = fread(raw, 1, sizeof(h), f) == sizeof(h) && !memcmp(h.tag, "GXL1", 4) &&
+    const bool ok = fread(raw, 1, sizeof(h), f) == sizeof(h) && !memcmp(h.tag, "GXL2", 4) &&
         h.bytes >= sizeof(h) && h.bytes <= capacity && h.bytes <= INT32_MAX &&
         fread(raw + sizeof(h), 1, h.bytes - sizeof(h), f) == h.bytes - sizeof(h) &&
         fgetc(f) == EOF && !ferror(f);
@@ -78,9 +78,11 @@ bool Catalog::load(void* arena, unsigned capacity) {
         for (unsigned j = 0; j < game.count; ++j) {
             const auto& t = tracks[first + j];
             if (!ids[first + j] || !text(t.symbol) || !text(t.title) || (t.artist && !text(t.artist)) ||
-                !t.lanes || t.lanes > UINT16_MAX || !valid(t.chart) || !valid(t.solo) ||
-                (t.coop.bytes && !valid(t.coop)) ||
                 (t.price && (j < game.career || j >= game.career + game.bonus))) return false;
+            const Arrangement* versions[] = {&t.solo, &t.coop, &t.versus};
+            for (const auto* v : versions)
+                if (!v->lanes || v->lanes > UINT16_MAX || !valid(v->chart) || !valid(v->audio))
+                    return false;
         }
         tier += game.tiers;
         first += game.count;
@@ -106,7 +108,7 @@ unsigned Catalog::rows(unsigned game) const {
     return game < games ? lists[game].count : 0;
 }
 
-bool Catalog::metadata(Pick pick, SongInfo& out) const {
+bool Catalog::metadata(Pick pick, SongInfo& out, Mode mode) const {
     if (pick.row >= rows(pick.game)) return false;
     const auto& list = lists[pick.game];
     const unsigned index = list.first + pick.row;
@@ -120,12 +122,12 @@ bool Catalog::metadata(Pick pick, SongInfo& out) const {
     }
     const bool extra = pick.row >= list.career + list.bonus;
     out = {ids[index], strings + t.symbol, strings + t.title, strings + t.artist, tier,
-           t.price, t.lanes, Access::Playable, !extra && pick.row >= list.career};
+           t.price, t.select(mode).lanes, Access::Playable, !extra && pick.row >= list.career};
     return true;
 }
 
-bool Catalog::describe(const Saves& saves, Pick pick, SongInfo& out) const {
-    if (!saves.ready || saves.plans != plans || !metadata(pick, out)) return false;
+bool Catalog::describe(const Saves& saves, Pick pick, SongInfo& out, Mode mode) const {
+    if (!saves.ready || saves.plans != plans || !metadata(pick, out, mode)) return false;
     if (out.tier || out.store) out.access = saves.access(pick.game, pick.row, pick.allAccess);
     return true;
 }
@@ -151,19 +153,22 @@ LoadError Catalog::start(Concert& concert, Pick pick, Setup setup, void* chart,
         if ((setup.player[0].part <= Part::CoopGuitar) == (setup.player[1].part <= Part::CoopGuitar))
             return LoadError::Selection;
     }
-    bool alternate = setup.mode == Mode::Coop;
+    Mode version = setup.mode;
+    if (version != Mode::FaceOff && version != Mode::ProFaceOff &&
+        setup.player[0].part != Part::Guitar) version = Mode::Coop;
+    const auto& arrangement = track.select(version);
     for (unsigned i = 0; i < setup.count(); ++i) {
         auto& p = setup.player[i];
-        if (!supports(track.lanes, p)) return LoadError::Selection;
+        if (!supports(arrangement.lanes, p)) return LoadError::Selection;
         p.rules.hopoThreshold = track.hopo;
-        alternate |= p.part != Part::Guitar;
     }
-    const auto& audio = alternate && track.coop.bytes ? track.coop : track.solo;
+    const auto& audio = arrangement.audio;
+    const auto& midi = arrangement.chart;
     char chartPath[20], audioPath[20];
     // Both streams open their file handles synchronously in Concert::load.
-    snprintf(chartPath, sizeof(chartPath), "D:\\%08u.GXP", track.chart.pack);
+    snprintf(chartPath, sizeof(chartPath), "D:\\%08u.GXP", midi.pack);
     snprintf(audioPath, sizeof(audioPath), "D:\\%08u.GXP", audio.pack);
-    return concert.load(setup, {chartPath, track.chart.offset, track.chart.bytes, track.chart.crc},
+    return concert.load(setup, {chartPath, midi.offset, midi.bytes, midi.crc},
                         {audioPath, audio.offset, audio.bytes, audio.crc}, pick.game, pick.slot,
                         chart, chartBytes, streams, streamBytes);
 }

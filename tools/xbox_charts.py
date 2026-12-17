@@ -240,26 +240,43 @@ def compile_chart(data, game=None):
     return HEADER.pack(b"GXC1", division, tracks, RATE, len(events), len(pool), 0) + records + pool
 
 
-def charts(volume):
-    files = {path.upper(): (size, start) for path, size, start in volume.files}
-    size, start = files["GEN/MAIN.HDR"]
-    ark = Ark(volume.read(start, 0, size))
-    parts = [files[f"GEN/MAIN_{i}.ARK"] for i in range(len(ark.part_sizes))]
-    if [size for size, _ in parts] != ark.part_sizes:
-        raise ValueError("archive lengths disagree with header")
-    for path, size, expanded, part, offset in ark.entries:
-        if not path.lower().endswith(".mid"):
-            continue
-        limit, start = parts[part]
+class Archive:
+    """Look up source files by archive name, without extracting an ARK."""
+
+    def __init__(self, volume):
+        self.volume = volume
+        files = {path.upper(): (size, start) for path, size, start in volume.files}
+        size, start = files["GEN/MAIN.HDR"]
+        ark = Ark(volume.read(start, 0, size))
+        self.parts = [files[f"GEN/MAIN_{i}.ARK"] for i in range(len(ark.part_sizes))]
+        if [size for size, _ in self.parts] != ark.part_sizes:
+            raise ValueError("archive lengths disagree with header")
+        self.entries = {}
+        for path, size, expanded, part, offset in ark.entries:
+            key = path.lower()
+            if key in self.entries and self.entries[key] != (size, expanded, part, offset):
+                raise ValueError(f"ambiguous archive path: {path}")
+            self.entries[key] = size, expanded, part, offset
+
+    def read(self, path):
+        size, expanded, part, offset = self.entries[path.lower()]
+        limit, start = self.parts[part]
         if offset + size > limit:
             raise ValueError(f"out of range: {path}")
-        raw = volume.read(start, offset, size)
+        raw = self.volume.read(start, offset, size)
         if len(raw) != size:
             raise ValueError(f"short read: {path}")
         data = unpack(raw, size, expanded)
         if expanded and len(data) != expanded:
             raise ValueError(f"bad decoded length: {path}")
-        yield path, data
+        return data
+
+
+def charts(volume):
+    archive = Archive(volume)
+    for path in archive.entries:
+        if path.endswith(".mid"):
+            yield path, archive.read(path)
 
 
 def install(image):

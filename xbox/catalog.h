@@ -31,21 +31,26 @@ public:
     const Campaign* campaigns() const { return plans; }
     const char* name(unsigned game) const;
     unsigned rows(unsigned game) const;
-    bool describe(const Saves& saves, Pick pick, SongInfo& out) const;
+    bool describe(const Saves& saves, Pick pick, SongInfo& out, Mode mode = Mode::Quickplay) const;
     bool buy(Saves& saves, Pick pick, Engine engine) const;
     LoadError start(Concert& concert, Pick pick, Setup setup,
                     void* chart, unsigned chartBytes, void* streams, unsigned streamBytes) const;
 private:
     friend class Setlist;
-    bool metadata(Pick pick, SongInfo& out) const;
+    bool metadata(Pick pick, SongInfo& out, Mode mode = Mode::Quickplay) const;
     struct Game {
         uint32_t id, label, first, count, career, bonus, venue, tiers, encores, starting;
         uint32_t playable[4], stars[4][5];
     };
     struct Chunk { uint32_t pack, offset, bytes, crc; };
+    struct Arrangement { uint32_t lanes; Chunk chart, audio; };
     struct Track {
-        uint32_t symbol, title, artist, price, lanes, hopo;
-        Chunk chart, solo, coop;
+        uint32_t symbol, title, artist, price, hopo;
+        Arrangement solo, coop, versus;
+        const Arrangement& select(Mode mode) const {
+            if (mode == Mode::FaceOff || mode == Mode::ProFaceOff) return versus;
+            return mode == Mode::Coop ? coop : solo;
+        }
     };
     Campaign plans[4]{};
     const Game* lists = nullptr;
