@@ -1,6 +1,6 @@
 #pragma once
 
-#include "notes.h"
+#include "performance.h"
 
 namespace ghx {
 
@@ -35,12 +35,18 @@ struct Streak {
 class Guitar {
 public:
     // faceOffMask is 1 or 2 in Face-Off and 3 when playing the whole lane.
-    void start(Lane lane, Rules rules, uint8_t faceOffMask, ResultSink sink);
+    void start(const Chart& chart, Lane lane, Rules rules, Scoring scoring,
+               uint8_t faceOffMask, ResultSink sink);
     void seek(uint32_t songSample);
     void fret(InputTime time, uint8_t mask);
     void strum(InputTime time);
     void advance(InputTime time);
-    void setPower(bool active) { powered = active; }
+    void activate() { performance.activate(); }
+    void whammy(uint8_t bar) { performance.whammy(bar); }
+    const PerformanceState& state() const { return performance.state(); }
+    bool settled() const {
+        return next == lane.count && pending == none && !performance.holding();
+    }
     const Streak& stats() const { return streak; }
 
 private:
@@ -50,11 +56,12 @@ private:
     Rules rules{};
     ResultSink sink{};
     Streak streak{};
+    Performance performance{};
     uint32_t first, next, lastHit, locked, pending, hammered;
     uint32_t hitPoll, swingPoll;
     int64_t lastMiss, lastSwing, expires;
     uint8_t held, seats;
-    bool strummed, powered, inPhrase, lostPhrase, pendingAfterHammer;
+    bool strummed, inPhrase, lostPhrase, pendingAfterHammer;
 
     uint32_t eligible(uint32_t from) const;
     uint32_t closest(int64_t sample) const;

@@ -9,19 +9,24 @@ bool valid(PlaybackRate speed) {
 
 bool Song::begin(const Chart& source, const Seat* players, uint8_t count,
                  uint64_t consumed, PlaybackRate speed) {
-    if (!players || !count || count > 2 || !valid(speed) || !source.count) return false;
+    if (!players || !count || count > 2 || !valid(speed) || !source.count || !source.division)
+        return false;
     for (uint8_t i = 0; i < count; ++i) {
         const Seat& p = players[i];
-        if (!p.lane.count || !p.lane.gems || !p.faceOffMask || p.faceOffMask > 3)
+        if (!p.lane.count || !p.lane.gems || !p.faceOffMask || p.faceOffMask > 3 ||
+            !p.scoring.valid())
             return false;
     }
     seats = count;
     for (uint8_t i = 0; i < count; ++i) {
         const Seat& p = players[i];
-        guitars[i].start(p.lane, p.rules, p.faceOffMask, p.sink);
+        guitars[i].start(source, p.lane, p.rules, p.scoring, p.faceOffMask, p.sink);
+        totals[i] = totalsFor(p.lane, p.faceOffMask, source.division, p.scoring);
+        engines[i] = p.rules.engine;
         sync[i] = p.syncSamples;
     }
     rate = speed;
+    jumped = false;
     paused = false;
     cues.seek(source, 0);
     sourceQ32 = remainder = poll = 0;
@@ -56,6 +61,8 @@ void Song::step(uint64_t consumed) {
 bool Song::transport(uint64_t consumed, PlaybackRate speed, bool pause) {
     if (!seats || consumed < lastDevice || !valid(speed)) return false;
     step(consumed);
+    if (!paused)
+        for (uint8_t i = 0; i < seats; ++i) guitars[i].advance(now(i));
     if (paused != pause) ++generation;
     paused = pause;
     if (speed.denominator != rate.denominator) remainder = 0;
@@ -65,12 +72,25 @@ bool Song::transport(uint64_t consumed, PlaybackRate speed, bool pause) {
 
 void Song::seek(uint64_t consumed, uint32_t sample) {
     if (!seats) return;
+    jumped = true;
     ++generation;
     sourceQ32 = uint64_t(sample) << 32;
     remainder = 0;
     lastDevice = consumed;
     cues.seek(*cues.chart, sample);
     for (uint8_t i = 0; i < seats; ++i) guitars[i].seek(sample);
+}
+
+bool Song::result(uint8_t seat, SongResult& out) const {
+    if (seat >= seats || jumped || !totals[seat].notes || !guitars[seat].settled()) return false;
+    const ChartTotals& total = totals[seat];
+    const Streak& run = guitars[seat].stats();
+    if (run.hits + run.passed < total.notes) return false;
+    const uint32_t score = guitars[seat].state().score();
+    out = {score, total.baseScore, total.notes, run.hits, run.passed, run.misses, run.best,
+           run.phrases, total.stars(engines[seat], score),
+           run.hits == total.notes && !run.passed && run.best == run.hits};
+    return true;
 }
 
 bool Song::update(uint64_t consumed, const Control* controls, uint32_t count) {
@@ -91,6 +111,9 @@ bool Song::update(uint64_t consumed, const Control* controls, uint32_t count) {
             step(c.consumed);
             Guitar& player = guitars[c.seat];
             const InputTime at = now(c.seat);
+            player.advance(at);
+            player.whammy(c.whammy);
+            if (c.activate) player.activate();
             player.fret(at, c.frets);
             if (c.swing) player.strum(at);
         }

@@ -12,7 +12,9 @@ bool matches(uint8_t held, uint8_t frets) {
 }
 }
 
-void Guitar::start(Lane source, Rules config, uint8_t faceOffMask, ResultSink target) {
+void Guitar::start(const Chart& chart, Lane source, Rules config, Scoring scoring,
+                   uint8_t faceOffMask, ResultSink target) {
+    performance.bind(chart, scoring);
     lane = source;
     rules = config;
     seats = faceOffMask;
@@ -26,7 +28,8 @@ void Guitar::seek(uint32_t songSample) {
     hitPoll = swingPoll = none;
     lastMiss = lastSwing = expires = before;
     held = 0;
-    strummed = powered = inPhrase = lostPhrase = pendingAfterHammer = false;
+    strummed = inPhrase = lostPhrase = pendingAfterHammer = false;
+    performance.reset(songSample);
     streak = {};
 }
 
@@ -66,7 +69,7 @@ bool Guitar::phrase(uint32_t index, Verdict verdict) {
         inPhrase = true;
         lostPhrase = false;
     }
-    if (powered && !rules.overlap) {
+    if (performance.state().active && !rules.overlap) {
         if (gh1) inPhrase = false;
         else lostPhrase = true;
     } else if (!hitNote) {
@@ -81,6 +84,10 @@ bool Guitar::phrase(uint32_t index, Verdict verdict) {
 void Guitar::report(uint32_t index, int64_t sample, Verdict verdict, uint8_t multiplier) {
     const bool won = phrase(index, verdict);
     if (won) ++streak.phrases;
+    if (verdict == Verdict::Strum || verdict == Verdict::Hammer)
+        performance.hit(lane.gems[index], multiplier, won);
+    else
+        performance.miss();
     if (sink.emit) sink.emit(sink.context, {index, sample, verdict, multiplier, won});
 }
 
@@ -102,7 +109,7 @@ void Guitar::hit(uint32_t index, InputTime time, bool hammer) {
     if (streak.current > streak.best) streak.best = streak.current;
     const uint8_t base = rules.engine == Engine::GH1 ? previous : streak.multiplier();
     report(index, time.sample, hammer ? Verdict::Hammer : Verdict::Strum,
-           uint8_t(base * (powered ? 2 : 1)));
+           uint8_t(base * (performance.state().active ? 2 : 1)));
 }
 
 void Guitar::miss(uint32_t index, int64_t sample, bool pass) {
@@ -117,21 +124,28 @@ void Guitar::miss(uint32_t index, int64_t sample, bool pass) {
 }
 
 void Guitar::advance(InputTime time) {
-    if (pending != none && time.sample > expires) {
-        const uint32_t index = pending;
-        pending = none;
-        if (!pendingAfterHammer || rules.engine == Engine::GH1)
-            miss(index, expires, false);
+    // Resolve crossed deadlines in song order. Score holds up to each
+    // boundary before changing the multiplier or losing a phrase.
+    while (true) {
+        int64_t deadline = INT64_MAX;
+        if (next < lane.count && !(rules.engine == Engine::GH2 && pending == next)) {
+            const Gem& gem = lane.gems[next];
+            const bool extra = rules.engine == Engine::GH2 && (gem.flags & Gem::Hopo);
+            deadline = gem.sample + slop + (extra ? grace : 0);
+        }
+        if (pending != none && expires <= deadline && time.sample > expires) {
+            performance.advance(expires, streak.multiplier());
+            const uint32_t index = pending;
+            pending = none;
+            if (!pendingAfterHammer || rules.engine == Engine::GH1)
+                miss(index, expires, false);
+        } else if (time.sample > deadline) {
+            performance.advance(deadline, streak.multiplier());
+            miss(next, deadline, true);
+            next = eligible(next + 1);
+        } else break;
     }
-    while (next < lane.count) {
-        if (rules.engine == Engine::GH2 && pending == next) break;
-        const Gem& gem = lane.gems[next];
-        const bool extra = rules.engine == Engine::GH2 && (gem.flags & Gem::Hopo);
-        const int64_t deadline = gem.sample + slop + (extra ? grace : 0);
-        if (time.sample <= deadline) break;
-        miss(next, deadline, true);
-        next = eligible(next + 1);
-    }
+    performance.advance(time.sample, streak.multiplier());
 }
 
 void Guitar::strum(InputTime time) {
@@ -176,6 +190,7 @@ void Guitar::fret(InputTime time, uint8_t mask) {
     if (mask == held) return;
     const bool press = (mask & ~held) != 0;
     held = mask;
+    performance.changeFrets(held);
     if (!held) strummed = false;
     if (pending != none && matches(held, lane.gems[pending].frets)) {
         hit(pending, time, false);

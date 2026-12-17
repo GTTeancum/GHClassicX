@@ -17,6 +17,7 @@ struct Seat {
     ResultSink sink;
     int32_t syncSamples;
     uint8_t faceOffMask;
+    Scoring scoring;
 };
 
 struct Control {
@@ -24,6 +25,14 @@ struct Control {
     uint32_t epoch;
     uint8_t seat, frets;
     bool swing;
+    uint8_t whammy = 0;
+    bool activate = false;
+};
+
+struct SongResult {
+    uint32_t score, baseScore, notes, hits, passed, misses, longestStreak, phrases;
+    uint8_t stars;
+    bool fullCombo;
 };
 
 class Song {
@@ -40,12 +49,16 @@ public:
     uint32_t position() const { return uint32_t(sourceQ32 >> 32); }
     const Streak& stats(uint8_t seat) const { return guitars[seat].stats(); }
     const Event* nextCue() { return cues.nextThrough(position()); }
-    void setPower(uint8_t seat, bool active) {
-        if (seat < seats) guitars[seat].setPower(active);
-    }
+    const PerformanceState& performance(uint8_t seat) const { return guitars[seat].state(); }
+    // Called only after the song's end event. Practice jumps invalidate a
+    // full-song result. The caller decides which modes may save results.
+    bool result(uint8_t seat, SongResult& out) const;
 
 private:
     Guitar guitars[2];
+    ChartTotals totals[2]{};
+    Engine engines[2]{};
+    bool jumped = false;
     int32_t sync[2]{};
     Cursor cues{};
     uint64_t sourceQ32 = 0, lastDevice = 0;
