@@ -24,9 +24,9 @@ bool read(unsigned id, unsigned players, const Catalog& catalog, Descriptor& d) 
     if (!f) return false;
     auto& h = d.h;
     const bool ok = fread(&h, 1, sizeof(h), f) == sizeof(h) &&
-        !memcmp(h.tag, "GXS1", 4) && h.id == id && h.catalog == catalog.checksumValue() &&
+        !memcmp(h.tag, "GXS2", 4) && h.id == id && h.catalog == catalog.checksumValue() &&
         players <= 2 && h.players == players && h.fonts <= 64 && !(players && h.fonts) &&
-        h.bytes == sizeof(h) + (3 + unsigned(players || h.fonts) + h.fonts)*sizeof(Chunk) &&
+        h.bytes == sizeof(h) + (3 + unsigned(players || h.fonts) + unsigned(players != 0) + h.fonts)*sizeof(Chunk) &&
         fread(d.parts, 1, h.bytes - sizeof(h), f) == h.bytes - sizeof(h) &&
         fgetc(f) == EOF && !ferror(f);
     fclose(f);
@@ -83,8 +83,13 @@ SceneError Scene::load(const Catalog& catalog, Residency& memory, const VideoInf
     if (menu) return SceneError::None;
     const auto ui = extent(d.parts[3], paths[3]);
     if (players) {
-        auto* items = static_cast<Placement*>(memory.scratch());
-        if (!highway.load(ui, items, limit.scratch / sizeof(Placement)) ||
+        char path[20];
+        auto* scratch = static_cast<uint8_t*>(memory.scratch());
+        const unsigned used = highway.cues.load(extent(d.parts[4], path), scratch, limit.scratch,
+                                                stage.nodeCount(), video);
+        if (!used || used >= limit.scratch) return SceneError::Layout;
+        auto* items = reinterpret_cast<Placement*>(scratch + used);
+        if (!highway.load(ui, items, (limit.scratch - used) / sizeof(Placement)) ||
             highway.players() != players) return SceneError::Layout;
     } else {
         // Metrics and localized strings share the end of the texture arena.

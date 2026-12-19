@@ -10,6 +10,7 @@ from zlib import crc32
 from xbox_audio import ALIGN, FRAMES, HEADER as AUDIO
 from xbox_charts import HEADER as CHART, EVENT, PRIVATE
 from xbox_scenes import Scenes
+from xbox_cues import cue_ids, index_chart
 
 
 LIMIT = 0x7fffffff
@@ -224,7 +225,7 @@ class Packs:
                 raise ValueError("pack verification failed")
 
 
-def arrangements(song, packs, audio_tails):
+def arrangements(song, packs, audio_tails, triggers=None):
     charts, recordings = {}, {}
     fields = []
     for i, (chart, audio) in enumerate(((song.chart, song.solo),
@@ -232,7 +233,10 @@ def arrangements(song, packs, audio_tails):
                                         (song.versus_chart or song.chart, song.versus or song.solo))):
         if chart not in charts:
             data = private(chart).read_bytes()
-            charts[chart] = (*chart_info(data), packs.add("GXC1", BytesIO(data)))
+            lanes, end, peak, items = chart_info(data)
+            indexed = index_chart(data, triggers or {})
+            charts[chart] = (lanes, end, peak + len(indexed) - len(data), items,
+                             packs.add("GXC2", BytesIO(indexed)))
         lanes, end, _, _, source = charts[chart]
         if audio not in recordings:
             with private(audio).open("rb") as f:
@@ -285,6 +289,8 @@ def build(campaigns, destination, scenes, flow):
     if not 1 <= len(campaigns) <= 4:
         raise ValueError("expected one to four campaigns")
     version, xbe = executable()
+    scenes = tuple(scenes)
+    triggers = cue_ids(scenes)
     destination = private(destination)
     if destination.exists():
         raise FileExistsError(destination)
@@ -340,7 +346,7 @@ def build(campaigns, destination, scenes, flow):
                 raise ValueError(f"duplicate identity or invalid price for {song.symbol}")
             seen.add(song.id)
             ids.extend(pack("<Q", song.id))
-            variants, resident, items = arrangements(song, packs, audio_tails)
+            variants, resident, items = arrangements(song, packs, audio_tails, triggers)
             peak = max(peak, resident)
             placements = max(placements, items)
             tracks.extend(TRACK.pack(text(song.symbol), text(song.title),

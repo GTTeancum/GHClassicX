@@ -231,9 +231,16 @@ bool Highway::render(const Concert& concert, const VideoInfo& video, DrawStats& 
 
 GameDraw Highway::gameDraw() {
     return {this,
-        [](void* context, const Concert&, const VideoInfo&, SceneFrame& frame) {
-            frame = static_cast<Highway*>(context)->scene;
-            return true;
+        [](void* context, const Concert& concert, const VideoInfo& video, SceneFrame& frame) {
+            auto& highway = *static_cast<Highway*>(context);
+            frame = highway.scene;
+            const auto& session = concert.play();
+            const unsigned at = session.song().position();
+            const auto& set = *concert.selection();
+            // The first event of the next practice section belongs to that section.
+            const unsigned end = session.endSample();
+            const unsigned last = end && end < set.end() ? end - 1 : end;
+            return highway.cues.prepare(set.chart(), at < last ? at : last, video, frame);
         },
         [](void* context, const Concert& concert, const VideoInfo& video, DrawStats& stats) {
             return static_cast<Highway*>(context)->render(concert, video, stats);

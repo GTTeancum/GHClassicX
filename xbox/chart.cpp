@@ -5,7 +5,7 @@ namespace {
 struct Header {
     uint32_t magic;
     uint16_t division, tracks;
-    uint32_t rate, count, poolBytes, reserved;
+    uint32_t rate, count, poolBytes, cues;
 };
 static_assert(sizeof(Header) == 24);
 
@@ -19,13 +19,19 @@ bool Chart::bind(const void* data, uint32_t bytes) {
     if (!data || (reinterpret_cast<uintptr_t>(data) & 3) || bytes < sizeof(Header))
         return false;
     const Header& h = *static_cast<const Header*>(data);
-    if (h.magic != 0x31435847u || h.rate != 48000 || h.reserved ||
+    if (h.magic != 0x32435847u || h.rate != 48000 || h.cues > h.count ||
         !h.tracks || !h.division || h.division >= 32768 || !h.count)
         return false;
     bytes -= sizeof(Header);
+    if (h.cues > bytes / sizeof(Cue)) return false;
+    const auto* timeline = reinterpret_cast<const Cue*>(&h + 1);
+    bytes -= h.cues * sizeof(Cue);
     if (h.count > bytes / sizeof(Event) || bytes - h.count * sizeof(Event) != h.poolBytes)
         return false;
-    const auto* records = reinterpret_cast<const Event*>(&h + 1);
+    const auto* records = reinterpret_cast<const Event*>(timeline + h.cues);
+    for (unsigned i = 0; i < h.cues; ++i)
+        if ((i && timeline[i].sample < timeline[i-1].sample) ||
+            timeline[i].sample > records[h.count-1].sample) return false;
     const auto* strings = reinterpret_cast<const uint8_t*>(records + h.count);
     for (uint32_t i = 0; i < h.count; ++i) {
         const Event& e = records[i];
@@ -43,7 +49,7 @@ bool Chart::bind(const void* data, uint32_t bytes) {
                 return false;
         }
     }
-    *this = {records, strings, h.count, h.division, h.tracks};
+    *this = {records, strings, h.count, h.division, h.tracks, timeline, h.cues};
     return true;
 }
 

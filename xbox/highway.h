@@ -11,6 +11,30 @@ struct CameraBox {
 };
 struct Counter { float x, y, z, step; };
 struct Overlay { Group group; CameraBox camera; };
+class VenueCues {
+public:
+    unsigned load(Extent file, void* storage, unsigned capacity, unsigned nodes, const VideoInfo& video);
+    bool prepare(const Chart& chart, uint32_t sample, const VideoInfo& video, SceneFrame& frame);
+private:
+    struct GroupState { uint32_t first, count, next; };
+    struct Step {
+        uint32_t flags, fade, first, count;
+        CameraBox camera;
+        Lighting lights;
+    };
+    struct Override { uint32_t node; int32_t value; };
+    GroupState* groups = nullptr;
+    const Step* steps = nullptr;
+    const Override* overrides = nullptr;
+    int8_t* visibility = nullptr;
+    unsigned groupCount = 0, nodeCount = 0, cursor = 0;
+    uint32_t previous = 0, since = 0;
+    bool initialized = false;
+    Lens camera{};
+    Lighting start{};
+    const Step* target = nullptr;
+    Lighting lightAt(uint32_t sample) const;
+};
 struct Layout {
     CameraBox board, hud;
     float fret[5], horizon, behind, tailUnit;
@@ -30,6 +54,7 @@ public:
     unsigned players() const { return seats; }
     // Camera/light cues can change the venue view during Session::update.
     SceneFrame& venue() { return scene; }
+    track::VenueCues cues;
     void overlay(const track::Overlay* layer) { panel = layer; }
     GameDraw gameDraw();
 private:

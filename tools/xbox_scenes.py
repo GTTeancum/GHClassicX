@@ -7,6 +7,7 @@ from struct import pack, pack_into, unpack_from
 from zlib import crc32
 
 from xbox_highway import CameraBox
+from xbox_cues import bank, cue_ids
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class Scene:
     motion: bytes
     layout: bytes
     fonts: tuple = ()
+    triggers: tuple = ()
 
 
 def word(data, at):
@@ -48,6 +50,8 @@ class Scenes:
         self.peak = [0, 0, 0, 0]
         papers = set()
         seats = set()
+        scenes = tuple(scenes)
+        ids = cue_ids(scenes)
         for s in scenes:
             if not s.id or s.id in self.pending or s.players not in (0, 1, 2):
                 raise ValueError("invalid or duplicate scene ID")
@@ -55,7 +59,9 @@ class Scenes:
                 raise ValueError("invalid scene lighting")
             if len(s.nodes) != word(s.motion, 8) or set(s.nodes.values()) != set(range(len(s.nodes))):
                 raise ValueError("motion node table mismatch")
-            raw = bytearray(pack("<4s7I", b"GXS1", 0, 0, s.id, 0, s.players, len(s.fonts), s.clear))
+            if not s.players and s.triggers:
+                raise ValueError("chart triggers require a gameplay scene")
+            raw = bytearray(pack("<4s7I", b"GXS2", 0, 0, s.id, 0, s.players, len(s.fonts), s.clear))
             raw.extend(s.camera.encode(s.nodes))
             raw.extend(pack("<32f", *(n for v in s.lights for n in v)))
             raw.extend(add_bank(packs, b"GXG1", s.geometry, 28))
@@ -67,8 +73,10 @@ class Scenes:
                         len(s.layout) != 16 + 1108 * s.players):
                     raise ValueError("invalid gameplay layout")
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
+                cues = bank(s.triggers, s.nodes, ids)
+                raw.extend(add_bank(packs, b"GXQ1", cues, 8))
                 seats.add(s.players)
-                scratch = placements * 36
+                scratch = placements * 36 + len(cues) + ((len(s.nodes) + 3) & ~3)
             elif not s.layout and not s.fonts:
                 scratch = 0
             elif s.id not in games:
