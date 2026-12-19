@@ -22,7 +22,7 @@ class Reader:
         start = self.at
         self.at += size
         if self.at > len(self.body):
-            raise ValueError("truncated mesh")
+            raise ValueError("truncated Milo object")
         return self.body[start:self.at]
 
     def word(self):
@@ -33,6 +33,15 @@ class Reader:
 
     def names(self):
         return tuple(self.string() for _ in range(self.word()))
+
+    def object_header(self, version):
+        if self.word() != int(version == 25):
+            raise ValueError("unexpected object header")
+        self.string()
+        if self.take(1)[0]:
+            self.array()
+        if version == 25:
+            self.string()  # 360 authoring note
 
     def array(self, depth=0):
         if depth >= 64:
@@ -68,15 +77,12 @@ class Mesh:
     bone_data: bytes
 
 
-def read_mesh(body: bytes) -> Mesh:
+def read_mesh(body: bytes, version=24) -> Mesh:
     """Read Mesh 25/28. Keep object references in their original byte encoding."""
     r = Reader(body)
     rev = r.word()
     if rev == 28:
-        r.word()
-        r.string()
-        if r.take(1)[0]:
-            r.array()
+        r.object_header(version)
     elif rev != 25:
         raise ValueError(f"unsupported mesh revision {rev}")
     trans = r.word()
@@ -109,7 +115,7 @@ def read_mesh(body: bytes) -> Mesh:
     faces = r.word()
     indices = r.take(faces * 6)
     groups = r.take(r.word())
-    if groups and sum(groups) != faces:
+    if groups and (faces or not owner) and sum(groups) != faces:
         raise ValueError("invalid face groups")
     # A null bone reference precedes the optional strip cache. The Xbox
     # uses the original faces. Preserve nonempty bindings for rig resolution.

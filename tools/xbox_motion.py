@@ -175,7 +175,7 @@ def character(body, nodes, gh1=False):
     return Clip(start, end, rate, lead, tuple(channels), tuple(transitions), tuple(events))
 
 
-def transform(body, nodes):
+def transform(body, nodes, version=24):
     """Read TransAnim camera/prop keys. Return owner and trailing class fields."""
     r = Reader(body)
     rev = r.word()
@@ -189,10 +189,7 @@ def transform(body, nodes):
         r.names()
         r.take(16)
     elif rev == 6:
-        r.word()
-        r.string()
-        if r.take(1)[0]:
-            r.array()
+        r.object_header(version)
         if r.word() != 4:
             raise ValueError("unsupported Anim revision")
         r.take(8)

@@ -212,16 +212,6 @@ class Material:
     uv: tuple = (1., 0., 0., 1., 0., 0.)
 
 
-def object_header(r, version):
-    if r.word() != int(version == 25):
-        raise ValueError("unexpected object header")
-    r.string()
-    if r.take(1)[0]:
-        r.array()
-    if version == 25:
-        r.string()  # 360 object note
-
-
 def read_tex(body, version, external=None, tables=None):
     """Resolve embedded Tex 8/10 data or an archive-relative bitmap reference.
 
@@ -230,7 +220,7 @@ def read_tex(body, version, external=None, tables=None):
     r = Reader(body)
     revision = r.word()
     if revision == 10:
-        object_header(r, version)
+        r.object_header(version)
     elif revision != 8:
         raise ValueError(f"unsupported Tex revision {revision}")
     width, height, _ = r.word(), r.word(), r.word()
@@ -269,7 +259,7 @@ def read_pass(body, version, textures):
     r = Reader(body)
     if r.word() != (28 if version == 25 else 27):
         raise ValueError("expected a Mat 27/28 diffuse pass")
-    object_header(r, version)
+    r.object_header(version)
     blend = r.word()
     color = unpack_from("<4f", r.take(16))
     prelit, environ = r.take(2)

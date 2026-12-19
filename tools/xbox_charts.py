@@ -258,6 +258,10 @@ class Archive:
                 raise ValueError(f"ambiguous archive path: {path}")
             self.entries[key] = size, expanded, part, offset
 
+    def directory(self, path):
+        from xbox_milo import directory
+        return directory(self.read(path))
+
     def read(self, path):
         size, expanded, part, offset = self.entries[path.lower()]
         limit, start = self.parts[part]

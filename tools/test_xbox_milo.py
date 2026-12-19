@@ -1,0 +1,116 @@
+"""Synthetic directory, object linking and native bank checks."""
+
+from struct import pack, unpack_from
+import unittest
+import zlib
+
+from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory
+from xbox_geometry import DRAW
+from xbox_textures import INTENSIFY, PASS
+
+
+def word(n):
+    return pack("<I", n)
+
+
+def string(s):
+    return word(len(s)) + s
+
+
+IDENTITY = pack("<12f", 1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0)
+HEADER = word(1) + string(b"") + bytes(1) + string(b"note")
+ROOT = word(17) + MARK + word(255)
+
+
+def raw(version, objects):
+    header = word(version)
+    if version != 10:
+        header += string(b"ObjectDir") + string(b"root") + bytes(8)
+    header += word(len(objects)) + b"".join(string(k) + string(n) for k, n, _ in objects)
+    header += word(1) + string(b"outside") if version == 10 else ROOT + MARK
+    return header + b"".join(body + MARK for _, _, body in objects)
+
+
+def wrapped(data, magic):
+    chunks = [data[:23], data[23:]]
+    blocks = []
+    for chunk in chunks:
+        block = chunk if magic == STORED else zlib.compress(chunk)[2:-4]
+        blocks.append((word(len(chunk)) if magic == SIZED else b"") + block)
+    return (pack("<4I", magic, 24, 2, max(map(len, chunks))) +
+            b"".join(word(len(b)) for b in blocks) + b"".join(blocks))
+
+
+def mesh(owner=b"", legacy=False, children=()):
+    body = word(25) + word(8) if legacy else word(28) + HEADER + word(9)
+    body += IDENTITY * 2
+    if legacy:
+        body += word(len(children)) + b"".join(map(string, children))
+    body += bytes(9) + string(b"stale" if legacy else b"bone")
+    body += word(3) + b"\1" + bytes(20) + string(b"base") + string(owner) + bytes(9)
+    body += bytes(8) if owner else word(3) + IDENTITY * 3 + pack("<I3H", 1, 0, 1, 2)
+    body += word(1) + b"\1"
+    return body + (string(b"bone") + bytes(12) + IDENTITY * 4 if owner else bytes(4))
+
+
+def material(following):
+    return (word(28) + HEADER + word(1) + pack("<4f", 1, 1, 1, 1) + bytes(12) +
+            word(0) + IDENTITY + string(b"diffuse") + string(following) + b"\1" + bytes(47))
+
+
+def scene(following=b""):
+    # BC1 endpoint 0 > endpoint 1 keeps the block in four-color mode.
+    bitmap = pack("<BBIBHHH19x", 1, 4, 8, 0, 4, 4, 2) + bytes([2, 3, 0, 1, 4, 5, 6, 7])
+    tex = word(10) + HEADER + pack("<III", 4, 4, 4) + bytes(13) + bitmap
+    return Rig(directory(wrapped(raw(25, [
+        (b"Mesh", b"copy", mesh(b"source")),
+        (b"Mesh", b"source", mesh()),
+        (b"Trans", b"bone", word(9) + HEADER + IDENTITY * 2 + bytes(13)),
+        (b"Mat", b"base", material(b"overlay")),
+        (b"Mat", b"overlay", material(following)),
+        (b"Tex", b"diffuse", tex),
+    ]), SIZED)))
+
+
+class SceneTests(unittest.TestCase):
+    def test_wrappers_and_false_marker(self):
+        data = raw(24, [(b"Mesh", b"\xff", word(25))])
+        for magic in (STORED, DEFLATED, SIZED):
+            source = directory(wrapped(data, magic))
+            self.assertEqual(source.root, (b"ObjectDir", b"root", ROOT))
+            self.assertEqual(source.objects[b"Mesh", b"\xff"], word(25))
+
+    def test_invalid_boundaries(self):
+        data = raw(24, [(b"Mesh", b"x", word(25))])
+        blob = wrapped(data, SIZED)
+        for broken in (data[:-1], blob[:-1], blob[:12] + word(1) + blob[16:],
+                       blob[:4] + word(20) + blob[8:], blob[:24] + word(22) + blob[28:]):
+            with self.assertRaises(ValueError):
+                directory(broken)
+
+    def test_legacy_children(self):
+        source = directory(raw(10, [(b"Mesh", b"child", mesh(legacy=True)),
+                                    (b"Mesh", b"parent", mesh(legacy=True, children=(b"child",)))]))
+        self.assertEqual(source.externals, (b"outside",))
+        rig = Rig(source)
+        self.assertEqual(rig.nodes, {b"parent": 0, b"child": 1})
+        self.assertEqual(rig.parents[1], 0)
+
+    def test_shared_geometry_and_passes(self):
+        rig = scene()
+        banks = rig.banks([b"copy", b"source"])
+        tag, _, ranges, count, offset = unpack_from("<4s4I", banks.geometry)
+        self.assertEqual((tag, ranges, count), (b"GXG1", 1, 4))
+        draws = [DRAW.unpack_from(banks.geometry, offset + i * DRAW.size) for i in range(count)]
+        self.assertEqual(draws, [(0, rig.nodes[name], mid, skin, 1)
+                                 for name, skin in ((b"copy", 1), (b"source", 0))
+                                 for mid in (0, 1)])
+        self.assertEqual(unpack_from("<4s4xII", banks.motion), (b"GXM1", 3, 1))
+        tag, _, images, passes, offset = unpack_from("<4s4I", banks.textures)
+        self.assertEqual((tag, images, passes), (b"GXT1", 1, 2))
+        self.assertEqual(PASS.unpack_from(banks.textures, offset)[3], INTENSIFY)
+        self.assertEqual(next(iter(banks.images)).data, bytes([3, 2, 1, 0, 5, 4, 7, 6]))
+
+    def test_pass_cycle(self):
+        with self.assertRaisesRegex(ValueError, "cyclic material"):
+            scene(b"base").banks([b"source"])
