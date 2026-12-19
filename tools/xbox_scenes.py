@@ -66,7 +66,7 @@ class Scenes:
             raw.extend(pack("<32f", *(n for v in s.lights for n in v)))
             raw.extend(add_bank(packs, b"GXG3", s.geometry, 28))
             raw.extend(add_bank(packs, b"GXT2", s.textures, 28))
-            raw.extend(add_bank(packs, b"GXM2", s.motion, 28))
+            raw.extend(add_bank(packs, b"GXM3", s.motion, 28))
             texture = len(s.textures)
             if s.players:
                 if (s.fonts or word(s.layout, 4) != s.players or word(s.layout, 8) != 1108 or

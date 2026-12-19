@@ -11,13 +11,15 @@ namespace {
 using namespace motion;
 struct Header {
     char magic[4];
-    uint32_t bytes, nodes, skins, tracks, plays, workspace, crc, passes;
+    uint32_t bytes, nodes, skins, tracks, plays, workspace, crc, passes, clocks;
 };
 struct Point { uint32_t sample; float frame; };
+struct Filter { float scale, offset, low, high; uint32_t loop; };
 enum Kind : unsigned { Position, Scale, Quaternion, Packed, AxisX, AxisY, AxisZ, Path, Spline, Turn,
                        TextureKey, Tint, UV };
 constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20, 8, 20, 28};
-static_assert(sizeof(Header) == 36 && sizeof(SurfaceState) == 44 && sizeof(Track) == 24 && sizeof(Play) == 32 &&
+static_assert(sizeof(Header) == 40 && sizeof(SurfaceState) == 44 && sizeof(Track) == 24 && sizeof(Play) == 36 &&
+              sizeof(Clock) == 8 && sizeof(Filter) == 20 &&
               sizeof(Rotation) == 32 && sizeof(Skin) == 208 && sizeof(Palette) == 196);
 
 bool finiteMatrix(const Transform& t) {
@@ -27,7 +29,7 @@ bool finiteMatrix(const Transform& t) {
 }
 
 bool validate(const Header& h, const uint8_t* data, const Track* tracks, const Play* plays,
-              unsigned at, const uint32_t* ids, const Materials& surfaces) {
+              const Clock* clocks, unsigned at, const uint32_t* ids, const Materials& surfaces) {
     for (unsigned i = 0; i < h.passes; ++i)
         if (ids[i] >= surfaces.count() || (i && ids[i] <= ids[i - 1])) return false;
     for (unsigned i = 0; i < h.tracks; ++i) {
@@ -53,19 +55,44 @@ bool validate(const Header& h, const uint8_t* data, const Track* tracks, const P
                 !(key[0] || key[1] || key[2] || key[3])) return false;
         }
     }
+    for (unsigned i = 0; i < h.clocks; ++i) {
+        const Clock& c = clocks[i];
+        if (c.offset != at || c.points < 2 || c.points > (h.bytes - at) / sizeof(Point)) return false;
+        const auto* points = reinterpret_cast<const Point*>(data + at);
+        for (unsigned j = 0; j < c.points; ++j)
+            if (!__builtin_isfinite(points[j].frame) || (j && points[j-1].sample >= points[j].sample))
+                return false;
+        at += c.points * sizeof(Point);
+    }
     for (unsigned i = 0; i < h.plays; ++i) {
         const auto& p = plays[i];
         if (p.begin >= p.end || p.fadeIn > p.end - p.begin || p.fadeOut > p.end - p.begin - p.fadeIn ||
             p.first >= h.tracks || !p.count || p.count > h.tracks - p.first || p.offset != at ||
-            p.points < 2 || p.points > (h.bytes - at) / sizeof(Point)) return false;
-        const auto* clock = reinterpret_cast<const Point*>(data + at);
-        if (clock[0].sample != p.begin || clock[p.points - 1].sample != p.end) return false;
-        for (unsigned j = 0; j < p.points; ++j)
-            if (!__builtin_isfinite(clock[j].frame) || (j && clock[j - 1].sample >= clock[j].sample))
-                return false;
-        at += p.points * sizeof(Point);
+            p.clock >= h.clocks || p.filters > (h.bytes - at) / sizeof(Filter)) return false;
+        const Clock& c = clocks[p.clock];
+        const auto* points = reinterpret_cast<const Point*>(data + c.offset);
+        if (points[0].sample != p.begin || points[c.points - 1].sample != p.end) return false;
+        const auto* filters = reinterpret_cast<const Filter*>(data + at);
+        for (unsigned j = 0; j < p.filters; ++j) {
+            const Filter& f = filters[j];
+            if (!__builtin_isfinite(f.scale) || !__builtin_isfinite(f.offset) ||
+                !__builtin_isfinite(f.low) || !__builtin_isfinite(f.high) ||
+                f.high < f.low || f.loop > 1) return false;
+        }
+        at += p.filters * sizeof(Filter);
     }
     return at == h.bytes;
+}
+
+float filtered(float frame, const Filter& f) {
+    frame = frame * f.scale + f.offset;
+    // An equal pair is unrestricted. Preserve the authored final frame of
+    // a loop when a script or an outer filter holds exactly at that frame.
+    if (f.low == f.high || (frame >= f.low && frame <= f.high)) return frame;
+    if (!f.loop) return frame < f.low ? f.low : f.high;
+    const float length = f.high - f.low;
+    const float phase = fmodf(frame - f.low, length);
+    return phase < 0 ? f.high + phase : f.low + phase;
 }
 
 float frameAt(const Point* points, unsigned count, unsigned sample) {
@@ -197,8 +224,9 @@ bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena
     if (!read) return false;
     auto& h = *static_cast<Header*>(arena);
     const uint64_t fixed = sizeof(Header) + uint64_t(h.nodes) * 52 + uint64_t(h.skins) * sizeof(Skin)
-        + uint64_t(h.tracks) * sizeof(Track) + uint64_t(h.plays) * sizeof(Play) + uint64_t(h.passes) * 4;
-    if (memcmp(h.magic, "GXM2", 4) || h.bytes != bytes || !h.nodes || fixed > bytes ||
+        + uint64_t(h.tracks) * sizeof(Track) + uint64_t(h.plays) * sizeof(Play) + uint64_t(h.passes) * 4
+        + uint64_t(h.clocks) * sizeof(Clock);
+    if (memcmp(h.magic, "GXM3", 4) || h.bytes != bytes || !h.nodes || fixed > bytes ||
         uint64_t(h.nodes) * 128 + uint64_t(h.skins) * sizeof(Palette) +
             uint64_t(h.passes) * 2 * sizeof(SurfaceState) != h.workspace ||
         h.workspace > capacity - bytes || h.workspace > 4 * 1024 * 1024 - bytes) return false;
@@ -214,7 +242,8 @@ bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena
     passIds = reinterpret_cast<const uint32_t*>(bindings + h.skins);
     tracks = reinterpret_cast<const Track*>(passIds + h.passes);
     plays = reinterpret_cast<const Play*>(tracks + h.tracks);
-    if (!validate(h, data, tracks, plays, unsigned(fixed), passIds, surfaces)) return false;
+    clocks = reinterpret_cast<const Clock*>(plays + h.plays);
+    if (!validate(h, data, tracks, plays, clocks, unsigned(fixed), passIds, surfaces)) return false;
     for (unsigned i = 0; i < h.nodes; ++i) if (!finiteMatrix(rest[i])) return false;
     for (unsigned i = 0; i < h.skins; ++i)
         for (const auto& b : bindings[i].bones) if (!finiteMatrix(b.bind)) return false;
@@ -304,6 +333,8 @@ bool Motion::sample(uint32_t at) {
     memcpy(current, defaults, passCount * sizeof(SurfaceState));
     memcpy(local, rest, nodes * sizeof(Transform));
     for (unsigned i = 0; i < nodes; ++i) rotations[i].changed = 0;
+    unsigned lastClock = UINT32_MAX;
+    float sourceFrame = 0;
     for (unsigned i = 0; i < playCount; ++i) {
         const Play& play = plays[i];
         if (at < play.begin || at >= play.end) continue;
@@ -311,8 +342,15 @@ bool Motion::sample(uint32_t at) {
         if (at - play.begin < play.fadeIn) weight = float(at - play.begin) / play.fadeIn;
         else if (play.end - at < play.fadeOut) weight = float(play.end - at) / play.fadeOut;
         if (!weight) continue;
-        const auto* clock = reinterpret_cast<const Point*>(data + play.offset);
-        const float frame = frameAt(clock, play.points, at);
+        if (lastClock != play.clock) {
+            const Clock& c = clocks[play.clock];
+            sourceFrame = frameAt(reinterpret_cast<const Point*>(data + c.offset), c.points, at);
+            lastClock = play.clock;
+        }
+        float frame = sourceFrame;
+        const auto* filters = reinterpret_cast<const Filter*>(data + play.offset);
+        for (unsigned k = 0; k < play.filters; ++k) frame = filtered(frame, filters[k]);
+        if (!__builtin_isfinite(frame)) return false;
         for (unsigned j = 0; j < play.count; ++j) apply(tracks[play.first + j], frame, weight);
     }
     for (unsigned i = 0; i < nodes; ++i)

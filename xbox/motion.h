@@ -15,8 +15,9 @@ struct Track {
     float begin, end;
 };
 struct Play {
-    uint32_t begin, end, fadeIn, fadeOut, first, count, offset, points;
+    uint32_t begin, end, fadeIn, fadeOut, first, count, clock, offset, filters;
 };
+struct Clock { uint32_t offset, points; };
 struct Rotation {
     float q[4], scale[3];
     uint32_t changed;
@@ -41,6 +42,7 @@ private:
     const Skin* bindings = nullptr;
     const motion::Track* tracks = nullptr;
     const motion::Play* plays = nullptr;
+    const motion::Clock* clocks = nullptr;
     Transform *local = nullptr, *world = nullptr;
     motion::Rotation* rotations = nullptr;
     Palette* palette = nullptr;

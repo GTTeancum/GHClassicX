@@ -11,9 +11,11 @@ from xbox_charts import HEADER as CHART, EVENT, RATE
 from xbox_geometry import Reader
 
 
-HEADER = Struct("<4s8I")
+HEADER = Struct("<4s9I")
 TRACK = Struct("<IIIIff")
-PLAY = Struct("<8I")
+PLAY = Struct("<9I")
+CLOCK = Struct("<2I")
+FILTER = Struct("<4fI")
 NONE = 0xffffffff
 LIMIT = 4 * 1024 * 1024
 POSITION, SCALE, ROTATION, PACKED, X, Y, Z, PATH, SPLINE, TURN = range(10)
@@ -68,6 +70,21 @@ class Clip:
 
 
 @dataclass(frozen=True)
+class FrameFilter:
+    scale: float = 1.
+    offset: float = 0.
+    low: float = 0.
+    high: float = 0.
+    loop: bool = False
+
+    def encode(self):
+        values = (self.scale, self.offset, self.low, self.high)
+        if not all(map(isfinite, values)) or self.low > self.high or self.loop not in (0, 1):
+            raise ValueError("invalid animation filter")
+        return FILTER.pack(*values, self.loop)
+
+
+@dataclass(frozen=True)
 class Play:
     # Piecewise mapping of absolute chart samples to source frames or beats.
     # Include tempo changes and both endpoints. The last sample is exclusive.
@@ -75,6 +92,7 @@ class Play:
     clock: tuple
     fade_in: int = 0
     fade_out: int = 0
+    filters: tuple = ()
 
 
 class BeatClock:
@@ -118,6 +136,16 @@ class BeatClock:
         elapsed = self.elapsed[i] + (tick - self.ticks[i]) * self.tempos[i]
         denominator = self.division * 1000000
         return (elapsed * RATE + denominator // 2) // denominator
+
+    def venue(self, end_tick):
+        """GH1 Arena::Poll advances 480 animation frames per quarter note."""
+        if end_tick <= 0:
+            raise ValueError("invalid venue duration")
+        points = {self.sample(t): float(Fraction(480 * t, self.division))
+                  for t in (*self.ticks[:bisect_right(self.ticks, end_tick)], end_tick)}
+        if len(points) < 2:
+            raise ValueError("venue shorter than one sample")
+        return tuple(points.items())
 
     def play(self, index, clip, tick, speed=1, fade_in=0, fade_out=0):
         """Place a complete clip at its event tick, including hand lead-in."""
@@ -200,14 +228,33 @@ def character(body, nodes, gh1=False):
     return Clip(start, end, rate, lead, tuple(channels), tuple(transitions), tuple(events))
 
 
-def transform(body, nodes, version=24):
-    """Read TransAnim camera/prop keys. Return owner and trailing class fields."""
+def legacy_clock(r):
+    """Read the Anim 0 header shared by GH1 Views and animation objects."""
+    if r.word() != 0:
+        raise ValueError("expected Anim 0")
+    scale, offset, low, high, loop = 1., 0., 0., 0., False
+    for _ in range(r.word()):
+        kind = r.word()
+        values = unpack_from("<ff", r.take(8))
+        if kind == 0:
+            scale, offset = values
+        elif kind == 1:
+            low, high = values
+            loop = bool(r.take(1)[0])
+        elif kind == 4:
+            r.take(4)
+        elif kind > 4:
+            raise ValueError("unknown animation filter")
+    return FrameFilter(scale, offset, low, high, loop), r.names()
+
+
+def transform_keys(body, version=24):
+    """Read unbound keys so another instance can borrow them by owner name."""
     r = Reader(body)
     rev = r.word()
+    driver = (FrameFilter(), ())
     if rev == 4:
-        if r.word() != 0 or r.word() != 0:
-            raise ValueError("resolve GH1 animation filters before compiling motion")
-        r.names()
+        driver = legacy_clock(r)
         if r.word() != 1:
             raise ValueError("unsupported Draw revision")
         r.take(1)
@@ -225,12 +272,27 @@ def transform(body, nodes, version=24):
     points = r.take(16 * r.word())
     owner = r.string()
     spline = r.take(1)[0] if r.at < len(body) else 0
+    return target, turns, points, owner, spline, body[r.at:], driver
+
+
+def transform(body, nodes, version=24, name=b"", owners=None, driven=False):
+    target, turns, points, owner, spline, tail, driver = transform_keys(body, version)
+    if not driven and driver != (FrameFilter(), ()):
+        raise ValueError("resolve GH1 animation drivers before compiling motion")
+    seen = {name}
+    key = owner
+    while owners is not None and key and key != name:
+        if key in seen:
+            raise ValueError("cyclic transform key owner")
+        seen.add(key)
+        name = key
+        _, turns, points, key, spline, _, _ = transform_keys(owners[b"TransAnim", name], version)
     tracks = []
     if turns:
         tracks.append(Channel(nodes[target], TURN, turns))
     if points:
         tracks.append(Channel(nodes[target], SPLINE if spline else PATH, points))
-    return tuple(tracks), owner, body[r.at:]
+    return tuple(tracks), owner, tail
 
 
 def hierarchy(objects):
@@ -286,8 +348,11 @@ def motion(parents, rest, skins, clips, plays, pass_count=0, image_count=0):
         if not 0 <= target < pass_count:
             raise ValueError("missing animated pass")
         raw.extend(pack("<I", target))
+    clocks = dict.fromkeys(tuple(play.clock) for play in plays)
+    clock_ids = {clock: i for i, clock in enumerate(clocks)}
     at = len(raw)
-    raw.extend(bytes(TRACK.size * len(tracks) + PLAY.size * len(plays)))
+    clock_at = at + TRACK.size * len(tracks) + PLAY.size * len(plays)
+    raw.extend(bytes(clock_at - at + CLOCK.size * len(clocks)))
     for c in tracks:
         if (not 0 <= c.kind < len(FORMATS) or not c.data or
                 (c.kind < TEXTURE and not 0 <= c.node < nodes)):
@@ -314,28 +379,33 @@ def motion(parents, rest, skins, clips, plays, pass_count=0, image_count=0):
         TRACK.pack_into(raw, at, target, c.kind, len(raw), count, c.start, c.end)
         raw.extend(c.data)
         at += TRACK.size
+    for clock in clocks:
+        CLOCK.pack_into(raw, clock_at, len(raw), len(clock))
+        clock_at += CLOCK.size
+        previous = -1
+        for sample, frame in clock:
+            if sample <= previous or sample > NONE or not isfinite(frame):
+                raise ValueError("invalid clock point")
+            raw.extend(pack("<If", sample, frame))
+            previous = sample
     for play in plays:
         if not 0 <= play.clip < len(ranges) or len(play.clock) < 2:
             raise ValueError("invalid clip reference or clock")
         first, count = ranges[play.clip]
         begin, end = play.clock[0][0], play.clock[-1][0]
-        if not count or play.fade_in + play.fade_out > end - begin:
+        if not count or min(play.fade_in, play.fade_out) < 0 or play.fade_in + play.fade_out > end - begin:
             raise ValueError("invalid clip envelope")
         PLAY.pack_into(raw, at, begin, end, play.fade_in, play.fade_out,
-                       first, count, len(raw), len(play.clock))
+                       first, count, clock_ids[tuple(play.clock)], len(raw), len(play.filters))
         at += PLAY.size
-        previous = -1
-        for sample, frame in play.clock:
-            if sample <= previous or not isfinite(frame):
-                raise ValueError("invalid clock point")
-            raw.extend(pack("<If", sample, frame))
-            previous = sample
+        for f in play.filters:
+            raw.extend(f.encode())
     # Local/world transforms, temporary channels, skin palettes and two
     # copies of image/color/UV state for each animated pass only.
     workspace = nodes * (48 * 2 + 32) + len(skins) * 196 + len(pass_ids) * 88
     if len(raw) + workspace > LIMIT:
         raise ValueError("motion bank exceeds animation arena")
-    HEADER.pack_into(raw, 0, b"GXM2", len(raw), nodes, len(skins), len(tracks),
-                     len(plays), workspace, 0, len(pass_ids))
+    HEADER.pack_into(raw, 0, b"GXM3", len(raw), nodes, len(skins), len(tracks),
+                     len(plays), workspace, 0, len(pass_ids), len(clocks))
     pack_into("<I", raw, 28, crc32(raw))
     return bytes(raw)

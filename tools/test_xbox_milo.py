@@ -7,7 +7,9 @@ import zlib
 from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node
 from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN, ENVIRONMENT, Light, Lighting
 from xbox_textures import INTENSIFY, PASS, Material, ENVIRON, PROJECTED, REFLECTED
-from xbox_motion import MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY, NONE
+from xbox_motion import (MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY, NONE,
+                         FILTER, CLOCK, FrameFilter, BeatClock, PATH, HEADER as MOTION_HEADER)
+from xbox_charts import HEADER as CHART, EVENT, RATE
 
 
 def word(n):
@@ -68,8 +70,9 @@ def group(members, showing=True, order=0.):
             word(3) + pack("<B16xf", showing, order) + names(members) + bytes(12))
 
 
-def view(children, draws, owner=b""):
-    return (word(7) + bytes(12) + word(8) + IDENTITY * 2 + names(children) + bytes(13) +
+def view(children, draws, owner=b"", drivers=(), filters=()):
+    anim = word(0) + word(len(filters)) + b"".join(filters) + names(drivers)
+    return (word(7) + anim + word(8) + IDENTITY * 2 + names(children) + bytes(13) +
             word(1) + b"\1" + names(draws) + bytes(16) + string(owner))
 
 
@@ -121,7 +124,7 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(draws, [(0, rig.nodes[name], mid, skin, 1)
                                  for name, skin in ((b"copy", 1), (b"source", 0))
                                  for mid in (0, 1)])
-        self.assertEqual(unpack_from("<4s4xII", banks.motion), (b"GXM2", 3, 1))
+        self.assertEqual(unpack_from("<4s4xII", banks.motion), (b"GXM3", 3, 1))
         tag, _, images, passes, offset = unpack_from("<4s4I", banks.textures)
         self.assertEqual((tag, images, passes), (b"GXT2", 1, 2))
         self.assertEqual(PASS.unpack_from(banks.textures, offset)[3], INTENSIFY)
@@ -173,16 +176,73 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(len(result.images), 1)
         tag, length, nodes, skins, tracks, plays, workspace, checksum, targets = unpack_from("<4s8I", data)
         self.assertEqual((tag, length, nodes, skins, tracks, plays, workspace, targets),
-                         (b"GXM2", len(data), 1, 0, 3, 1, 128 + 2*88, 2))
+                         (b"GXM3", len(data), 1, 0, 3, 1, 128 + 2*88, 2))
         self.assertEqual(checksum, zlib.crc32(data[:28] + bytes(4) + data[32:]))
-        self.assertEqual(unpack_from("<2I", data, 36 + 52), (0, 1))
-        uv, image, color = (TRACK.unpack_from(data, 96 + i * TRACK.size) for i in range(3))
+        self.assertEqual(unpack_from("<2I", data, 40 + 52), (0, 1))
+        uv, image, color = (TRACK.unpack_from(data, 100 + i * TRACK.size) for i in range(3))
         self.assertEqual([(c[0], c[1], c[3]) for c in (uv, image, color)],
                          [(1, UV_KEYS, 2), (1, TEXTURE, 2), (0, TINT, 2)])
         self.assertEqual(unpack_from("<7f", data, uv[2] + 28), (1, 0, 0, 1, -.25, .5, 12))
         self.assertEqual(unpack_from("<IfIf", data, image[2]), (0, 0., NONE, 12.))
         self.assertEqual(unpack_from("<5f", data, color[2]), (1, 0, 0, .5, 0))
-        self.assertEqual(PLAY.unpack_from(data, 96 + 3*TRACK.size), (0, 48000, 0, 0, 0, 3, len(data)-16, 2))
+        at = 100 + 3*TRACK.size
+        self.assertEqual(PLAY.unpack_from(data, at), (0, 48000, 0, 0, 0, 3, 0, len(data), 0))
+        self.assertEqual(CLOCK.unpack_from(data, at + PLAY.size), (len(data)-16, 2))
+
+    def test_section_clocks_and_shared_keys(self):
+        chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +
+                 EVENT.pack(24000, 960, 0, 255, 81, 0) + word(3) + (250000).to_bytes(3, "big"))
+        clock = BeatClock(chart).venue(1920)
+        self.assertEqual(clock, ((0, 0.), (24000, 480.), (36000, 960.)))
+        outer = pack("<Iff", 0, .5, 7)
+        inner = pack("<IffB", 1, 0, 480, 1)
+        trans = word(4) + bytes(12) + word(1) + b"\1" + bytes(20)
+        source = directory(raw(10, [
+            (b"View", b"top", view([b"model"], [b"model"], drivers=[b"sub", b"pulse", b"skip"],
+                                   filters=[outer])),
+            (b"View", b"sub", view([], [], drivers=[b"move"], filters=[inner])),
+            (b"TransAnim", b"move", trans + string(b"model") + bytes(8) + string(b"keys")),
+            (b"TransAnim", b"keys", trans + string(b"other") + word(0) + word(1) +
+             pack("<4f", 1, 2, 3, 4) + string(b"keys")),
+            (b"MatAnim", b"pulse", word(5) + bytes(12) + string(b"base") + word(0) +
+             string(b"images") + bytes(8)),
+            (b"MatAnim", b"images", word(5) + bytes(12) + string(b"other") + word(1) +
+             bytes(12) + word(1) + string(b"") + pack("<f", 2) + bytes(12)),
+            (b"Mesh", b"model", mesh(legacy=True)),
+        ]))
+        rig = Rig(source, section=b"top")
+        with self.assertRaisesRegex(ValueError, "unresolved animation"):
+            rig.section_tracks(b"top")
+        data = rig.banks(section_clock=clock, scripted=[b"skip"],
+                         overrides={b"base": (Material(),)}).motion
+        header = MOTION_HEADER.unpack_from(data)
+        self.assertEqual((header[4], header[5], header[8], header[9]), (2, 2, 1, 1))
+        at = MOTION_HEADER.size + header[2]*52 + 4
+        move = TRACK.unpack_from(data, at)
+        self.assertEqual(move[:2], (rig.nodes[b"model"], PATH))
+        self.assertEqual(unpack_from("<4f", data, move[2]), (1, 2, 3, 4))
+        self.assertEqual(TRACK.unpack_from(data, at + TRACK.size)[:2], (0, TEXTURE))
+        at += 2 * TRACK.size
+        first, second = PLAY.unpack_from(data, at), PLAY.unpack_from(data, at + PLAY.size)
+        self.assertEqual((first[6], second[6], first[8], second[8]), (0, 0, 2, 1))
+        self.assertEqual(CLOCK.unpack_from(data, at + 2*PLAY.size), (first[7] - 24, 3))
+        self.assertEqual(FILTER.unpack_from(data, first[7]), (.5, 7, 0, 0, 0))
+        self.assertEqual(FILTER.unpack_from(data, first[7] + FILTER.size), (1, 0, 0, 480, 1))
+        self.assertEqual(FILTER.unpack_from(data, second[7]), (.5, 7, 0, 0, 0))
+
+    def test_driver_cycles_and_bad_ranges(self):
+        source = directory(raw(10, [
+            (b"View", b"top", view([], [], drivers=[b"top"])),
+            (b"MatAnim", b"a", word(5) + bytes(20) + string(b"b") + bytes(8)),
+            (b"MatAnim", b"b", word(5) + bytes(20) + string(b"a") + bytes(8)),
+        ]))
+        rig = Rig(source, section=b"top")
+        with self.assertRaisesRegex(ValueError, "cyclic animation"):
+            rig.section_tracks(b"top")
+        with self.assertRaisesRegex(ValueError, "cyclic material"):
+            rig.material_animation(b"a")
+        with self.assertRaises(ValueError):
+            FrameFilter(low=2, high=1).encode()
 
     def test_animation_stage_and_frame_validation(self):
         rig = scene()

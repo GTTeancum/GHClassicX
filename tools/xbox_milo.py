@@ -2,11 +2,12 @@
 
 from dataclasses import dataclass, replace
 from math import isfinite
-from struct import unpack_from
+from struct import iter_unpack, unpack_from
 import zlib
 
 from xbox_geometry import Light, Lighting, Reader, VERTEX, geometry, read_mesh
-from xbox_motion import hierarchy, motion, transform, MaterialKeys, TEXTURE, UV_KEYS
+from xbox_motion import (hierarchy, motion, transform, MaterialKeys, TEXTURE, UV_KEYS,
+                         FrameFilter, Play, legacy_clock)
 from xbox_textures import bank, read_pass, read_tex, uv_transform, extent, INTENSIFY, WRAP
 
 
@@ -193,14 +194,7 @@ def group(body, version):
     r = Reader(body)
     revision = r.word()
     if revision == 7:
-        if r.word() != 0:
-            raise ValueError("expected View Anim 0")
-        for _ in range(r.word()):
-            kind = r.word()
-            if kind > 4:
-                raise ValueError("unknown View filter")
-            r.take(9 if kind == 1 else 12 if kind == 4 else 8)
-        r.names()  # animated objects are independent of the draw list
+        legacy_clock(r)  # animation children are independent of the draw list
         if r.word() != 8:
             raise ValueError("expected View Trans 8")
         transform_node, children = read_node(r, True)
@@ -242,22 +236,42 @@ class Textures(dict):
         return self[name]
 
 
-def legacy_material_keys(body, bases=None):
+def legacy_material_keys(body, bases=None, name=b"", owners=None, driven=False):
     """Resolve GH1 MatAnim 5 texture and translation keys by stage.
 
     bases maps stage numbers to the material's (texgen, texture matrix).
     A translation is affine in UV space while that basis stays fixed.
     """
-    r = Reader(body)
-    if r.word() != 5 or r.word() != 0:
-        raise ValueError("expected MatAnim 5 with Anim 0")
-    if r.word() or r.names():
-        raise ValueError("MatAnim needs a resolved animation clock and child drivers")
-    target = r.string()
+    seen = set()
+    while True:
+        if name in seen:
+            raise ValueError("cyclic material key owner")
+        r = Reader(body)
+        if r.word() != 5:
+            raise ValueError("expected MatAnim 5")
+        driver = legacy_clock(r)
+        material = r.string()
+        if not seen:
+            target = material
+            if not driven and driver != (FrameFilter(), ()):
+                raise ValueError("MatAnim needs a resolved animation clock and child drivers")
+        seen.add(name)
+        stages = []
+        for _ in range(r.word()):
+            vectors = tuple(r.take(16 * r.word()) for _ in range(3))
+            images = tuple((r.string(), unpack_from("<f", r.take(4))[0]) for _ in range(r.word()))
+            stages.append((*vectors, images))
+        owner = r.string()
+        if r.word() or r.word() or r.at != len(body):
+            raise ValueError("unsupported shared MatAnim color keys")
+        if not owner or owner == name:
+            break
+        if owners is None:
+            raise ValueError("unresolved MatAnim owner")
+        name, body = owner, owners[b"MatAnim", owner]
     channels = []
-    for stage in range(r.word()):
-        positions = tuple(unpack_from("<4f", r.take(16)) for _ in range(r.word()))
-        if r.word() or r.word():
+    for stage, (positions, scales, rotations, images) in enumerate(stages):
+        if scales or rotations:
             raise ValueError("MatAnim needs animated scale or rotation")
         if positions:
             if not bases or stage not in bases:
@@ -265,13 +279,11 @@ def legacy_material_keys(body, bases=None):
             mode, matrix = bases[stage]
             if mode not in (1, 4) or len(matrix) != 12:
                 raise ValueError("unsupported animated texture basis")
-            keys = tuple((*uv_transform(mode, tuple(matrix[:9]) + p[:3]), p[3]) for p in positions)
+            keys = tuple((*uv_transform(mode, tuple(matrix[:9]) + p[:3]), p[3])
+                         for p in iter_unpack("<4f", positions))
             channels.append(MaterialKeys(target, stage, UV_KEYS, keys))
-        images = tuple((r.string(), unpack_from("<f", r.take(4))[0]) for _ in range(r.word()))
         if images:
             channels.append(MaterialKeys(target, stage, TEXTURE, images))
-    if r.string() or r.word() or r.word() or r.at != len(body):
-        raise ValueError("unresolved MatAnim owner or shared keys")
     return tuple(channels)
 
 
@@ -355,13 +367,65 @@ class Rig:
                 skin = tuple((self.nodes[b], m) if b else None for b, m in zip(bones, matrices))
                 self.bindings[name] = self.skins.setdefault(skin, len(self.skins))
 
-    def animation(self, name):
+    def animation(self, name, driven=False):
         tracks, owner, tail = transform(self.source.objects[b"TransAnim", name],
-                                        self.nodes, self.source.version)
+                                        self.nodes, self.source.version, name,
+                                        self.source.objects, driven)
         return tuple(c for c in tracks if c.node not in self.held), owner, tail
 
-    def material_animation(self, name, bases=None):
-        return legacy_material_keys(self.source.objects[b"MatAnim", name], bases)
+    def material_animation(self, name, bases=None, driven=False):
+        return legacy_material_keys(self.source.objects[b"MatAnim", name], bases, name,
+                                    self.source.objects, driven)
+
+    def section_tracks(self, root, scripted=(), bases=None):
+        """Walk GH1 animation ownership in source order, independent of drawing.
+
+        Script-driven objects receive their clocks separately. Only adjacent
+        tracks with the same filter chain may share a play without reordering.
+        """
+        if self.source.version != 10 or (b"View", root) not in self.source.objects:
+            raise ValueError("expected a GH1 View driver")
+        kinds = {}
+        for kind, name in self.source.objects:
+            if kind == b"View" or kind.endswith(b"Anim") or kind == b"ParticleSys":
+                if name in kinds:
+                    raise ValueError("ambiguous animation name")
+                kinds[name] = kind
+        excluded = set(scripted)
+        groups = []
+        active = set()
+        stack = [(root, ())]
+        while stack:
+            name, path = stack.pop()
+            if path is None:
+                active.remove(name)
+                continue
+            if name in active:
+                raise ValueError("cyclic animation driver")
+            kind = kinds.get(name)
+            if kind not in (b"View", b"TransAnim", b"MatAnim"):
+                raise ValueError(f"unresolved animation driver {name!r}")
+            r = Reader(self.source.objects[kind, name])
+            r.word()
+            clock, children = legacy_clock(r)
+            if clock != FrameFilter():
+                path += (clock,)
+            if kind == b"TransAnim":
+                channels = self.animation(name, driven=True)[0]
+            elif kind == b"MatAnim":
+                channels = self.material_animation(name, (bases or {}).get(name), driven=True)
+            else:
+                channels = ()
+            if channels:
+                if not groups or groups[-1][0] != path:
+                    groups.append((path, []))
+                groups[-1][1].extend(channels)
+            if children:
+                active.add(name)
+                stack.append((name, None))
+                stack.extend((child, path) for child in reversed(children)
+                             if child and child not in excluded)
+        return groups
 
     def draw_list(self, roots=None):
         """Flatten draw ownership separately from transform parenting."""
@@ -418,7 +482,7 @@ class Rig:
         return tuple(order), tuple(spans)
 
     def banks(self, order=None, clips=(), plays=(), overrides=None, external=None, tables=None,
-              templates=None, animated=(), lighting=None):
+              templates=None, animated=(), lighting=None, section_clock=None, scripted=(), bases=None):
         """Expand selected roots in order, or all ungrouped GH2 drawables."""
         textures = Textures(self.source, external, tables)
         passes, ids, chains = [], {}, {}
@@ -476,7 +540,15 @@ class Rig:
                                templates, spans, environments)
         # Collect every keyed texture before assigning stable bank indices.
         # Secondary passes may be referenced directly by their authored name.
-        clips = tuple(tuple(clip) for clip in clips)
+        clips = [tuple(clip) for clip in clips]
+        plays = list(plays)
+        if section_clock is not None:
+            clock = tuple(section_clock)
+            drivers = []
+            for filters, channels in self.section_tracks(self.section, scripted, bases):
+                drivers.append(Play(len(clips), clock, filters=filters))
+                clips.append(channels)
+            plays = drivers + plays
         keyed = list(animated)
         for clip in clips:
             for channel in clip:
