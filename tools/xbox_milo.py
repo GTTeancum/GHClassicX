@@ -1,6 +1,7 @@
 """Resolve Milo objects into a shared Xbox scene allocation."""
 
 from dataclasses import dataclass, replace
+from math import isfinite
 from struct import unpack_from
 import zlib
 
@@ -133,8 +134,65 @@ def node(body, version):
     if r.word() != 9:
         raise ValueError("expected Trans 9")
     r.object_header(version)
-    return Node(VERTEX.unpack(r.take(48)), VERTEX.unpack(r.take(48)),
-                r.word(), r.string(), r.take(1)[0], r.string())
+    return read_node(r, False)[0]
+
+
+def read_node(r, legacy):
+    local, world = VERTEX.unpack(r.take(48)), VERTEX.unpack(r.take(48))
+    children = r.names() if legacy else ()
+    return Node(local, world, r.word(), r.string(), r.take(1)[0], r.string()), children
+
+
+@dataclass(frozen=True)
+class Group:
+    children: tuple
+    showing: bool
+    draws: tuple
+    draw_order: float
+    owner: bytes
+    tail: bytes
+
+
+def group(body, version):
+    r = Reader(body)
+    revision = r.word()
+    if revision == 7:
+        if r.word() != 0:
+            raise ValueError("expected View Anim 0")
+        for _ in range(r.word()):
+            kind = r.word()
+            if kind > 4:
+                raise ValueError("unknown View filter")
+            r.take(9 if kind == 1 else 12 if kind == 4 else 8)
+        r.names()  # animated objects are independent of the draw list
+        if r.word() != 8:
+            raise ValueError("expected View Trans 8")
+        transform_node, children = read_node(r, True)
+        if r.word() != 1:
+            raise ValueError("expected View Draw 1")
+        showing, draws = bool(r.take(1)[0]), r.names()
+        r.take(16)
+        owner = r.string() if r.at < len(body) else b""
+        order = 0.0
+    elif revision == 12:
+        r.object_header(version)
+        if r.word() != 4:
+            raise ValueError("expected Group Anim 4")
+        r.take(8)
+        if r.word() != 9:
+            raise ValueError("expected Group Trans 9")
+        transform_node, children = read_node(r, False)
+        if r.word() != 3:
+            raise ValueError("expected Group Draw 3")
+        showing = bool(r.take(1)[0])
+        r.take(16)
+        order, = unpack_from("<f", r.take(4))
+        if not isfinite(order):
+            raise ValueError("invalid Group order")
+        draws, owner = r.names(), b""
+    else:
+        raise ValueError(f"unsupported Group revision {revision}")
+    return transform_node, Group(children, showing, draws, order, owner, body[r.at:])
 
 
 class Textures(dict):
@@ -149,30 +207,58 @@ class Textures(dict):
 
 
 class Rig:
-    def __init__(self, source, extra_nodes=None):
+    def __init__(self, source, extra_nodes=None, section=None):
         self.source = source
+        self.section = section
         self.meshes = {}
+        self.groups = {}
         self.objects = dict(extra_nodes or {})
-        legacy, parents = set(), {}
+        legacy, parents = {}, {}
         for (kind, name), body in source.objects.items():
-            if kind not in (b"Trans", b"Mesh"):
+            if kind not in (b"Trans", b"Mesh", b"Group", b"View"):
                 continue
             if not name or name in self.objects:
                 raise ValueError(f"ambiguous transform {name!r}")
             if kind == b"Trans":
                 self.objects[name] = node(body, source.version)
                 continue
-            mesh = read_mesh(body, source.version)
-            self.meshes[name] = self.objects[name] = mesh
-            if unpack_from("<II", body) == (25, 8):
-                legacy.add(name)
-                for child in mesh.children:
-                    if parents.setdefault(child, name) != name:
-                        raise ValueError(f"multiple parents for {child!r}")
+            if kind == b"Mesh":
+                item = read_mesh(body, source.version)
+                self.meshes[name] = self.objects[name] = item
+                old = unpack_from("<II", body) == (25, 8)
+            else:
+                self.objects[name], item = group(body, source.version)
+                self.groups[name] = item
+                old = unpack_from("<I", body)[0] == 7
+            if old:
+                legacy[name] = item.children
+        held = set()
+        if section is not None:
+            if section not in self.groups or section not in legacy:
+                raise ValueError("missing GH1 section View")
+            # VenueSection polls transform children depth-first. The first
+            # visit clears the dirty flag, even for multiply listed children.
+            pending = [(section, b"")]
+            while pending:
+                name, parent = pending.pop()
+                if name in parents or name not in legacy:
+                    continue
+                parents[name] = parent
+                pending.extend((child, name) for child in reversed(legacy[name]))
+            held = legacy.keys() - parents.keys()
+        else:
+            for name, children in legacy.items():
+                for child in children:
+                    if child and child != name and parents.setdefault(child, name) != name:
+                        raise ValueError(f"multiple parents for {child!r}, specify the section View")
         for name in legacy:
-            self.meshes[name] = self.objects[name] = replace(
-                self.meshes[name], parent=parents.get(name, b""))
+            obj = self.objects[name]
+            self.objects[name] = replace(obj, parent=parents.get(name, b""),
+                                         local=obj.world if name in held else obj.local)
+            if name in self.meshes:
+                self.meshes[name] = self.objects[name]
         self.nodes, self.parents, self.rest = hierarchy(self.objects)
+        self.held = {self.nodes[n] for n in held}
         self.skins, self.bindings = {}, {}
         for name, mesh in self.meshes.items():
             if mesh.bone_data:
@@ -183,14 +269,64 @@ class Rig:
                 self.bindings[name] = self.skins.setdefault(skin, len(self.skins))
 
     def animation(self, name):
-        return transform(self.source.objects[b"TransAnim", name], self.nodes, self.source.version)
+        tracks, owner, tail = transform(self.source.objects[b"TransAnim", name],
+                                        self.nodes, self.source.version)
+        return tuple(c for c in tracks if c.node not in self.held), owner, tail
 
-    def banks(self, order, clips=(), plays=(), overrides=None, external=None, tables=None,
+    def draw_list(self, roots=None):
+        """Flatten draw ownership separately from transform parenting."""
+        drawable = self.groups | self.meshes
+        auxiliary = {name for kind, name in self.source.objects
+                     if kind.endswith(b"Anim") or kind in (b"Trans", b"AnimFilter", b"Cam", b"Light")}
+        listed = set()
+        children = {}
+        for name, item in drawable.items():
+            members = item.draws
+            if name in self.groups and item.owner and item.owner != name:
+                members = self.groups[item.owner].draws + members
+            children[name] = tuple(n for n in members if n and n not in auxiliary)
+            listed.update(children[name])
+        if roots is None and self.section is not None:
+            roots = (self.section,)
+        automatic = roots is None
+        if automatic:
+            if self.source.version == 10:
+                raise ValueError("GH1 requires an explicit top View")
+            roots = sorted((n for n in self.objects if n in drawable and n not in listed),
+                           key=lambda n: drawable[n].draw_order)
+        order, spans, active, visited = [], [], set(), set()
+        # A drawable can occur in multiple branches. Only the current ancestry
+        # detects a cycle, and each occurrence has its own visibility interval.
+        stack = [(name, None) for name in reversed(tuple(roots))]
+        while stack:
+            name, start = stack.pop()
+            if name not in drawable:
+                raise ValueError(f"unresolved drawable {name!r}")
+            item = drawable[name]
+            if start is not None:
+                active.remove(name)
+                if start < len(order):
+                    spans.append((start, len(order), name, item.showing))
+                continue
+            if name in active:
+                raise ValueError(f"cyclic draw group {name!r}")
+            visited.add(name)
+            if name in self.meshes:
+                order.append(name)
+            if children[name]:
+                active.add(name)
+                stack.append((name, len(order)))
+                stack.extend((child, None) for child in reversed(children[name]))
+        if automatic and visited != drawable.keys():
+            raise ValueError("cyclic draw group without a root")
+        return tuple(order), tuple(spans)
+
+    def banks(self, order=None, clips=(), plays=(), overrides=None, external=None, tables=None,
               templates=None, animated=()):
-        """Use caller-resolved draw order and any specialized material passes."""
+        """Expand selected roots in order, or all ungrouped GH2 drawables."""
         textures = Textures(self.source, external, tables)
         passes, ids, chains = [], {}, {}
-        order = tuple(order)
+        order, spans = self.draw_list(order)
         templates = {role: tuple(names) for role, names in (templates or {}).items()}
         for draw in (order, *templates.values()):
             for name in draw:
@@ -232,7 +368,7 @@ class Rig:
                     indices, current = ids[current]
                     chain.extend(indices)
                 chains[material] = tuple(chain)
-        geo, groups = geometry(self.meshes, order, self.nodes, chains, self.bindings, templates)
+        geo, groups = geometry(self.meshes, order, self.nodes, chains, self.bindings, templates, spans)
         tex, images = bank(passes, animated)
         anim = motion(self.parents, self.rest, self.skins, clips, plays)
         return Banks(geo, tex, anim, groups, images, chains)

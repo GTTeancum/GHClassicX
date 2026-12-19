@@ -57,6 +57,9 @@ public:
     bool draw(const View& view, Bind bind, void* context, DrawStats& stats) const;
     uint32_t count() const { return draws; }
 private:
+    struct Span { uint32_t first, end, node, showing; };
+    const Span* spans = nullptr;
+    uint32_t spanCount = 0;
     const uint8_t* base = nullptr;
     const MeshRange* ranges = nullptr;
     const Instance* instances = nullptr;

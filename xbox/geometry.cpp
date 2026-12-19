@@ -95,10 +95,10 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
     fclose(file);
     if (!read) return false;
     auto& h = *static_cast<Header*>(storage);
-    if (memcmp(h.magic, "GXG1", 4) || h.length != bytes || !h.ranges || !h.draws ||
+    if (memcmp(h.magic, "GXG2", 4) || h.length != bytes || !h.ranges || !h.draws ||
         h.vertexBytes != stride || h.rangeBytes != sizeof(MeshRange) ||
         h.ranges > (bytes - sizeof(Header)) / sizeof(MeshRange) ||
-        h.drawOffset != sizeof(Header) + h.ranges * sizeof(MeshRange) ||
+        h.drawOffset < sizeof(Header) + h.ranges * sizeof(MeshRange) || h.drawOffset > bytes ||
         h.draws > (bytes - h.drawOffset) / sizeof(Instance)) return false;
     const uint32_t expected = h.crc;
     h.crc = 0;
@@ -106,6 +106,15 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
     h.crc = expected;
     if (actual != expected) return false;
     ranges = reinterpret_cast<const MeshRange*>(data + sizeof(Header));
+    const unsigned spanBytes = h.drawOffset - sizeof(Header) - h.ranges * sizeof(MeshRange);
+    if (spanBytes % sizeof(Span)) return false;
+    spans = reinterpret_cast<const Span*>(ranges + h.ranges);
+    spanCount = spanBytes / sizeof(Span);
+    for (unsigned i = 0; i < spanCount; ++i) {
+        const Span& s = spans[i];
+        if (s.first >= s.end || s.end > h.draws || s.node >= limits.nodes || s.showing > 1 ||
+            (i && s.first < spans[i - 1].first)) return false;
+    }
     instances = reinterpret_cast<const Instance*>(data + h.drawOffset);
     uint32_t at = h.drawOffset + h.draws * sizeof(Instance);
     for (unsigned i = 0; i < h.ranges; ++i) {
@@ -204,7 +213,20 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
         }
         return true;
     }
+    // Each group covers a contiguous run, including every material pass.
+    // A hidden ancestor skips its descendants without walking the scene graph.
+    unsigned next = 0;
     for (unsigned i = 0; i < draws; ++i) {
+        while (next < spanCount && spans[next].first <= i) {
+            const Span& s = spans[next++];
+            if (s.first < i) continue;
+            const int state = view.visibility ? view.visibility[s.node] : -1;
+            if (!(state < 0 ? s.showing : state != 0)) {
+                stats.hidden += s.end - i;
+                i = s.end;
+            }
+        }
+        if (i == draws) break;
         const auto& d = instances[i];
         if (d.showing == 2) continue;
         const int showing = view.visibility ? view.visibility[d.node] : -1;

@@ -9,6 +9,7 @@ from zlib import crc32
 HEADER = Struct("<4s7I")
 RANGE = Struct("<4I6f")
 DRAW = Struct("<5I")
+SPAN = Struct("<4I")
 VERTEX = Struct("<12f")
 LIMIT = 6 * 1024 * 1024
 
@@ -144,7 +145,7 @@ def bounds(vertices, indices):
     return lo + hi
 
 
-def geometry(meshes, order, nodes, materials, skins, templates=None):
+def geometry(meshes, order, nodes, materials, skins, templates=None, spans=()):
     """Compile a directory using resolved zero-based node/material/skin IDs.
 
     order comes from the authored draw hierarchy and may repeat objects.
@@ -177,8 +178,18 @@ def geometry(meshes, order, nodes, materials, skins, templates=None):
             raise ValueError("empty material pass list")
         for material in passes:
             draws.append((unique[data], nodes[name], material, skin, 2 if template else mesh.showing))
+    offsets = []
     for name in order:
+        offsets.append(len(draws))
         append(name)
+    offsets.append(len(draws))
+    visibility = []
+    for start, end, node, showing in spans:
+        if not 0 <= start < end < len(offsets):
+            raise ValueError("invalid draw span")
+        if offsets[start] != offsets[end]:
+            visibility.append((offsets[start], offsets[end], nodes[node], showing))
+    visibility.sort(key=lambda item: (item[0], -item[1]))
     groups = {}
     if templates is not None:
         for role, names in templates.items():
@@ -190,8 +201,11 @@ def geometry(meshes, order, nodes, materials, skins, templates=None):
             groups[role] = (first, len(draws) - first)
     if not draws:
         raise ValueError("empty scene")
-    draw_at = HEADER.size + len(ranges) * RANGE.size
+    span_at = HEADER.size + len(ranges) * RANGE.size
+    draw_at = span_at + len(visibility) * SPAN.size
     raw = bytearray(draw_at + len(draws) * DRAW.size)
+    for i, span in enumerate(visibility):
+        SPAN.pack_into(raw, span_at + i * SPAN.size, *span)
     for i, draw in enumerate(draws):
         DRAW.pack_into(raw, draw_at + i * DRAW.size, *draw)
     for i, (vertices, indices, box) in enumerate(ranges):
@@ -204,7 +218,7 @@ def geometry(meshes, order, nodes, materials, skins, templates=None):
                         index_at, len(indices) // 2, *box)
         if len(raw) > LIMIT:
             raise ValueError("scene exceeds resident geometry budget")
-    HEADER.pack_into(raw, 0, b"GXG1", len(raw), len(ranges), len(draws),
+    HEADER.pack_into(raw, 0, b"GXG2", len(raw), len(ranges), len(draws),
                      draw_at, VERTEX.size, RANGE.size, 0)
     pack_into("<I", raw, 28, crc32(raw))
     return bytes(raw) if templates is None else (bytes(raw), groups)

@@ -84,7 +84,7 @@ class TrackLayout:
 
 
 def highway(meshes, order, nodes, materials, skins, templates, layouts):
-    """Return matching GXG1 and GXH1 payloads for one stage and seat count."""
+    """Return matching GXG2 and GXH1 payloads for one stage and seat count."""
     if len(layouts) not in (1, 2) or not templates:
         raise ValueError("expected track templates and one or two seat layouts")
     scene, groups = geometry(meshes, order, nodes, materials, skins, templates)

@@ -5,7 +5,7 @@ import unittest
 import zlib
 
 from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory
-from xbox_geometry import DRAW
+from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN
 from xbox_textures import INTENSIFY, PASS
 
 
@@ -58,7 +58,21 @@ def material(following):
             word(0) + IDENTITY + string(b"diffuse") + string(following) + b"\1" + bytes(47))
 
 
-def scene(following=b""):
+def names(items):
+    return word(len(items)) + b"".join(map(string, items))
+
+
+def group(members, showing=True, order=0.):
+    return (word(12) + HEADER + word(4) + bytes(8) + word(9) + IDENTITY * 2 + bytes(13) +
+            word(3) + pack("<B16xf", showing, order) + names(members) + bytes(12))
+
+
+def view(children, draws, owner=b""):
+    return (word(7) + bytes(12) + word(8) + IDENTITY * 2 + names(children) + bytes(13) +
+            word(1) + b"\1" + names(draws) + bytes(16) + string(owner))
+
+
+def scene(following=b"", groups=()):
     # BC1 endpoint 0 > endpoint 1 keeps the block in four-color mode.
     bitmap = pack("<BBIBHHH19x", 1, 4, 8, 0, 4, 4, 2) + bytes([2, 3, 0, 1, 4, 5, 6, 7])
     tex = word(10) + HEADER + pack("<III", 4, 4, 4) + bytes(13) + bitmap
@@ -69,6 +83,7 @@ def scene(following=b""):
         (b"Mat", b"base", material(b"overlay")),
         (b"Mat", b"overlay", material(following)),
         (b"Tex", b"diffuse", tex),
+        *((b"Group", name, body) for name, body in groups),
     ]), SIZED)))
 
 
@@ -100,7 +115,7 @@ class SceneTests(unittest.TestCase):
         rig = scene()
         banks = rig.banks([b"copy", b"source"])
         tag, _, ranges, count, offset = unpack_from("<4s4I", banks.geometry)
-        self.assertEqual((tag, ranges, count), (b"GXG1", 1, 4))
+        self.assertEqual((tag, ranges, count), (b"GXG2", 1, 4))
         draws = [DRAW.unpack_from(banks.geometry, offset + i * DRAW.size) for i in range(count)]
         self.assertEqual(draws, [(0, rig.nodes[name], mid, skin, 1)
                                  for name, skin in ((b"copy", 1), (b"source", 0))
@@ -114,3 +129,47 @@ class SceneTests(unittest.TestCase):
     def test_pass_cycle(self):
         with self.assertRaisesRegex(ValueError, "cyclic material"):
             scene(b"base").banks([b"source"])
+
+    def test_nested_visibility_across_repeated_draws(self):
+        rig = scene(groups=[
+            (b"later", group([b"copy"], order=2.)),
+            (b"inner", group([b"copy"], showing=False)),
+            (b"outer", group([b"inner", b"source", b"bone"], order=-1.)),
+        ])
+        self.assertEqual(rig.draw_list()[0], (b"copy", b"source", b"copy"))
+        geo = rig.banks().geometry
+        _, _, ranges, draws, offset, *_ = GEOMETRY_HEADER.unpack_from(geo)
+        self.assertEqual((ranges, draws), (1, 6))
+        spans = geo[GEOMETRY_HEADER.size + ranges * RANGE.size:offset]
+        self.assertEqual(list(SPAN.iter_unpack(spans)), [
+            (0, 4, rig.nodes[b"outer"], 1),
+            (0, 2, rig.nodes[b"inner"], 0),
+            (4, 6, rig.nodes[b"later"], 1),
+        ])
+
+    def test_group_errors(self):
+        rig = scene(groups=[(b"a", group([b"b"])), (b"b", group([b"a"]))])
+        for roots in (None, [b"a"]):
+            with self.assertRaisesRegex(ValueError, "cyclic draw"):
+                rig.banks(roots)
+        with self.assertRaisesRegex(ValueError, "unresolved drawable"):
+            scene(groups=[(b"group", group([b"absent"]))]).banks()
+
+    def test_section_first_parent_held_and_borrowed_draws(self):
+        held = bytearray(mesh(legacy=True))
+        held[56 + 36:56 + 40] = pack("<f", 9.)
+        anim = (word(4) + bytes(12) + word(1) + b"\1" + bytes(20) + string(b"held") +
+                word(0) + word(1) + pack("<4f", 1, 2, 3, 4) + string(b""))
+        source = directory(raw(10, [
+            (b"View", b"top", view([b"parent", b"child"], [b"held"], b"borrow")),
+            (b"View", b"borrow", view([], [b"child", b"parent"])),
+            (b"Mesh", b"held", bytes(held)),
+            (b"Mesh", b"child", mesh(legacy=True)),
+            (b"Mesh", b"parent", mesh(legacy=True, children=(b"child",))),
+            (b"TransAnim", b"move", anim),
+        ]))
+        rig = Rig(source, section=b"top")
+        self.assertEqual(rig.parents[rig.nodes[b"child"]], rig.nodes[b"parent"])
+        self.assertEqual(rig.rest[rig.nodes[b"held"]][9], 9.)
+        self.assertEqual(rig.animation(b"move")[0], ())
+        self.assertEqual(rig.draw_list()[0], (b"child", b"parent", b"held"))
