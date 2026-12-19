@@ -14,6 +14,7 @@ public:
     ~Playback();
     bool initialize();
     bool start(uint32_t first, uint32_t limit, PlaybackRate rate, uint64_t& consumed) override;
+    bool startPreview(uint32_t first, uint32_t limit, PlaybackRate rate, SDL_atomic_t& cancel);
     bool cursor(uint64_t& consumed) override;
     bool pause(uint64_t& consumed) override;
     bool resume(uint64_t& consumed) override;
@@ -36,6 +37,9 @@ private:
     struct Frame { Stereo voice[3]; };
     Frame a{}, b{};
     int gain[3]{};
+    bool previewing = false;
+    bool begin(uint32_t first, uint32_t limit, PlaybackRate rate, uint64_t& consumed,
+               SDL_atomic_t* cancel);
     bool read(Frame& frame);
     bool render(Stereo* dst, unsigned count);
     bool submit();

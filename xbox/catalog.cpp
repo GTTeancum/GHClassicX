@@ -19,13 +19,13 @@ bool supports(uint32_t lanes, const PlayerSetup& player) {
 }
 
 bool Catalog::load(void* arena, unsigned capacity) {
-    static_assert(sizeof(Game) == 136 && sizeof(Track) == 128);
+    static_assert(sizeof(Game) == 136 && sizeof(Track) == 136);
     if (games || !arena || (uintptr_t(arena) & 7) || capacity < sizeof(Header)) return false;
     auto* raw = static_cast<uint8_t*>(arena);
     FILE* f = fopen("D:\\00000000.GXL", "rb");
     if (!f) return false;
     auto& h = *reinterpret_cast<Header*>(raw);
-    const bool ok = fread(raw, 1, sizeof(h), f) == sizeof(h) && !memcmp(h.tag, "GXL2", 4) &&
+    const bool ok = fread(raw, 1, sizeof(h), f) == sizeof(h) && !memcmp(h.tag, "GXL3", 4) &&
         h.bytes >= sizeof(h) && h.bytes <= capacity && h.bytes <= INT32_MAX &&
         fread(raw + sizeof(h), 1, h.bytes - sizeof(h), f) == h.bytes - sizeof(h) &&
         fgetc(f) == EOF && !ferror(f);
@@ -78,6 +78,7 @@ bool Catalog::load(void* arena, unsigned capacity) {
         for (unsigned j = 0; j < game.count; ++j) {
             const auto& t = tracks[first + j];
             if (!ids[first + j] || !text(t.symbol) || !text(t.title) || (t.artist && !text(t.artist)) ||
+                ((t.previewFirst || t.previewLimit) && t.previewFirst >= t.previewLimit) ||
                 (t.price && (j < game.career || j >= game.career + game.bonus))) return false;
             const Arrangement* versions[] = {&t.solo, &t.coop, &t.versus};
             for (const auto* v : versions)
@@ -121,8 +122,10 @@ bool Catalog::metadata(Pick pick, SongInfo& out, Mode mode) const {
         tier = strings + labels[list.venue + i];
     }
     const bool extra = pick.row >= list.career + list.bonus;
+    const auto& music = t.solo.audio;
     out = {ids[index], strings + t.symbol, strings + t.title, strings + t.artist, tier,
-           t.price, t.select(mode).lanes, Access::Playable, !extra && pick.row >= list.career};
+           t.price, t.select(mode).lanes, Access::Playable, !extra && pick.row >= list.career,
+           {ids[index], music.pack, music.offset, music.bytes, t.previewFirst, t.previewLimit}};
     return true;
 }
 

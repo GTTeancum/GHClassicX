@@ -16,12 +16,13 @@ public:
     bool open(const char* build, const char* scenario);
     Trace sink();
     bool memory(const MemoryUse& snapshot);
+    bool previewError(uint64_t song);
     void runtimeError(unsigned screen, unsigned scene, unsigned song, unsigned save);
     bool close();
 private:
     struct Entry {
-        enum Type { Video, Blank, Memory } type;
-        union { VideoInfo video; Observation observation; MemoryUse memory; };
+        enum Type { Video, Blank, Memory, PreviewFailure } type;
+        union { VideoInfo video; Observation observation; MemoryUse memory; uint64_t song; };
     };
     static constexpr unsigned capacity = 512;
     Entry entries[capacity]{};

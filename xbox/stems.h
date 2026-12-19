@@ -38,6 +38,7 @@ public:
     uint8_t seatMask(unsigned plane) const { return plane < 3 ? seats[plane] : 0; }
     unsigned voices() const { return channels; }
     uint32_t position() const { return sample; }
+    uint32_t length() const { return total; }
     uint32_t waitingPolls() const { return uint32_t(SDL_AtomicGet(&emptyPolls)); }
 
 private:

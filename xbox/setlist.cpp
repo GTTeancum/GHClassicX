@@ -93,6 +93,7 @@ bool Setlist::read(unsigned row, SongInfo& out) const {
     if (out.access == Access::LockedEncore) {
         out.symbol = out.title = out.artist = "";
         out.id = out.lanes = 0;
+        out.preview = {};
     }
     return true;
 }

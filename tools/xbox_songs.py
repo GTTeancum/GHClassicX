@@ -62,6 +62,18 @@ def recording(read, game, audio, song_id, out, delay=0):
     return check_audio(out, song_id)
 
 
+def preview_range(entry):
+    preview = field(entry, "preview", False)
+    if not preview:
+        return 0, 0
+    if len(preview) != 3 or any(type(ms) is not int for ms in preview[1:]):
+        raise ValueError("expected preview start and end in milliseconds")
+    _, first, limit = preview
+    if not 0 <= first < limit <= 0xffffffff // 48:
+        raise ValueError("invalid preview interval")
+    return first * 48, limit * 48
+
+
 class SongLibrary:
     def __init__(self, volume, game):
         if game not in ("gh1", "gh2", "gh80s", "gh2x"):
@@ -98,7 +110,8 @@ class SongLibrary:
                     value(entry, "hopo_threshold", 170),
                     base.with_suffix(".coop.gxc") if coop_midi != midi else None,
                     base.with_suffix(".vs.gxa") if versus else None,
-                    base.with_suffix(".vs.gxc") if versus_midi != midi else None)
+                    base.with_suffix(".vs.gxc") if versus_midi != midi else None,
+                    preview_range(entry))
         pending = []
         def staged(path):
             out = NamedTemporaryFile(dir=folder, delete=False)

@@ -3,6 +3,7 @@
 namespace ghx {
 bool Runtime::finish(Screen target, bool ok) {
     // Only the application produces log entries after the scanout pump joins.
+    if (!log.previewError(concert.takePreviewError())) ok = false;
     if (ok) ok = memory.measure(usage) && log.memory(usage);
     if (!ok) log.runtimeError(unsigned(target), unsigned(loaded), unsigned(song), unsigned(saved));
     state = ok ? target : Screen::Error;
@@ -32,6 +33,7 @@ bool Runtime::close() {
     bool ok = state != Screen::Error;
     if (initialized) {
         const auto status = concert.unload();
+        if (!log.previewError(concert.takePreviewError())) ok = false;
         if (status != SaveStatus::Ok) {
             saved = status;
             ok = false;

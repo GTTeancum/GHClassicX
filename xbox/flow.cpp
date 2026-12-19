@@ -228,6 +228,8 @@ bool Flow::run(Runtime& r) {
         if (node.kind == Kind::Quit) return true;
         if (!enter(r, node)) return false;
         const auto start = SDL_GetTicks();
+        uint64_t focus = 0;
+        unsigned rest = 0;
         for (;;) {
             const uint64_t elapsed = uint64_t(uint32_t(SDL_GetTicks() - start)) * 48;
             PaperEvent paper = PaperEvent::None;
@@ -252,6 +254,31 @@ bool Flow::run(Runtime& r) {
                     }
                     if (!r.saveResults()) return false;
                 }
+            }
+            if (node.kind == Kind::List || node.kind == Kind::Shop || node.kind == Kind::Menu) {
+                Preview clip{};
+                PlaybackRate rate{1, 1};
+                if (node.kind == Kind::List) {
+                    SongInfo selected{};
+                    if (!r.songs().read(r.songs().cursor(), selected)) return false;
+                    if (selected.access == Access::Playable) clip = selected.preview;
+                    const auto& preset = presets[node.preset];
+                    rate = {preset.numerator, preset.denominator};
+                } else if (node.kind == Kind::Shop) {
+                    clip = r.values.offer.song.preview;
+                }
+                // Match quickplay's nine stable polls before opening a preview.
+                if (clip.song != focus) {
+                    focus = clip.song;
+                    rest = 0;
+                }
+                if (rest < 9) ++rest;
+                if (rest < 9) clip = {};
+                if (!r.concert.preview(clip, rate, r.memory.streams())) {
+                    r.song = LoadError::Audio;
+                    return false;
+                }
+                if (!r.log.previewError(r.concert.takePreviewError())) return false;
             }
             bool moved = false;
             for (unsigned i = 0; i < node.count; ++i) {

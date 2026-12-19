@@ -12,7 +12,7 @@ from xbox_audio import ALIGN, FRAMES, Stem, write_song
 from xbox_catalog import Song, TRACK, arrangements, identifier
 from xbox_charts import compile_chart
 from xbox_dtb import Config, field
-from xbox_songs import recording, routes
+from xbox_songs import preview_range, recording, routes
 
 
 def binary(nodes):
@@ -35,6 +35,13 @@ def binary(nodes):
 
 
 class SongTest(TestCase):
+    def test_preview(self):
+        self.assertEqual(preview_range([]), (0, 0))
+        self.assertEqual(preview_range([["preview", 101, 201]]), (4848, 9648))
+        for pair in ((-1, 100), (10, 10), (20, 10), (1, 2**32), (0, 1.5), (0,)):
+            with self.assertRaises(ValueError):
+                preview_range([["preview", *pair]])
+
     def test_arrangements(self):
         class File:
             def __init__(self, data):
@@ -79,7 +86,7 @@ class SongTest(TestCase):
         with patch("xbox_catalog.private", lambda path: path):
             packs = Pack()
             fields, _, _ = arrangements(song, packs, {})
-            self.assertEqual(len(TRACK.pack(1, 2, 3, 0, 170, *fields)), 128)
+            self.assertEqual(len(TRACK.pack(1, 2, 3, 0, 170, 0, 0, *fields)), 136)
             self.assertEqual(fields[::9], [1, 0x1010, 1])
             self.assertEqual(fields[2::9], [ALIGN, 3 * ALIGN, ALIGN])
             self.assertEqual(fields[6::9], [2 * ALIGN, 4 * ALIGN, 5 * ALIGN])
@@ -88,6 +95,9 @@ class SongTest(TestCase):
             fields, _, _ = arrangements(fallback, packs, {})
             self.assertEqual(len(packs.items), 2)
             self.assertEqual(fields, fields[:9] * 3)
+            invalid = Song("gh2", "sample", "Sample", "", song.chart, song.solo, preview=(0, 2))
+            with self.assertRaisesRegex(ValueError, "preview outside"):
+                arrangements(invalid, Pack(), {})
 
     def test_gh1(self):
         files = {

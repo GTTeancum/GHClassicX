@@ -14,7 +14,7 @@ from xbox_scenes import Scenes
 
 LIMIT = 0x7fffffff
 HEADER = Struct("<4s7I")
-TRACK = Struct("<32I")
+TRACK = Struct("<34I")
 GAME = Struct("<34I")
 VENUE = Struct("<6H4I")
 PARTS = {b"PART GUITAR": 0, b"T1 GEMS": 0, b"PART GUITAR COOP": 1,
@@ -22,7 +22,7 @@ PARTS = {b"PART GUITAR": 0, b"T1 GEMS": 0, b"PART GUITAR COOP": 1,
 
 
 def identifier(namespace, symbol, size=8):
-    """Use the same ID when writing GXA1 and GXL2, independent of pack order."""
+    """Use the same ID when writing GXA1 and GXL3, independent of pack order."""
     if not namespace or not symbol or "\0" in namespace + symbol:
         raise ValueError("empty or ambiguous song identity")
     key = (namespace.casefold() + "\0" + symbol.casefold()).encode("utf-8")
@@ -46,6 +46,7 @@ class Song:
     coop_chart: Path | None = None
     versus: Path | None = None
     versus_chart: Path | None = None
+    preview: tuple[int, int] = (0, 0)  # 48 kHz source frames, exclusive end
 
     @property
     def id(self):
@@ -237,6 +238,10 @@ def arrangements(song, packs, audio_tails):
             with private(audio).open("rb") as f:
                 recordings[audio] = (*check_audio(f, song.id), packs.add("GXA1", f))
         voices, frames, stream = recordings[audio]
+        if i == 0 and song.preview != (0, 0):
+            first, limit = song.preview
+            if not 0 <= first < limit <= frames:
+                raise ValueError(f"preview outside main recording for {song.symbol}")
         if i == 1 and lanes & 0xff00 and voices != 3:
             raise ValueError(f"missing second instrument for {song.symbol}")
         if frames < end:
@@ -270,7 +275,7 @@ def executable():
             digest.update(source.name.encode("utf-8"))
             digest.update(sha256(source.read_bytes()).hexdigest().upper().encode("ascii"))
     version = digest.hexdigest()[:16].upper()
-    if version.encode("ascii") not in data or b"GXL2" not in data:
+    if version.encode("ascii") not in data or b"GXL3" not in data:
         raise ValueError("rebuild default.xbe with xbox/build.ps1 before installation")
     return version, data
 
@@ -340,7 +345,7 @@ def build(campaigns, destination, scenes, flow):
             placements = max(placements, items)
             tracks.extend(TRACK.pack(text(song.symbol), text(song.title),
                                      text(song.artist) if song.artist else 0, song.price,
-                                     song.hopo, *variants))
+                                     song.hopo, *song.preview, *variants))
     longest = max(len(value.encode("utf-8")) for value in offsets)
     directory = Scenes(packs, scenes, game_ids, longest, placements)
     raw = bytearray(HEADER.size)
@@ -349,7 +354,7 @@ def build(campaigns, destination, scenes, flow):
     for size in packs.sizes:
         raw.extend(pack("<I", size))
     raw.extend(pool)
-    HEADER.pack_into(raw, 0, b"GXL2", len(raw), len(campaigns), len(seen), len(labels) // 4,
+    HEADER.pack_into(raw, 0, b"GXL3", len(raw), len(campaigns), len(seen), len(labels) // 4,
                      len(packs.sizes), len(pool), 0)
     fingerprint = crc32(raw)
     pack_into("<I", raw, 28, fingerprint)

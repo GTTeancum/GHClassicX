@@ -14,6 +14,7 @@ struct SongInfo {
     uint32_t price, lanes;
     Access access;
     bool store;
+    Preview preview;
 };
 
 enum class OfferState { Empty, Available, Owned, Insufficient };
@@ -55,7 +56,7 @@ private:
     struct Chunk { uint32_t pack, offset, bytes, crc; };
     struct Arrangement { uint32_t lanes; Chunk chart, audio; };
     struct Track {
-        uint32_t symbol, title, artist, price, hopo;
+        uint32_t symbol, title, artist, price, hopo, previewFirst, previewLimit;
         Arrangement solo, coop, versus;
         const Arrangement& select(Mode mode) const {
             if (mode == Mode::FaceOff || mode == Mode::ProFaceOff) return versus;

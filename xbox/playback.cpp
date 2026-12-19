@@ -126,6 +126,15 @@ bool Playback::render(Stereo* dst, unsigned count) {
             left += l * gain[i];
             right += r * gain[i];
         }
+        if (previewing) {
+            // Ramp the cut edges over 256 output samples without shifting the cue.
+            const uint64_t at = submitted + j;
+            const uint64_t edge = at < duration - at - 1 ? at : duration - at - 1;
+            if (edge < 256) {
+                left = (left >> 8) * int(edge);
+                right = (right >> 8) * int(edge);
+            }
+        }
         dst[j] = {clip(left >> 8), clip(right >> 8)};
         fraction += speed.numerator;
         while (fraction >= speed.denominator) {
@@ -211,7 +220,20 @@ int SDLCALL Playback::feed(void* context) {
 }
 
 bool Playback::start(uint32_t first, uint32_t limit, PlaybackRate rate, uint64_t& consumed) {
+    return begin(first, limit, rate, consumed, nullptr);
+}
+
+bool Playback::startPreview(uint32_t first, uint32_t limit, PlaybackRate rate, SDL_atomic_t& cancel) {
+    uint64_t consumed;
+    mix(0, true, 0, false);
+    mix(1, true, 0, false);
+    return begin(first, limit, rate, consumed, &cancel);
+}
+
+bool Playback::begin(uint32_t first, uint32_t limit, PlaybackRate rate, uint64_t& consumed,
+                     SDL_atomic_t* cancel) {
     stop();
+    previewing = cancel != nullptr;
     if (!dma || !rate.numerator || !rate.denominator || first >= limit ||
         !reset(pcm, ac97Device.pcmOutDescriptor) ||
         !reset(digital, ac97Device.pcmSpdifDescriptor) || !stems.seek(first, limit)) return false;
@@ -227,7 +249,7 @@ bool Playback::start(uint32_t first, uint32_t limit, PlaybackRate rate, uint64_t
         if (!submit()) return false;
     Guard guard(lock);
     worker = SDL_CreateThread(feed, "AC97", this);
-    if (!worker) return false;
+    if (!worker || (cancel && SDL_AtomicGet(cancel))) return false;
     lastProgress = SDL_GetTicks();
     run(true);
     return true;

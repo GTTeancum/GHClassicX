@@ -35,7 +35,7 @@ bool TraceLog::push(const Entry& e) {
     if (!thread || SDL_AtomicGet(&failed) || SDL_AtomicGet(&ready) >= int(capacity)) return false;
     entries[head++ % capacity] = e;
     const int waiting = SDL_AtomicAdd(&ready, 1) + 1;
-    if (waiting == 16 || e.type == Entry::Video) SDL_SemPost(wake);
+    if (waiting == 16 || e.type == Entry::Video || e.type == Entry::PreviewFailure) SDL_SemPost(wake);
     return true;
 }
 
@@ -67,7 +67,17 @@ bool TraceLog::memory(const MemoryUse& snapshot) {
     return push(e);
 }
 
+bool TraceLog::previewError(uint64_t song) {
+    if (!song) return true;
+    Entry e{};
+    e.type = Entry::PreviewFailure;
+    e.song = song;
+    return push(e);
+}
+
 bool TraceLog::output(const Entry& e) {
+    if (e.type == Entry::PreviewFailure)
+        return fprintf(file, "GXE preview %llu\n", (unsigned long long)e.song) > 0;
     if (e.type == Entry::Memory) {
         const auto& m = e.memory;
         return fprintf(file, "GXM %u %u %u %u %u %u %u %u\n", m.scene, m.availablePages,
