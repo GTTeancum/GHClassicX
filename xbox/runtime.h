@@ -29,6 +29,7 @@ public:
     bool play(const track::Overlay* layer = nullptr);
     bool execute();
     bool saveResults();
+    bool purchase(Pick pick, Engine engine);
     Screen screen() const { return state; }
     Phase phase() const { return concert.play().phase(); }
     Session& session() { return concert.play(); }

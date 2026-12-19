@@ -132,6 +132,28 @@ bool Catalog::describe(const Saves& saves, Pick pick, SongInfo& out, Mode mode) 
     return true;
 }
 
+bool Catalog::offer(const Saves& saves, unsigned game, unsigned slot, Engine engine,
+                    unsigned index, Offer& out) const {
+    out = {};
+    if (!saves.ready || saves.plans != plans || game >= games) return false;
+    const auto* band = saves.band(game, slot, engine);
+    if (!band) return false;
+    const auto& list = lists[game];
+    out.wallet = band->wallet;
+    out.count = list.bonus;
+    out.pick = {game, list.career, slot, false};
+    if (!out.count) return true;
+    if (index >= out.count) return false;
+    out.index = index;
+    out.pick.row += index;
+    if (!metadata(out.pick, out.song) || !out.song.store) return false;
+    // Quickplay pools unlocks across bands. The shop has its own per-wallet receipt.
+    const bool owned = band->purchased[index / 8] & (1u << (index % 8));
+    out.state = owned ? OfferState::Owned : out.wallet < out.song.price ?
+                OfferState::Insufficient : OfferState::Available;
+    return true;
+}
+
 bool Catalog::buy(Saves& saves, Pick pick, Engine engine) const {
     SongInfo info;
     return !pick.allAccess && describe(saves, pick, info) && info.store &&

@@ -130,6 +130,15 @@ bool Runtime::start(unsigned venueScene, Setup setup) {
     return change(venueScene, &setup, &pick);
 }
 
+bool Runtime::purchase(Pick pick, Engine engine) {
+    if (state != Screen::Menu || !catalog.buy(saves, pick, engine)) return false;
+    return finish(Screen::Menu, display.transition([](void* context) {
+        auto& r = *static_cast<Runtime*>(context);
+        r.saved = r.saves.commit();
+        return r.saved == SaveStatus::Ok;
+    }, this));
+}
+
 bool Runtime::execute() {
     if (state != Screen::Library) return false;
     if (flow.run(*this)) return true;

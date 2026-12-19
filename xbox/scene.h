@@ -9,6 +9,7 @@ enum class SceneError {
 };
 
 struct MenuValues {
+    Offer offer{};
     char input[32]{};
     SongResult results[2]{};
     uint8_t players = 0;

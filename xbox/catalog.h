@@ -16,6 +16,14 @@ struct SongInfo {
     bool store;
 };
 
+enum class OfferState { Empty, Available, Owned, Insufficient };
+struct Offer {
+    SongInfo song{};
+    Pick pick{};
+    unsigned wallet = 0, index = 0, count = 0;
+    OfferState state = OfferState::Empty;
+};
+
 // Metadata stays in one caller-owned allocation across scene changes.
 // Row indices are local to the displayed setlist, independent of menu theme.
 class Catalog {
@@ -33,6 +41,8 @@ public:
     unsigned rows(unsigned game) const;
     bool describe(const Saves& saves, Pick pick, SongInfo& out, Mode mode = Mode::Quickplay) const;
     bool buy(Saves& saves, Pick pick, Engine engine) const;
+    bool offer(const Saves& saves, unsigned game, unsigned slot, Engine engine,
+               unsigned index, Offer& out) const;
     LoadError start(Concert& concert, Pick pick, Setup setup,
                     void* chart, unsigned chartBytes, void* streams, unsigned streamBytes) const;
 private:

@@ -147,6 +147,17 @@ bool Scene::compose(const MenuValues& values, const Setlist& list, const Saves& 
         case 2: if (const auto* p = saves.profile(n)) value = p->name; break;
         case 3: value = song.title; break;
         case 4: value = song.artist; break;
+        case 9: value = values.offer.song.title; break;
+        case 10: value = values.offer.song.artist; break;
+        case 11: case 12: case 13: case 14: {
+            const auto& item = values.offer;
+            if (!item.count && (field.type == 11 || field.type == 13)) continue;
+            const unsigned numbers[] = {item.song.price, item.wallet, item.index + 1, item.count};
+            snprintf(number, sizeof(number), "%u", numbers[field.type - 11]);
+            value = number;
+            break;
+        }
+        case 15: value = saves.bandName(values.offer.pick.slot); break;
         case 5: case 6: case 7: case 8: {
             if (n >= values.players) continue;
             const auto& result = values.results[n];

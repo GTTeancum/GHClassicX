@@ -105,7 +105,9 @@ class Caption:
 
 
 def menu_fields(fields, materials, font_count, node_count):
-    kinds = ("input", "band", "profile", "title", "artist", "score", "stars", "streak", "percent")
+    kinds = ("input", "band", "profile", "title", "artist", "score", "stars", "streak", "percent",
+             "offer_title", "offer_artist", "price", "wallet", "offer_number", "offer_count",
+             "shop_band")
     if not 1 <= len(fields) <= 128:
         raise ValueError("invalid menu label count")
     raw = bytearray(pack("<4sIII", b"GXD1", 16 + 64 * len(fields), 0, len(fields)))
@@ -114,7 +116,8 @@ def menu_fields(fields, materials, font_count, node_count):
         if (not 0 <= caption.face < font_count or not 0 <= caption.node < node_count or
                 not 0 <= caption.material < len(materials) or
                 materials[caption.material].texture is None or not materials[caption.material].flags & PRELIT or
-                (kind >= 5 and index not in (0, 1)) or (kind == 1 and index not in range(8)) or
+                (5 <= kind <= 8 and index not in (0, 1)) or (kind >= 9 and index != 0) or
+                (kind == 1 and index not in range(8)) or
                 (kind == 2 and index not in range(1, 8))):
             raise ValueError("invalid menu label reference")
         raw.extend(pack("<II", kind, index))

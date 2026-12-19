@@ -36,15 +36,28 @@ unsigned Flow::load(void* storage, unsigned capacity, const Catalog& library) {
     layers = reinterpret_cast<const Layer*>(routes + h->routes);
     for (unsigned i = 0; i < h->nodes; ++i) {
         const auto& n = nodes[i];
-        if (n.kind > Kind::Quit || n.owner >= 4 || n.first > h->edges ||
+        if (n.kind > Kind::Shop || n.owner >= 4 || n.first > h->edges ||
             n.count > h->edges - n.first || (!n.count && n.kind != Kind::Quit) ||
             ((n.kind == Kind::List || n.kind == Kind::Play) && n.preset >= h->setups) ||
-            (n.kind == Kind::Menu && (!n.scene || n.end <= n.begin || n.loop < n.begin || n.loop > n.end)))
+            (n.kind == Kind::Shop && n.preset > unsigned(Engine::GH2)) ||
+            ((n.kind == Kind::Menu || n.kind == Kind::Shop) &&
+             (!n.scene || n.end <= n.begin || n.loop < n.begin || n.loop > n.end)))
             return 0;
+        for (unsigned j = 0; j < n.count; ++j) {
+            const auto& e = edges[n.first + j];
+            if (e.action == Action::Buy && (n.kind != Kind::Menu || e.event != Event::Press ||
+                                           e.port != n.owner || (e.argument >> 16) > 1)) return 0;
+            if ((e.event >= Event::Empty || e.action >= Action::PreviousOffer) &&
+                (n.kind != Kind::Shop || e.port != n.owner || !e.value || e.value > UINT16_MAX))
+                return 0;
+            if (e.action == Action::Purchase && e.event != Event::Available) return 0;
+            if ((e.action == Action::PreviousOffer || e.action == Action::NextOffer) &&
+                e.event != Event::Press) return 0;
+        }
     }
     for (unsigned i = 0; i < h->edges; ++i) {
         const auto& e = edges[i];
-        if (e.event > Event::Disconnected || e.action > Action::NameProfile || e.target >= h->nodes ||
+        if (e.event > Event::Insufficient || e.action > Action::Purchase || e.target >= h->nodes ||
             e.port >= 4 || (e.event == Event::Press && (!e.value || e.value > UINT16_MAX)) ||
             ((e.action == Action::Campaign || e.action == Action::Turn) && e.argument >= library.count()))
             return 0;
@@ -101,8 +114,13 @@ const track::Overlay* Flow::overlay(unsigned id) const {
 
 bool Flow::enter(Runtime& r, const Node& node) {
     Setup setup{};
+    if (node.kind != Kind::Shop) r.values.offer = {};
     switch (node.kind) {
     case Kind::Menu: return r.menu(node.scene);
+    case Kind::Shop:
+        shopEngine = Engine(node.preset);
+        return r.library().offer(r.storage(), game, band, shopEngine, offerIndex, r.values.offer) &&
+               r.menu(node.scene);
     case Kind::List:
         return configure(node.preset, setup) && r.show(game, band, setup.mode,
             setup.player[0].rules.engine, setup.player[0].difficulty, presets[node.preset].flags & 2);
@@ -137,10 +155,11 @@ bool Flow::apply(Runtime& r, const Edge& edge) {
     auto& input = r.values.input;
     switch (edge.action) {
     case Action::None: return true;
-    case Action::Campaign: game = arg; return true;
+    case Action::Campaign: game = arg; offerIndex = 0; return true;
     case Action::Band:
         if (!r.storage().bandName(arg)) return false;
         band = arg;
+        offerIndex = 0;
         return true;
     case Action::Profile: return r.storage().signIn(edge.port, arg);
     case Action::Turn: return r.turn(arg);
@@ -148,7 +167,17 @@ bool Flow::apply(Runtime& r, const Edge& edge) {
     case Action::Restart: return r.session().restart();
     case Action::Buy:
         if ((arg >> 16) > 1) return false;
-        return r.library().buy(r.storage(), {game, arg & 65535, band, false}, Engine(arg >> 16));
+        return r.purchase({game, arg & 65535, band, false}, Engine(arg >> 16));
+    case Action::PreviousOffer: case Action::NextOffer: {
+        const unsigned count = r.values.offer.count;
+        if (!count) return false;
+        const unsigned step = edge.action == Action::NextOffer ? 1 : count - 1;
+        offerIndex = (offerIndex + step) % count;
+        return true;
+    }
+    case Action::Purchase:
+        return r.values.offer.state == OfferState::Available &&
+               r.purchase(r.values.offer.pick, shopEngine);
     case Action::Jump: return r.sheet().jump(arg);
     case Action::Clear: memset(input, 0, sizeof(input)); return true;
     case Action::Append: {
@@ -202,7 +231,7 @@ bool Flow::run(Runtime& r) {
         for (;;) {
             const uint64_t elapsed = uint64_t(uint32_t(SDL_GetTicks() - start)) * 48;
             PaperEvent paper = PaperEvent::None;
-            if (node.kind == Kind::Menu) {
+            if (node.kind == Kind::Menu || node.kind == Kind::Shop) {
                 uint64_t at = node.begin + elapsed;
                 if (at >= node.end)
                     at = node.loop == node.end ? node.end - 1 :
@@ -237,6 +266,10 @@ bool Flow::run(Runtime& r) {
                 case Event::Phase: fire = unsigned(r.phase()) == e.value; break;
                 case Event::Locked: fire = paper == PaperEvent::Locked; break;
                 case Event::Disconnected: fire = !pad.connected; break;
+                case Event::Empty: case Event::Available: case Event::Owned: case Event::Insufficient:
+                    fire = pad.connected && (pad.menu.pressed & e.value) &&
+                           unsigned(e.event) - unsigned(Event::Empty) == unsigned(r.values.offer.state);
+                    break;
                 }
                 if (!fire) continue;
                 if (!apply(r, e)) {

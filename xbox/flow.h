@@ -12,11 +12,14 @@ public:
     unsigned load(void* storage, unsigned capacity, const Catalog& library);
     bool run(Runtime& runtime);
 private:
-    enum class Kind : uint32_t { Menu, List, Play, Overlay, Quit };
-    enum class Event : uint32_t { Press, Timeout, Accept, Back, Phase, Locked, Disconnected };
+    enum class Kind : uint32_t { Menu, List, Play, Overlay, Quit, Shop };
+    enum class Event : uint32_t {
+        Press, Timeout, Accept, Back, Phase, Locked, Disconnected,
+        Empty, Available, Owned, Insufficient
+    };
     enum class Action : uint32_t {
         None, Campaign, Band, Profile, Turn, Resume, Restart, Buy, Jump,
-        Clear, Append, Backspace, NameBand, NameProfile
+        Clear, Append, Backspace, NameBand, NameProfile, PreviousOffer, NextOffer, Purchase
     };
     struct Header {
         char tag[4];
@@ -55,6 +58,8 @@ private:
     const Route* routes = nullptr;
     const Layer* layers = nullptr;
     unsigned game = 0, band = 0, venue = 0;
+    unsigned offerIndex = 0;
+    Engine shopEngine = Engine::GH2;
     bool configure(unsigned index, Setup& setup) const;
     bool enter(Runtime& r, const Node& node);
     bool apply(Runtime& r, const Edge& edge);

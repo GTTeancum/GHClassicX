@@ -8,10 +8,12 @@ from zlib import crc32
 from xbox_highway import CameraBox
 
 
-KINDS = ("menu", "list", "play", "overlay", "quit")
-EVENTS = ("press", "timeout", "accept", "back", "phase", "locked", "disconnected")
+KINDS = ("menu", "list", "play", "overlay", "quit", "shop")
+OFFER_EVENTS = ("empty", "available", "owned", "insufficient")
+EVENTS = ("press", "timeout", "accept", "back", "phase", "locked", "disconnected") + OFFER_EVENTS
+OFFER_ACTIONS = ("previous_offer", "next_offer", "purchase")
 ACTIONS = ("none", "campaign", "band", "profile", "turn", "resume", "restart", "buy", "jump",
-           "clear", "append", "backspace", "name_band", "name_profile")
+           "clear", "append", "backspace", "name_band", "name_profile") + OFFER_ACTIONS
 PHASES = ("idle", "playing", "paused", "controller_lost", "practice_end", "results", "lost")
 MODES = ("career", "quickplay", "practice", "faceoff", "pro_faceoff", "coop")
 PARTS = ("guitar", "coop_guitar", "rhythm", "bass")
@@ -113,7 +115,7 @@ class Page:
     kind: str
     links: tuple[Link, ...]
     scene: int = 0
-    preset: str = ""
+    preset: str = ""  # Shop pages select a wallet by engine name.
     owner: int = 0
     # Menu clock in 48 kHz units. A loop at end holds the last pose.
     begin: int = 0
@@ -125,6 +127,35 @@ class Page:
 class Overlay:
     group: tuple
     camera: CameraBox
+
+
+def song_shop(prefix, back, engine, scenes, controls, owner=0):
+    """Build a song shop from authored (scene, begin, end, loop) timelines."""
+    accept, cancel, previous, following = controls
+    if (not prefix or owner not in range(4) or engine not in ENGINES or
+            any(not 0 < mask <= 65535 for mask in controls) or
+            any(a & b for i, a in enumerate(controls) for b in controls[i+1:])):
+        raise ValueError("invalid shop owner, engine or controls")
+    names = {key: f"{prefix}.{key}" for key in ("browse", "confirm", "purchased", "owned",
+                                               "insufficient", "empty")}
+    pages = {}
+
+    def page(key, *links):
+        scene, begin, end, loop = scenes[key]
+        pages[names[key]] = Page("shop", links, scene, engine, owner, begin, end, loop)
+
+    def select(target, action="none"):
+        return (Link(event, names[target if event == "available" else event], accept, owner,
+                     action if event == "available" else "none") for event in OFFER_EVENTS)
+
+    browse = names["browse"]
+    page("browse", Link("press", back, cancel, owner),
+         Link("press", browse, previous, owner, "previous_offer"),
+         Link("press", browse, following, owner, "next_offer"), *select("confirm"))
+    page("confirm", Link("press", browse, cancel, owner), *select("purchased", "purchase"))
+    for key in ("purchased", "owned", "insufficient", "empty"):
+        page(key, Link("press", browse, cancel | accept, owner))
+    return pages
 
 
 @dataclass(frozen=True)
@@ -160,10 +191,12 @@ class Flow:
             kind = page.kind
             if page.owner not in range(4) or (not page.links) != (kind == "quit"):
                 raise ValueError(f"invalid focus or links on {name}")
-            if kind == "menu" and (directory.kinds.get(page.scene) != "menu" or
+            if kind in ("menu", "shop") and (directory.kinds.get(page.scene) != "menu" or
                                    not page.begin <= page.loop <= page.end or page.begin >= page.end):
                 raise ValueError(f"missing scene or invalid timeline on {name}")
             preset = setups[page.preset] if kind in ("play", "list") else 0
+            if kind == "shop":
+                preset = ENGINES.index(page.preset)
             if kind == "play":
                 if not any(p == page.preset for p, _ in self.routes):
                     raise ValueError(f"no venue for {name}")
@@ -179,7 +212,14 @@ class Flow:
                               len(page.links), page.begin, page.end, page.loop, page.owner))
             for link in page.links:
                 value = PHASES.index(link.value) if link.event == "phase" else link.value
+                if link.event in OFFER_EVENTS or link.action in OFFER_ACTIONS:
+                    if (kind != "shop" or link.port != page.owner or not 0 < value <= 65535 or
+                            (link.action == "purchase" and link.event != "available") or
+                            (link.action in ("previous_offer", "next_offer") and link.event != "press")):
+                        raise ValueError(f"invalid store control on {name}")
                 if (link.port not in range(4) or link.target not in pages or
+                        (link.action == "buy" and (kind != "menu" or link.event != "press" or link.port != page.owner or
+                                                   not 0 <= link.argument < 131072)) or
                         (link.event == "press" and not 0 < value <= 65535) or
                         (link.event in ("accept", "back", "locked") and kind != "list") or
                         (kind == "play" and (link.event != "phase" or link.value in ("playing", "idle"))) or
