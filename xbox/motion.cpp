@@ -1,4 +1,5 @@
 #include "motion.h"
+#include "material.h"
 #include "checksum.h"
 
 #include <math.h>
@@ -10,12 +11,13 @@ namespace {
 using namespace motion;
 struct Header {
     char magic[4];
-    uint32_t bytes, nodes, skins, tracks, plays, workspace, crc;
+    uint32_t bytes, nodes, skins, tracks, plays, workspace, crc, passes;
 };
 struct Point { uint32_t sample; float frame; };
-enum Kind : unsigned { Position, Scale, Quaternion, Packed, AxisX, AxisY, AxisZ, Path, Spline, Turn };
-constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20};
-static_assert(sizeof(Header) == 32 && sizeof(Track) == 24 && sizeof(Play) == 32 &&
+enum Kind : unsigned { Position, Scale, Quaternion, Packed, AxisX, AxisY, AxisZ, Path, Spline, Turn,
+                       TextureKey, Tint, UV };
+constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20, 8, 20, 28};
+static_assert(sizeof(Header) == 36 && sizeof(SurfaceState) == 44 && sizeof(Track) == 24 && sizeof(Play) == 32 &&
               sizeof(Rotation) == 32 && sizeof(Skin) == 208 && sizeof(Palette) == 196);
 
 bool finiteMatrix(const Transform& t) {
@@ -25,10 +27,12 @@ bool finiteMatrix(const Transform& t) {
 }
 
 bool validate(const Header& h, const uint8_t* data, const Track* tracks, const Play* plays,
-              unsigned at) {
+              unsigned at, const uint32_t* ids, const Materials& surfaces) {
+    for (unsigned i = 0; i < h.passes; ++i)
+        if (ids[i] >= surfaces.count() || (i && ids[i] <= ids[i - 1])) return false;
     for (unsigned i = 0; i < h.tracks; ++i) {
         const auto& t = tracks[i];
-        if (t.node >= h.nodes || t.kind > Turn || !t.count || t.offset != at ||
+        if (t.node >= (t.kind >= TextureKey ? h.passes : h.nodes) || t.kind > UV || !t.count || t.offset != at ||
             t.count > (h.bytes - at) / widths[t.kind] || !__builtin_isfinite(t.begin) ||
             !__builtin_isfinite(t.end) || (t.kind < Path && t.count > 1 && t.begin >= t.end))
             return false;
@@ -40,7 +44,10 @@ bool validate(const Header& h, const uint8_t* data, const Track* tracks, const P
             }
             const auto* key = reinterpret_cast<const float*>(data + at);
             unsigned n = widths[t.kind] / 4;
-            for (unsigned j = 0; j < n; ++j) if (!__builtin_isfinite(key[j])) return false;
+            if (t.kind == TextureKey &&
+                !surfaces.accepts(ids[t.node], *reinterpret_cast<const uint32_t*>(data + at))) return false;
+            for (unsigned j = t.kind == TextureKey; j < n; ++j)
+                if (!__builtin_isfinite(key[j])) return false;
             if (t.kind >= Path && k && key[n - 1] < key[-1]) return false;
             if ((t.kind == Turn || t.kind == Quaternion) &&
                 !(key[0] || key[1] || key[2] || key[3])) return false;
@@ -177,7 +184,8 @@ void composeRotation(const Rotation& r, Transform& result) {
 }
 }
 
-bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity) {
+bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity,
+                  Materials& surfaces) {
     nodes = skins = playCount = 0;
     sampled = false;
     if (!path || !arena || (uintptr_t(arena) & 3) || (bytes & 3) || bytes < sizeof(Header) ||
@@ -189,9 +197,10 @@ bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena
     if (!read) return false;
     auto& h = *static_cast<Header*>(arena);
     const uint64_t fixed = sizeof(Header) + uint64_t(h.nodes) * 52 + uint64_t(h.skins) * sizeof(Skin)
-        + uint64_t(h.tracks) * sizeof(Track) + uint64_t(h.plays) * sizeof(Play);
-    if (memcmp(h.magic, "GXM1", 4) || h.bytes != bytes || !h.nodes || fixed > bytes ||
-        uint64_t(h.nodes) * 128 + uint64_t(h.skins) * sizeof(Palette) != h.workspace ||
+        + uint64_t(h.tracks) * sizeof(Track) + uint64_t(h.plays) * sizeof(Play) + uint64_t(h.passes) * 4;
+    if (memcmp(h.magic, "GXM2", 4) || h.bytes != bytes || !h.nodes || fixed > bytes ||
+        uint64_t(h.nodes) * 128 + uint64_t(h.skins) * sizeof(Palette) +
+            uint64_t(h.passes) * 2 * sizeof(SurfaceState) != h.workspace ||
         h.workspace > capacity - bytes || h.workspace > 4 * 1024 * 1024 - bytes) return false;
     const unsigned expected = h.crc;
     h.crc = 0;
@@ -202,9 +211,10 @@ bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena
     parents = reinterpret_cast<const uint32_t*>(data + sizeof(Header));
     rest = reinterpret_cast<const Transform*>(parents + h.nodes);
     bindings = reinterpret_cast<const Skin*>(rest + h.nodes);
-    tracks = reinterpret_cast<const Track*>(bindings + h.skins);
+    passIds = reinterpret_cast<const uint32_t*>(bindings + h.skins);
+    tracks = reinterpret_cast<const Track*>(passIds + h.passes);
     plays = reinterpret_cast<const Play*>(tracks + h.tracks);
-    if (!validate(h, data, tracks, plays, unsigned(fixed))) return false;
+    if (!validate(h, data, tracks, plays, unsigned(fixed), passIds, surfaces)) return false;
     for (unsigned i = 0; i < h.nodes; ++i) if (!finiteMatrix(rest[i])) return false;
     for (unsigned i = 0; i < h.skins; ++i)
         for (const auto& b : bindings[i].bones) if (!finiteMatrix(b.bind)) return false;
@@ -212,6 +222,16 @@ bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena
     world = local + h.nodes;
     rotations = reinterpret_cast<Rotation*>(world + h.nodes);
     palette = reinterpret_cast<Palette*>(rotations + h.nodes);
+    materials = &surfaces;
+    passCount = h.passes;
+    defaults = reinterpret_cast<SurfaceState*>(palette + h.skins);
+    current = defaults + passCount;
+    for (unsigned i = 0; i < passCount; ++i) {
+        const Pass& pass = *surfaces.get(passIds[i]);
+        defaults[i].image = pass.texture;
+        memcpy(defaults[i].color, &pass.color, sizeof(pass.color));
+        memcpy(defaults[i].uv, pass.uv, sizeof(pass.uv));
+    }
     if (!pose(parents, rest, world, h.nodes, bindings, palette, h.skins)) return false;
     nodes = h.nodes;
     skins = h.skins;
@@ -223,6 +243,19 @@ void Motion::apply(const Track& track, float frame, float weight) {
     const auto* keys = reinterpret_cast<const float*>(data + track.offset);
     const auto [lo, hi, t] = interval(track, keys, frame);
     const unsigned kind = track.kind, stride = widths[kind] / 4;
+    if (kind >= TextureKey) {
+        auto& state = current[track.node];
+        if (kind == TextureKey) {
+            state.image = reinterpret_cast<const uint32_t*>(data + track.offset)[lo * stride];
+        } else {
+            float* dst = kind == Tint ? state.color : state.uv;
+            for (unsigned j = 0; j < stride - 1; ++j) {
+                const float a = keys[lo * stride + j], b = keys[hi * stride + j];
+                dst[j] += (a + (b - a) * t - dst[j]) * weight;
+            }
+        }
+        return;
+    }
     Transform& m = local[track.node];
     Rotation& r = rotations[track.node];
     if (kind == Position || kind == Path || kind == Spline || kind == Scale) {
@@ -267,6 +300,8 @@ void Motion::apply(const Track& track, float frame, float weight) {
 bool Motion::sample(uint32_t at) {
     if (!nodes) return false;
     if (sampled && at == previous) return true;
+    sampled = false;
+    memcpy(current, defaults, passCount * sizeof(SurfaceState));
     memcpy(local, rest, nodes * sizeof(Transform));
     for (unsigned i = 0; i < nodes; ++i) rotations[i].changed = 0;
     for (unsigned i = 0; i < playCount; ++i) {
@@ -282,6 +317,11 @@ bool Motion::sample(uint32_t at) {
     }
     for (unsigned i = 0; i < nodes; ++i)
         if (rotations[i].changed) composeRotation(rotations[i], local[i]);
+    for (unsigned i = 0; i < passCount; ++i) {
+        const auto& s = current[i];
+        const auto& c = s.color;
+        if (!materials->animate(passIds[i], s.image, {c[0], c[1], c[2], c[3]}, s.uv)) return false;
+    }
     sampled = pose(parents, local, world, nodes, bindings, palette, skins);
     previous = at;
     return sampled;

@@ -4,7 +4,12 @@
 #include "session.h"
 
 namespace ghx {
+class Materials;
 namespace motion {
+struct SurfaceState {
+    uint32_t image;
+    float color[4], uv[6];
+};
 struct Track {
     uint32_t node, kind, offset, count;
     float begin, end;
@@ -21,7 +26,8 @@ struct Rotation {
 class Motion {
 public:
     // A single persistent arena holds the immutable bank and live pose.
-    bool load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity);
+    bool load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity,
+              Materials& surfaces);
     bool sample(uint32_t songSample);
     StageEvents events(StageEvents cues = {});
     void view(View& v) const { v.world = world; v.nodeCount = nodes; }
@@ -38,6 +44,10 @@ private:
     Transform *local = nullptr, *world = nullptr;
     motion::Rotation* rotations = nullptr;
     Palette* palette = nullptr;
+    Materials* materials = nullptr;
+    const uint32_t* passIds = nullptr;
+    motion::SurfaceState *defaults = nullptr, *current = nullptr;
+    unsigned passCount = 0;
     uint32_t nodes = 0, skins = 0, playCount = 0, previous = 0;
     bool sampled = false;
     StageEvents downstream{};

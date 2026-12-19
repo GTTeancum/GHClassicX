@@ -33,6 +33,7 @@ public:
     uint32_t count() const { return passes; }
     // Animation can select another resident image or change colour/UVs.
     bool animate(uint32_t id, uint32_t image, Vector color, const float (&uv)[6]);
+    bool accepts(uint32_t id, uint32_t image) const;
     const Pass* get(uint32_t id) const { return id < passes ? records + id : nullptr; }
     bool draw(const Geometry& geometry, const View& view, const Camera& camera,
               const Palette* palettes, uint32_t count, const Program (&programs)[5],

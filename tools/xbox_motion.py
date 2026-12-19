@@ -11,13 +11,14 @@ from xbox_charts import HEADER as CHART, EVENT, RATE
 from xbox_geometry import Reader
 
 
-HEADER = Struct("<4s7I")
+HEADER = Struct("<4s8I")
 TRACK = Struct("<IIIIff")
 PLAY = Struct("<8I")
 NONE = 0xffffffff
 LIMIT = 4 * 1024 * 1024
 POSITION, SCALE, ROTATION, PACKED, X, Y, Z, PATH, SPLINE, TURN = range(10)
-FORMATS = ("3f", "3f", "4f", "4h", "f", "f", "f", "4f", "4f", "5f")
+TEXTURE, TINT, UV_KEYS = range(10, 13)
+FORMATS = ("3f", "3f", "4f", "4h", "f", "f", "f", "4f", "4f", "5f", "If", "5f", "7f")
 KINDS = {b"pos": POSITION, b"scale": SCALE, b"quat": ROTATION,
          b"rotx": X, b"roty": Y, b"rotz": Z}
 
@@ -29,6 +30,30 @@ class Channel:
     data: bytes
     start: float = 0.
     end: float = 0.
+
+
+@dataclass(frozen=True)
+class MaterialKeys:
+    """Named keys resolved after the scene's draw passes have been assigned.
+
+    Each key ends with the source frame. Texture keys start with a Tex name,
+    tint with RGBA and UV with the six coefficients in Material.uv order.
+    """
+    material: bytes
+    stage: int
+    kind: int
+    keys: tuple
+
+    def resolve(self, passes, textures, images):
+        if (self.kind not in (TEXTURE, TINT, UV_KEYS) or not self.keys or
+                self.material not in passes or not 0 <= self.stage < len(passes[self.material])):
+            raise ValueError("invalid animated material stage")
+        values = self.keys
+        if self.kind == TEXTURE:
+            values = ((images[textures[name]] if name else NONE, frame) for name, frame in values)
+        layout = Struct("<" + FORMATS[self.kind])
+        return Channel(passes[self.material][self.stage], self.kind,
+                       b"".join(layout.pack(*value) for value in values))
 
 
 @dataclass(frozen=True)
@@ -227,7 +252,7 @@ def hierarchy(objects):
     return indices, parents, rest
 
 
-def motion(parents, rest, skins, clips, plays):
+def motion(parents, rest, skins, clips, plays, pass_count=0, image_count=0):
     """Serialize in layer order. Each skin has up to four (node, bind) slots."""
     nodes = len(parents)
     if not nodes or len(rest) != nodes or any(p != NONE and not 0 <= p < i
@@ -255,14 +280,23 @@ def motion(parents, rest, skins, clips, plays):
     for channels in clips:
         ranges.append((len(tracks), len(channels)))
         tracks.extend(channels)
+    pass_ids = sorted({c.node for c in tracks if c.kind >= TEXTURE})
+    slots = {target: i for i, target in enumerate(pass_ids)}
+    for target in pass_ids:
+        if not 0 <= target < pass_count:
+            raise ValueError("missing animated pass")
+        raw.extend(pack("<I", target))
     at = len(raw)
     raw.extend(bytes(TRACK.size * len(tracks) + PLAY.size * len(plays)))
     for c in tracks:
-        if not 0 <= c.node < nodes or not 0 <= c.kind < len(FORMATS) or not c.data:
+        if (not 0 <= c.kind < len(FORMATS) or not c.data or
+                (c.kind < TEXTURE and not 0 <= c.node < nodes)):
             raise ValueError("invalid animation channel")
         layout = Struct("<" + FORMATS[c.kind])
         previous = -float("inf")
         for v in layout.iter_unpack(c.data):
+            if c.kind == TEXTURE and v[0] != NONE and v[0] >= image_count:
+                raise ValueError("missing animated image")
             if not all(map(isfinite, v)):
                 raise ValueError("nonfinite animation key")
             if c.kind >= PATH:
@@ -276,7 +310,8 @@ def motion(parents, rest, skins, clips, plays):
             raise ValueError("nonfinite sample span")
         if c.kind < PATH and count > 1 and not c.start < c.end:
             raise ValueError("zero sample span")
-        TRACK.pack_into(raw, at, c.node, c.kind, len(raw), count, c.start, c.end)
+        target = slots[c.node] if c.kind >= TEXTURE else c.node
+        TRACK.pack_into(raw, at, target, c.kind, len(raw), count, c.start, c.end)
         raw.extend(c.data)
         at += TRACK.size
     for play in plays:
@@ -295,11 +330,12 @@ def motion(parents, rest, skins, clips, plays):
                 raise ValueError("invalid clock point")
             raw.extend(pack("<If", sample, frame))
             previous = sample
-    # Local/world transforms, temporary channels and skin palettes.
-    workspace = nodes * (48 * 2 + 32) + len(skins) * 196
+    # Local/world transforms, temporary channels, skin palettes and two
+    # copies of image/color/UV state for each animated pass only.
+    workspace = nodes * (48 * 2 + 32) + len(skins) * 196 + len(pass_ids) * 88
     if len(raw) + workspace > LIMIT:
         raise ValueError("motion bank exceeds animation arena")
-    HEADER.pack_into(raw, 0, b"GXM1", len(raw), nodes, len(skins), len(tracks),
-                     len(plays), workspace, 0)
+    HEADER.pack_into(raw, 0, b"GXM2", len(raw), nodes, len(skins), len(tracks),
+                     len(plays), workspace, 0, len(pass_ids))
     pack_into("<I", raw, 28, crc32(raw))
     return bytes(raw)

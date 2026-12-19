@@ -128,7 +128,7 @@ def menu_fields(fields, materials, font_count, node_count):
 
 def paper(game, frame_samples, row_height, visible, controls, header, title, focused,
           artist, store, extras, materials, font_count, node_count):
-    """frame_samples maps authored sel_song.view frame numbers to GXM1 clock positions."""
+    """frame_samples maps authored sel_song.view frame numbers to GXM2 clock positions."""
     above, below = visible
     accept, back, previous, following = controls
     if (not header or not title or not focused or not isfinite(row_height) or row_height <= 0

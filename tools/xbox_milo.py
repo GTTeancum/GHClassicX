@@ -6,8 +6,8 @@ from struct import unpack_from
 import zlib
 
 from xbox_geometry import Light, Lighting, Reader, VERTEX, geometry, read_mesh
-from xbox_motion import hierarchy, motion, transform
-from xbox_textures import bank, read_pass, read_tex, INTENSIFY
+from xbox_motion import hierarchy, motion, transform, MaterialKeys, TEXTURE, UV_KEYS
+from xbox_textures import bank, read_pass, read_tex, uv_transform, extent, INTENSIFY, WRAP
 
 
 STORED, DEFLATED, SIZED = 0xCABEDEAF, 0xCBBEDEAF, 0xCDBEDEAF
@@ -242,6 +242,39 @@ class Textures(dict):
         return self[name]
 
 
+def legacy_material_keys(body, bases=None):
+    """Resolve GH1 MatAnim 5 texture and translation keys by stage.
+
+    bases maps stage numbers to the material's (texgen, texture matrix).
+    A translation is affine in UV space while that basis stays fixed.
+    """
+    r = Reader(body)
+    if r.word() != 5 or r.word() != 0:
+        raise ValueError("expected MatAnim 5 with Anim 0")
+    if r.word() or r.names():
+        raise ValueError("MatAnim needs a resolved animation clock and child drivers")
+    target = r.string()
+    channels = []
+    for stage in range(r.word()):
+        positions = tuple(unpack_from("<4f", r.take(16)) for _ in range(r.word()))
+        if r.word() or r.word():
+            raise ValueError("MatAnim needs animated scale or rotation")
+        if positions:
+            if not bases or stage not in bases:
+                raise ValueError("missing animated texture basis")
+            mode, matrix = bases[stage]
+            if mode not in (1, 4) or len(matrix) != 12:
+                raise ValueError("unsupported animated texture basis")
+            keys = tuple((*uv_transform(mode, tuple(matrix[:9]) + p[:3]), p[3]) for p in positions)
+            channels.append(MaterialKeys(target, stage, UV_KEYS, keys))
+        images = tuple((r.string(), unpack_from("<f", r.take(4))[0]) for _ in range(r.word()))
+        if images:
+            channels.append(MaterialKeys(target, stage, TEXTURE, images))
+    if r.string() or r.word() or r.word() or r.at != len(body):
+        raise ValueError("unresolved MatAnim owner or shared keys")
+    return tuple(channels)
+
+
 class Rig:
     def __init__(self, source, extra_nodes=None, section=None):
         self.source = source
@@ -326,6 +359,9 @@ class Rig:
         tracks, owner, tail = transform(self.source.objects[b"TransAnim", name],
                                         self.nodes, self.source.version)
         return tuple(c for c in tracks if c.node not in self.held), owner, tail
+
+    def material_animation(self, name, bases=None):
+        return legacy_material_keys(self.source.objects[b"MatAnim", name], bases)
 
     def draw_list(self, roots=None):
         """Flatten draw ownership separately from transform parenting."""
@@ -438,8 +474,33 @@ class Rig:
                 chains[material] = tuple(chain)
         geo, groups = geometry(self.meshes, order, self.nodes, chains, self.bindings,
                                templates, spans, environments)
-        tex, images = bank(passes, animated)
-        anim = motion(self.parents, self.rest, self.skins, clips, plays)
+        # Collect every keyed texture before assigning stable bank indices.
+        # Secondary passes may be referenced directly by their authored name.
+        clips = tuple(tuple(clip) for clip in clips)
+        keyed = list(animated)
+        for clip in clips:
+            for channel in clip:
+                if isinstance(channel, MaterialKeys) and channel.kind == TEXTURE:
+                    keyed.extend(textures[n] for n, frame in channel.keys if n)
+        tex, images = bank(passes, keyed)
+        targets = {name: values[0] for name, values in ids.items()}
+        targets.update(chains)
+        resolved = []
+        for clip in clips:
+            channels = []
+            for channel in clip:
+                if isinstance(channel, MaterialKeys):
+                    bound = channel.resolve(targets, textures, images)
+                    if channel.kind == TEXTURE and passes[bound.node].flags & WRAP:
+                        for n, frame in channel.keys:
+                            if n:
+                                t = textures[n]
+                                if (extent(t.width), extent(t.height)) != (t.width, t.height):
+                                    raise ValueError("animated repeating texture requires padding")
+                    channel = bound
+                channels.append(channel)
+            resolved.append(channels)
+        anim = motion(self.parents, self.rest, self.skins, resolved, plays, len(passes), len(images))
         return Banks(geo, tex, anim, groups, images, chains)
 
 

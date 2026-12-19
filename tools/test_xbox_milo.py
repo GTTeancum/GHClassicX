@@ -7,6 +7,7 @@ import zlib
 from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node
 from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN, ENVIRONMENT, Light, Lighting
 from xbox_textures import INTENSIFY, PASS, Material, ENVIRON, PROJECTED, REFLECTED
+from xbox_motion import MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY, NONE
 
 
 def word(n):
@@ -120,7 +121,7 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(draws, [(0, rig.nodes[name], mid, skin, 1)
                                  for name, skin in ((b"copy", 1), (b"source", 0))
                                  for mid in (0, 1)])
-        self.assertEqual(unpack_from("<4s4xII", banks.motion), (b"GXM1", 3, 1))
+        self.assertEqual(unpack_from("<4s4xII", banks.motion), (b"GXM2", 3, 1))
         tag, _, images, passes, offset = unpack_from("<4s4I", banks.textures)
         self.assertEqual((tag, images, passes), (b"GXT2", 1, 2))
         self.assertEqual(PASS.unpack_from(banks.textures, offset)[3], INTENSIFY)
@@ -149,6 +150,47 @@ class SceneTests(unittest.TestCase):
             rig.source.objects[b"Mat", b"base"] = material(b"", 3, matrix)
             with self.assertRaisesRegex(ValueError, "projector|basis"):
                 rig.banks([b"source"])
+
+    def test_legacy_material_animation(self):
+        bitmap = pack("<BBIBHHH19x", 1, 4, 8, 0, 4, 4, 2) + bytes(8)
+        tex = word(8) + pack("<III", 4, 4, 4) + bytes(13) + bitmap
+        # The first stage has no keys. The second has a translation and
+        # selects an animated-only texture, then clears it at frame 12.
+        body = (word(5) + bytes(12) + string(b"base") + word(2) + bytes(16) +
+                word(2) + pack("<8f", 0, 0, 0, 0, .25, .5, 0, 12) + bytes(8) +
+                word(2) + string(b"flash") + pack("<f", 0) + string(b"") +
+                pack("<f", 12) + bytes(12))
+        rig = Rig(directory(raw(10, [
+            (b"Mesh", b"model", mesh(legacy=True)),
+            (b"Tex", b"flash", tex),
+            (b"MatAnim", b"pulse", body),
+        ])))
+        clip = rig.material_animation(b"pulse", {1: (1, unpack_from("<12f", IDENTITY))})
+        tint = MaterialKeys(b"base", 0, TINT, ((1., 0., 0., .5, 0.), (0., 1., 0., 1., 12.)))
+        result = rig.banks([b"model"], [clip + (tint,)], [Play(0, ((0, 0.), (48000, 12.)))],
+                           overrides={b"base": (Material(), Material())})
+        data = result.motion
+        self.assertEqual(len(result.images), 1)
+        tag, length, nodes, skins, tracks, plays, workspace, checksum, targets = unpack_from("<4s8I", data)
+        self.assertEqual((tag, length, nodes, skins, tracks, plays, workspace, targets),
+                         (b"GXM2", len(data), 1, 0, 3, 1, 128 + 2*88, 2))
+        self.assertEqual(checksum, zlib.crc32(data[:28] + bytes(4) + data[32:]))
+        self.assertEqual(unpack_from("<2I", data, 36 + 52), (0, 1))
+        uv, image, color = (TRACK.unpack_from(data, 96 + i * TRACK.size) for i in range(3))
+        self.assertEqual([(c[0], c[1], c[3]) for c in (uv, image, color)],
+                         [(1, UV_KEYS, 2), (1, TEXTURE, 2), (0, TINT, 2)])
+        self.assertEqual(unpack_from("<7f", data, uv[2] + 28), (1, 0, 0, 1, -.25, .5, 12))
+        self.assertEqual(unpack_from("<IfIf", data, image[2]), (0, 0., NONE, 12.))
+        self.assertEqual(unpack_from("<5f", data, color[2]), (1, 0, 0, .5, 0))
+        self.assertEqual(PLAY.unpack_from(data, 96 + 3*TRACK.size), (0, 48000, 0, 0, 0, 3, len(data)-16, 2))
+
+    def test_animation_stage_and_frame_validation(self):
+        rig = scene()
+        for channel in (MaterialKeys(b"base", 2, TEXTURE, ((b"diffuse", 0.),)),
+                        MaterialKeys(b"overlay", 0, TEXTURE, ((b"", 3.), (b"diffuse", 2.))),
+                        MaterialKeys(b"overlay", 0, TINT, ((0., 0., 0., float("nan"), 1.),))):
+            with self.assertRaises(ValueError):
+                rig.banks([b"source"], [(channel,)], [Play(0, ((0, 0.), (10, 1.)))])
 
     def test_nested_visibility_across_repeated_draws(self):
         rig = scene(groups=[

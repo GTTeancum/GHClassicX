@@ -78,10 +78,10 @@ StageLoad Stage::load(ScenePart mesh, ScenePart tex, ScenePart anim) {
     loaded = false;
     width = height = 0;
     if (!separate(mesh, tex) || !separate(mesh, anim) || !separate(tex, anim)) return StageLoad::Memory;
-    if (!motion.load(anim.file.path, anim.file.offset, anim.file.bytes, anim.arena, anim.capacity))
-        return StageLoad::Motion;
     if (!surfaces.load(tex.file.path, tex.file.offset, tex.file.bytes, tex.arena, tex.capacity))
         return StageLoad::Materials;
+    if (!motion.load(anim.file.path, anim.file.offset, anim.file.bytes, anim.arena, anim.capacity, surfaces))
+        return StageLoad::Motion;
     const SceneLimits limits{motion.nodeCount(), surfaces.count(), motion.skinCount()};
     if (!geometry.load(mesh.file.path, mesh.file.offset, mesh.file.bytes, mesh.arena, mesh.capacity, limits))
         return StageLoad::Geometry;

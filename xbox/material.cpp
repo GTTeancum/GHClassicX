@@ -170,6 +170,13 @@ bool Materials::load(const char* path, uint32_t offset, uint32_t bytes, void* st
     return true;
 }
 
+bool Materials::accepts(uint32_t id, uint32_t image) const {
+    if (id >= passes) return false;
+    Pass m = records[id];
+    m.texture = image;
+    return valid(m);
+}
+
 bool Materials::animate(uint32_t id, uint32_t image, Vector color, const float (&uv)[6]) {
     if (id >= passes) return false;
     Pass m = records[id];
