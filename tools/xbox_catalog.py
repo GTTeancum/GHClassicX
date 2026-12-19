@@ -245,10 +245,41 @@ def arrangements(song, packs, audio_tails):
     return fields, max(c[2] for c in charts.values()), max(c[3] for c in charts.values())
 
 
+def executable():
+    """Bind the installation to the current build.ps1 source fingerprint."""
+    root = Path(__file__).resolve().parents[1]
+    image = root / "build/xbox/default.xbe"
+    if image.resolve() != image or not image.is_file():
+        raise ValueError("expected a local Xbox build from xbox/build.ps1")
+    data = image.read_bytes()
+    if len(data) < 376 or data[:4] != b"XBEH":
+        raise ValueError("invalid Xbox executable")
+    base, headers, size = unpack_from("<III", data, 0x104)
+    count, address = unpack_from("<II", data, 0x11c)
+    table = address - base
+    if (base != 65536 or not count or not 376 <= table < table + count * 56 <= headers <= len(data)
+            or not headers < size <= 6 * 1024 * 1024):
+        raise ValueError("invalid Xbox executable layout or size")
+    for i in range(count):
+        offset, length = unpack_from("<II", data, table + i * 56 + 12)
+        if length and (offset < headers or offset + length > len(data)):
+            raise ValueError("truncated Xbox executable section")
+    digest = sha256()
+    for source in sorted((root / "xbox").iterdir(), key=lambda p: p.name.lower()):
+        if source.is_file() and not source.name.startswith("."):
+            digest.update(source.name.encode("utf-8"))
+            digest.update(sha256(source.read_bytes()).hexdigest().upper().encode("ascii"))
+    version = digest.hexdigest()[:16].upper()
+    if version.encode("ascii") not in data or b"GXL2" not in data:
+        raise ValueError("rebuild default.xbe with xbox/build.ps1 before installation")
+    return version, data
+
+
 def build(campaigns, destination, scenes, flow):
     """Publish a new song library under the private folder. Never replace an install."""
     if not 1 <= len(campaigns) <= 4:
         raise ValueError("expected one to four campaigns")
+    version, xbe = executable()
     destination = private(destination)
     if destination.exists():
         raise FileExistsError(destination)
@@ -334,7 +365,11 @@ def build(campaigns, destination, scenes, flow):
     if index.read_bytes() != raw:
         raise ValueError("catalog verification failed")
     packs.verify()
+    image = stage / "default.xbe"
+    if image.write_bytes(xbe) != len(xbe) or image.read_bytes() != xbe:
+        raise ValueError("Xbox executable readback failed")
     stage.rename(destination)
-    return dict(catalog_bytes=len(raw), history_bytes=history, chart_peak_bytes=peak, flow_bytes=len(navigation),
+    return dict(build=version, xbe_sha256=sha256(xbe).hexdigest(),
+                catalog_bytes=len(raw), history_bytes=history, chart_peak_bytes=peak, flow_bytes=len(navigation),
                 stream_bytes=131072 + 8 * FRAMES * 3 * 4, packs=packs.sizes,
                 songs=len(seen), silent_tail_samples=audio_tails, residency=residency)

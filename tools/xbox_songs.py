@@ -69,9 +69,15 @@ class SongLibrary:
         self.game = game
         self.archive = Archive(volume)
         self.config = Config(self.archive.read)
-        if game == "gh2x":
-            self.config.load("config/campaign.dta")
+        # Preserve macro visibility across files in each release's load order.
+        if game != "gh1":
+            self.campaign = self.config.load("config/campaign.dta")
         self.entries = self.config.load("config/songs.dta")
+        if game == "gh1":
+            self.campaign = self.config.load("config/campaign.dta")
+        self.store = self.config.load("config/store.dta")
+        ui = "ghui" if game == "gh1" else "ui"
+        self.locale = self.config.load(f"{ui}/eng/locale.dta")
 
     def compile(self, symbol, destination, price=0, delay=0):
         """Write inputs for xbox_catalog.build, validating each before publication."""
