@@ -11,9 +11,9 @@ namespace {
 constexpr uint32_t stride = 48;
 struct Header {
     char magic[4];
-    uint32_t length, ranges, draws, drawOffset, vertexBytes, rangeBytes, crc;
+    uint32_t length, ranges, draws, drawOffset, vertexBytes, rangeBytes, crc, environments;
 };
-static_assert(sizeof(Header) == 32);
+static_assert(sizeof(Header) == 36);
 
 // Inline quads are copied to the command stream before the caller reuses
 // the text arena. No GPU-facing allocation or per-glyph state changes.
@@ -95,7 +95,7 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
     fclose(file);
     if (!read) return false;
     auto& h = *static_cast<Header*>(storage);
-    if (memcmp(h.magic, "GXG2", 4) || h.length != bytes || !h.ranges || !h.draws ||
+    if (memcmp(h.magic, "GXG3", 4) || h.length != bytes || !h.ranges || !h.draws ||
         h.vertexBytes != stride || h.rangeBytes != sizeof(MeshRange) ||
         h.ranges > (bytes - sizeof(Header)) / sizeof(MeshRange) ||
         h.drawOffset < sizeof(Header) + h.ranges * sizeof(MeshRange) || h.drawOffset > bytes ||
@@ -106,9 +106,21 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
     h.crc = expected;
     if (actual != expected) return false;
     ranges = reinterpret_cast<const MeshRange*>(data + sizeof(Header));
-    const unsigned spanBytes = h.drawOffset - sizeof(Header) - h.ranges * sizeof(MeshRange);
+    const unsigned extra = h.drawOffset - sizeof(Header) - h.ranges * sizeof(MeshRange);
+    if (h.environments > extra / sizeof(Environment)) return false;
+    environments = reinterpret_cast<const Environment*>(ranges + h.ranges);
+    for (unsigned i = 0; i < h.environments; ++i) {
+        const auto& e = environments[i];
+        if (e.count > 4 || !__builtin_isfinite(e.range) || (e.count == 4 && e.range <= 0)) return false;
+        for (float c : e.ambient) if (!__builtin_isfinite(c)) return false;
+        for (unsigned j = 0; j < (e.count == 4 ? 1u : e.count); ++j) {
+            if (e.nodes[j] >= limits.nodes) return false;
+            for (float c : e.colors[j]) if (!__builtin_isfinite(c)) return false;
+        }
+    }
+    const unsigned spanBytes = extra - h.environments * sizeof(Environment);
     if (spanBytes % sizeof(Span)) return false;
-    spans = reinterpret_cast<const Span*>(ranges + h.ranges);
+    spans = reinterpret_cast<const Span*>(environments + h.environments);
     spanCount = spanBytes / sizeof(Span);
     for (unsigned i = 0; i < spanCount; ++i) {
         const Span& s = spans[i];
@@ -125,6 +137,10 @@ bool Geometry::load(const char* path, uint32_t offset, uint32_t bytes, void* sto
     if (at != bytes) return false;
     for (unsigned i = 0; i < h.draws; ++i) {
         const Instance& d = instances[i];
+        if (d.showing == 3) {
+            if (d.geometry >= h.environments || d.node >= limits.nodes || d.material || d.skin) return false;
+            continue;
+        }
         if (d.geometry >= h.ranges || d.node >= limits.nodes || d.material >= limits.materials ||
             d.skin > limits.skins || d.showing > 2 || (d.showing == 2 && d.skin)) return false;
     }
@@ -195,7 +211,7 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
                 t.m[3][0] += p.x;
                 t.m[3][1] += p.y;
                 t.m[3][2] += p.z;
-                if (!bind(context, d, t, p.tileV)) return false;
+                if (!bind(context, d, t, p.tileV, nullptr)) return false;
                 const auto& range = ranges[d.geometry];
                 submit(range);
                 ++stats.draws;
@@ -206,7 +222,7 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
             const Label& label = view.labels[i];
             if (label.node >= view.nodeCount || !label.letters || !label.count) return false;
             const Instance d{0, label.node, label.material, 0, 1};
-            if (!bind(context, d, view.world[label.node], 1)) return false;
+            if (!bind(context, d, view.world[label.node], 1, nullptr)) return false;
             printLabel(label);
             ++stats.draws;
             stats.triangles += 2 * label.count;
@@ -216,6 +232,7 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
     // Each group covers a contiguous run, including every material pass.
     // A hidden ancestor skips its descendants without walking the scene graph.
     unsigned next = 0;
+    const Environment* environment = nullptr;
     for (unsigned i = 0; i < draws; ++i) {
         while (next < spanCount && spans[next].first <= i) {
             const Span& s = spans[next++];
@@ -228,6 +245,12 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
         }
         if (i == draws) break;
         const auto& d = instances[i];
+        // An Environ's span includes this selection and its children. If the
+        // span was hidden, the previous selection remains in effect.
+        if (d.showing == 3) {
+            environment = environments + d.geometry;
+            continue;
+        }
         if (d.showing == 2) continue;
         const int showing = view.visibility ? view.visibility[d.node] : -1;
         if (!(showing < 0 ? d.showing : showing != 0)) {
@@ -241,7 +264,7 @@ bool Geometry::draw(const View& view, Bind bind, void* context, DrawStats& stats
             ++stats.culled;
             continue;
         }
-        if (!bind(context, d, world, 1)) return false;
+        if (!bind(context, d, world, 1, environment)) return false;
         submit(range);
         ++stats.draws;
         stats.triangles += range.indexCount / 3;

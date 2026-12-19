@@ -3,10 +3,11 @@
 #include "pose.h"
 
 namespace ghx {
-struct Program {
+struct Microcode {
     const uint32_t* words;
     unsigned instructions;
 };
+struct Program { Microcode directional, point; };
 struct Vector { float x, y, z, w; };
 struct Camera {
     Vector projection[4]; // row-vector world to clip

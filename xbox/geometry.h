@@ -14,6 +14,13 @@ struct MeshRange {
 struct Instance {
     uint32_t geometry, node, material, skin, showing;
 };
+// count 0..3 selects ambient/directional lights, 4 selects one point.
+struct Environment {
+    float ambient[3];
+    uint32_t count, nodes[3];
+    float colors[3][3], range;
+};
+static_assert(sizeof(Environment) == 68);
 static_assert(sizeof(MeshRange) == 40 && sizeof(Instance) == 20);
 
 struct SceneLimits { uint32_t nodes, materials, skins; };
@@ -52,13 +59,14 @@ public:
     // retains this memory through completion of the final GPU reference.
     bool load(const char* path, uint32_t offset, uint32_t bytes, void* storage,
               uint32_t capacity, SceneLimits limits);
-    using Bind = bool (*)(void*, const Instance&, const Transform&, float tileV);
+    using Bind = bool (*)(void*, const Instance&, const Transform&, float tileV, const Environment*);
     // Binder selects material, shader and transform constants for this draw.
     bool draw(const View& view, Bind bind, void* context, DrawStats& stats) const;
     uint32_t count() const { return draws; }
 private:
     struct Span { uint32_t first, end, node, showing; };
     const Span* spans = nullptr;
+    const Environment* environments = nullptr;
     uint32_t spanCount = 0;
     const uint8_t* base = nullptr;
     const MeshRange* ranges = nullptr;

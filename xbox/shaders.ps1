@@ -14,8 +14,10 @@ foreach ($key in 'HOME','USERPROFILE','TMP','TEMP','TMPDIR','XDG_CACHE_HOME') {
 }
 try {
     $code = @('#pragma once', '#include "program.h"', 'namespace ghx {')
-    foreach ($bones in 0..4) {
-        & (Join-Path $Nxdk 'tools/cg/win/cgc.exe') -profile vp20 "-DBONES=$bones" -o $assembly xbox/mesh.vs.cg
+    foreach ($variant in 0..9) {
+        $bones = $variant % 5
+        $point = [int]($variant -ge 5)
+        & (Join-Path $Nxdk 'tools/cg/win/cgc.exe') -profile vp20 "-DBONES=$bones" "-DPOINT_LIGHT=$point" -o $assembly xbox/mesh.vs.cg
         if ($LASTEXITCODE) { throw "Cg failed for $bones bones" }
         $constants = @(Get-Content -LiteralPath $assembly | Where-Object { $_ -match '^#const ' })
         if ($constants.Count -ne 1 -or $constants[0].Trim() -ne '#const c[30] = 0 1') {
@@ -29,14 +31,15 @@ try {
         foreach ($line in $words) {
             if ($line -notmatch '^(0x[0-9a-f]{8},\s*){4}$') { throw "Invalid microcode line $line" }
         }
-        $code += "inline constexpr uint32_t mesh$bones[] = {"
+        $code += "inline constexpr uint32_t mesh$variant[] = {"
         $code += $words
         $code += '};'
-        Write-Output "$bones bones, $($words.Count) NV2A instructions"
+        Write-Output "$bones bones, point=$point, $($words.Count) NV2A instructions"
     }
     $code += 'inline constexpr Program meshPrograms[5] = {'
     foreach ($bones in 0..4) {
-        $code += "{mesh$bones, sizeof(mesh$bones) / 16},"
+        $other = $bones + 5
+        $code += "{{mesh$bones, sizeof(mesh$bones) / 16}, {mesh$other, sizeof(mesh$other) / 16}},"
     }
     $code += '};', '}'
     if ($Emit) {

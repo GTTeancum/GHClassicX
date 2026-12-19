@@ -55,12 +55,30 @@ Output main(Input v, uniform float4 k[30] : C0) {
     float4 clipPos = p.x*k[12] + p.y*k[13] + p.z*k[14] + k[15];
     o.position.xyz = clipPos.xyz * (1.0/clipPos.w) * k[16].xyz + k[17].xyz;
     o.position.w = clipPos.w;
+#if POINT_LIGHT
+    // c22 contains the light position and negative reciprocal range.
+#if BONES < 2
+    float3 delta = k[22].xyz - v.position.xyz;
+    float facing = dot(delta,v.normal);
+#else
+    float3 delta = k[22].xyz - p;
+    float facing = dot(delta,n);
+#endif
+    float d2 = dot(delta,delta);
+    float falloff = max(rsqrt(max(d2,k[23].x)) + k[22].w,0.0);
+    float4 lit = k[25] * (max(facing,0.0)*falloff);
+#else
     float4 light = max(n.x*k[22] + n.y*k[23] + n.z*k[24],0.0);
     float4 lit = light.x*k[25] + light.y*k[26] + light.z*k[27] + light.w*k[28];
+#endif
     // Prelit and GH1 dynamic vertex colour select independent light scales.
     float4 base = lerp(k[20],vertex,k[29].x);
     float3 scale = lerp(k[20].rgb,vertex.rgb,k[29].y);
-    o.color = float4(min(base.rgb*k[21].rgb + lit.rgb*scale,1.0)*k[29].z, base.a);
+    float3 rgb = min(base.rgb*k[21].rgb + lit.rgb*scale,1.0);
+#if POINT_LIGHT
+    rgb = max(rgb,0.0);
+#endif
+    o.color = float4(rgb*k[29].z, base.a);
     float3 uv = float3(v.tex,1.0);
     o.tex = float4(dot(uv,k[18].xyz),dot(uv,k[19].xyz),0.0,1.0);
     return o;

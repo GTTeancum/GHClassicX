@@ -6,7 +6,8 @@ from struct import Struct, pack_into, unpack_from, iter_unpack
 from zlib import crc32
 
 
-HEADER = Struct("<4s7I")
+HEADER = Struct("<4s8I")
+ENVIRONMENT = Struct("<3f4I10f")
 RANGE = Struct("<4I6f")
 DRAW = Struct("<5I")
 SPAN = Struct("<4I")
@@ -145,7 +146,38 @@ def bounds(vertices, indices):
     return lo + hi
 
 
-def geometry(meshes, order, nodes, materials, skins, templates=None, spans=()):
+@dataclass(frozen=True)
+class Light:
+    node: bytes
+    kind: int
+    color: tuple
+    radius: float = 0.
+
+
+@dataclass(frozen=True)
+class Lighting:
+    ambient: tuple
+    lights: tuple
+
+    def encode(self, nodes):
+        # PsEnviron selects the first point anywhere in the list, otherwise
+        # the first three directional lights. Transforms stay animation-driven.
+        point = next((light for light in self.lights if light.kind == 0), None)
+        chosen = [point] if point else [light for light in self.lights if light.kind == 1][:3]
+        radius = point.radius if point else 0.
+        if (len(self.ambient) != 3 or not all(map(isfinite, self.ambient)) or
+                (point and (not isfinite(radius) or radius <= 0))):
+            raise ValueError("invalid environment")
+        indices, colors = [0] * 3, [0.] * 9
+        for i, light in enumerate(chosen):
+            if len(light.color) != 3 or not all(map(isfinite, light.color)):
+                raise ValueError("invalid light color")
+            indices[i] = nodes[light.node]
+            colors[i*3:i*3+3] = light.color
+        return ENVIRONMENT.pack(*self.ambient, 4 if point else len(chosen), *indices, *colors, radius)
+
+
+def geometry(meshes, order, nodes, materials, skins, templates=None, spans=(), environments=None):
     """Compile a directory using resolved zero-based node/material/skin IDs.
 
     order comes from the authored draw hierarchy and may repeat objects.
@@ -178,10 +210,14 @@ def geometry(meshes, order, nodes, materials, skins, templates=None, spans=()):
             raise ValueError("empty material pass list")
         for material in passes:
             draws.append((unique[data], nodes[name], material, skin, 2 if template else mesh.showing))
-    offsets = []
+    offsets, lighting = [], {}
     for name in order:
         offsets.append(len(draws))
-        append(name)
+        if environments and name in environments:
+            encoded = environments[name].encode(nodes)
+            draws.append((lighting.setdefault(encoded, len(lighting)), nodes[name], 0, 0, 3))
+        else:
+            append(name)
     offsets.append(len(draws))
     visibility = []
     for start, end, node, showing in spans:
@@ -199,11 +235,13 @@ def geometry(meshes, order, nodes, materials, skins, templates=None, spans=()):
             if len(draws) == first or any(d[3] for d in draws[first:]):
                 raise ValueError("empty or skinned rigid template")
             groups[role] = (first, len(draws) - first)
-    if not draws:
+    if not ranges:
         raise ValueError("empty scene")
-    span_at = HEADER.size + len(ranges) * RANGE.size
+    light_at = HEADER.size + len(ranges) * RANGE.size
+    span_at = light_at + len(lighting) * ENVIRONMENT.size
     draw_at = span_at + len(visibility) * SPAN.size
     raw = bytearray(draw_at + len(draws) * DRAW.size)
+    raw[light_at:span_at] = b"".join(lighting)
     for i, span in enumerate(visibility):
         SPAN.pack_into(raw, span_at + i * SPAN.size, *span)
     for i, draw in enumerate(draws):
@@ -218,7 +256,7 @@ def geometry(meshes, order, nodes, materials, skins, templates=None, spans=()):
                         index_at, len(indices) // 2, *box)
         if len(raw) > LIMIT:
             raise ValueError("scene exceeds resident geometry budget")
-    HEADER.pack_into(raw, 0, b"GXG2", len(raw), len(ranges), len(draws),
-                     draw_at, VERTEX.size, RANGE.size, 0)
+    HEADER.pack_into(raw, 0, b"GXG3", len(raw), len(ranges), len(draws),
+                     draw_at, VERTEX.size, RANGE.size, 0, len(lighting))
     pack_into("<I", raw, 28, crc32(raw))
     return bytes(raw) if templates is None else (bytes(raw), groups)

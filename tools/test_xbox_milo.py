@@ -4,9 +4,9 @@ from struct import pack, unpack_from
 import unittest
 import zlib
 
-from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory
-from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN
-from xbox_textures import INTENSIFY, PASS
+from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node
+from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN, ENVIRONMENT, Light, Lighting
+from xbox_textures import INTENSIFY, PASS, Material, ENVIRON
 
 
 def word(n):
@@ -115,7 +115,7 @@ class SceneTests(unittest.TestCase):
         rig = scene()
         banks = rig.banks([b"copy", b"source"])
         tag, _, ranges, count, offset = unpack_from("<4s4I", banks.geometry)
-        self.assertEqual((tag, ranges, count), (b"GXG2", 1, 4))
+        self.assertEqual((tag, ranges, count), (b"GXG3", 1, 4))
         draws = [DRAW.unpack_from(banks.geometry, offset + i * DRAW.size) for i in range(count)]
         self.assertEqual(draws, [(0, rig.nodes[name], mid, skin, 1)
                                  for name, skin in ((b"copy", 1), (b"source", 0))
@@ -173,3 +173,51 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(rig.rest[rig.nodes[b"held"]][9], 9.)
         self.assertEqual(rig.animation(b"move")[0], ())
         self.assertEqual(rig.draw_list()[0], (b"child", b"parent", b"held"))
+
+    def test_environment_switches(self):
+        def env(showing, children):
+            return word(1) + word(1) + bytes([showing]) + names(children) + bytes(16)
+
+        source = directory(raw(10, [
+            (b"View", b"top", view([b"lamp"], [b"first", b"branch", b"model"])),
+            (b"View", b"branch", view([], [b"second"])),
+            (b"Environ", b"first", env(1, [b"model"])),
+            (b"Environ", b"second", env(0, [b"model"])),
+            (b"Light", b"lamp", word(3) + word(8) + IDENTITY * 2 + bytes(17)),
+            (b"Mesh", b"model", mesh(legacy=True)),
+        ]))
+        rig = Rig(source, section=b"top")
+        self.assertEqual(rig.parents[rig.nodes[b"lamp"]], rig.nodes[b"top"])
+        with self.assertRaisesRegex(ValueError, "unresolved lighting"):
+            rig.banks()
+        point = Light(b"lamp", 0, (1., 0., 0.), 12.)
+        sun = Light(b"lamp", 1, (0., 0., 1.))
+        lights = {b"first": Lighting((0., 0., 0.), (sun, point, sun)),
+                  b"second": Lighting((.5, .5, .5), (sun,))}
+        geo = rig.banks(overrides={b"base": [Material(flags=ENVIRON)]}, lighting=lights).geometry
+        tag, length, ranges, draws, offset, _, _, _, count = GEOMETRY_HEADER.unpack_from(geo)
+        self.assertEqual((tag, length, ranges, draws, count), (b"GXG3", len(geo), 1, 5, 2))
+        at = GEOMETRY_HEADER.size + RANGE.size
+        self.assertEqual((at, ENVIRONMENT.size), (76, 68))
+        first, second = ENVIRONMENT.iter_unpack(geo[at:at + 136])
+        self.assertEqual(first[3:5], (4, rig.nodes[b"lamp"]))
+        self.assertEqual(first[7:10], (1., 0., 0.))
+        self.assertEqual(first[-1], 12.)
+        self.assertEqual(second[:5], (.5, .5, .5, 1, rig.nodes[b"lamp"]))
+        self.assertEqual(second[7:10], (0., 0., 1.))
+        self.assertEqual([DRAW.unpack_from(geo, offset + i*20)[4] for i in range(5)],
+                         [3, 1, 3, 1, 1])
+        spans = list(SPAN.iter_unpack(geo[at + 136:offset]))
+        self.assertIn((2, 4, rig.nodes[b"second"], 0), spans)
+        self.assertIn((2, 4, rig.nodes[b"branch"], 1), spans)
+        self.assertIn((0, 2, rig.nodes[b"first"], 1), spans)
+
+    def test_light_fields_and_selection(self):
+        body = (word(9) + HEADER + word(9) + IDENTITY * 2 + bytes(13) +
+                pack("<5fI", 1., .5, 0., 1., 3., 1) + bytes(26))
+        _, _, sun = light_node(b"sun", body, 25)
+        self.assertEqual(sun, Light(b"sun", 1, (1., .5, 0.), 3.))
+        data = Lighting((0., 0., 0.), (sun,) * 4).encode({b"sun": 9})
+        self.assertEqual(ENVIRONMENT.unpack(data)[3:7], (3, 9, 9, 9))
+        with self.assertRaisesRegex(ValueError, "invalid environment"):
+            Lighting((1., 0., 1.), (Light(b"sun", 0, sun.color, 0.),)).encode({b"sun": 9})

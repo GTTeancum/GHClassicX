@@ -5,7 +5,7 @@ from math import isfinite
 from struct import unpack_from
 import zlib
 
-from xbox_geometry import Reader, VERTEX, geometry, read_mesh
+from xbox_geometry import Light, Lighting, Reader, VERTEX, geometry, read_mesh
 from xbox_motion import hierarchy, motion, transform
 from xbox_textures import bank, read_pass, read_tex, INTENSIFY
 
@@ -153,6 +153,42 @@ class Group:
     tail: bytes
 
 
+def environment(body):
+    r = Reader(body)
+    if r.word() != 1 or r.word() != 1:
+        raise ValueError("expected Environ 1 with Draw 1")
+    showing, draws = bool(r.take(1)[0]), r.names()
+    r.take(16)
+    return Group((), showing, draws, 0., b"", body[r.at:])
+
+
+def light_node(name, body, version):
+    r = Reader(body)
+    revision = r.word()
+    if version == 10:
+        if r.word() != 8:
+            raise ValueError("expected Light Trans 8")
+        obj, children = read_node(r, True)
+        # Preserve the revision-specific tail for the section's light resolver.
+        return obj, children, body[r.at:]
+    if revision not in (6, 9):
+        raise ValueError("unsupported Light revision")
+    r.object_header(version)
+    if r.word() != 9:
+        raise ValueError("expected Light Trans 9")
+    obj, children = read_node(r, False)
+    color = unpack_from("<4f", r.take(16))
+    radius, kind = unpack_from("<fI", r.take(8))
+    r.take(2)
+    if revision == 9:
+        r.take(16)
+        r.string()
+        r.string()
+    if r.at != len(body):
+        raise ValueError("unexpected Light fields")
+    return obj, children, Light(name, kind, color[:3], radius)
+
+
 def group(body, version):
     r = Reader(body)
     revision = r.word()
@@ -212,15 +248,33 @@ class Rig:
         self.section = section
         self.meshes = {}
         self.groups = {}
+        self.environments = {}
+        self.lights = {}
         self.objects = dict(extra_nodes or {})
         legacy, parents = {}, {}
         for (kind, name), body in source.objects.items():
-            if kind not in (b"Trans", b"Mesh", b"Group", b"View"):
+            if kind == b"Environ" and source.version != 10:
+                continue
+            if kind not in (b"Trans", b"Mesh", b"Group", b"View", b"Environ", b"Light"):
+                continue
+            if kind == b"Light" and name in (extra_nodes or {}):
                 continue
             if not name or name in self.objects:
                 raise ValueError(f"ambiguous transform {name!r}")
             if kind == b"Trans":
                 self.objects[name] = node(body, source.version)
+                continue
+            if kind == b"Light":
+                self.objects[name], children, self.lights[name] = light_node(name, body, source.version)
+                if source.version == 10:
+                    legacy[name] = children
+                continue
+            if kind == b"Environ":
+                # Visibility cues share the motion node index space. Environ
+                # has no transform of its own and does not parent its lights.
+                identity = (1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.)
+                self.objects[name] = Node(identity, identity, 0, b"", 0, b"")
+                self.environments[name] = environment(body)
                 continue
             if kind == b"Mesh":
                 item = read_mesh(body, source.version)
@@ -275,7 +329,7 @@ class Rig:
 
     def draw_list(self, roots=None):
         """Flatten draw ownership separately from transform parenting."""
-        drawable = self.groups | self.meshes
+        drawable = self.groups | self.meshes | self.environments
         auxiliary = {name for kind, name in self.source.objects
                      if kind.endswith(b"Anim") or kind in (b"Trans", b"AnimFilter", b"Cam", b"Light")}
         listed = set()
@@ -311,6 +365,12 @@ class Rig:
             if name in active:
                 raise ValueError(f"cyclic draw group {name!r}")
             visited.add(name)
+            if name in self.environments:
+                active.add(name)
+                stack.append((name, len(order)))
+                order.append(name)
+                stack.extend((child, None) for child in reversed(children[name]))
+                continue
             if name in self.meshes:
                 order.append(name)
             if children[name]:
@@ -322,14 +382,22 @@ class Rig:
         return tuple(order), tuple(spans)
 
     def banks(self, order=None, clips=(), plays=(), overrides=None, external=None, tables=None,
-              templates=None, animated=()):
+              templates=None, animated=(), lighting=None):
         """Expand selected roots in order, or all ungrouped GH2 drawables."""
         textures = Textures(self.source, external, tables)
         passes, ids, chains = [], {}, {}
         order, spans = self.draw_list(order)
+        environments = {}
+        for name in order:
+            if name in self.environments and name not in environments:
+                if not lighting or not isinstance(lighting.get(name), Lighting):
+                    raise ValueError(f"unresolved lighting for {name!r}")
+                environments[name] = lighting[name]
         templates = {role: tuple(names) for role, names in (templates or {}).items()}
         for draw in (order, *templates.values()):
             for name in draw:
+                if name in environments:
+                    continue
                 mesh = self.meshes[name]
                 if not mesh.owner and not mesh.vertices and not mesh.indices:
                     continue
@@ -368,7 +436,8 @@ class Rig:
                     indices, current = ids[current]
                     chain.extend(indices)
                 chains[material] = tuple(chain)
-        geo, groups = geometry(self.meshes, order, self.nodes, chains, self.bindings, templates, spans)
+        geo, groups = geometry(self.meshes, order, self.nodes, chains, self.bindings,
+                               templates, spans, environments)
         tex, images = bank(passes, animated)
         anim = motion(self.parents, self.rest, self.skins, clips, plays)
         return Banks(geo, tex, anim, groups, images, chains)

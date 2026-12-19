@@ -205,6 +205,7 @@ bool Materials::bind(void* context, uint32_t material, float tileV, Surface& s) 
     s.mode = {float(bool(m.flags & Pass::Prelit)), float(bool(m.flags & Pass::VertexDynamic)),
               m.flags & Pass::Intensify ? 255.f / 256.f : 1.f, 0};
     if (m.flags & Pass::Environ) {
+        s.mode.w = 1;
         s.ambient = state.lights.ambient;
         memcpy(s.lights, state.lights.directions, sizeof(s.lights));
         memcpy(s.diffuse, state.lights.diffuse, sizeof(s.diffuse));
