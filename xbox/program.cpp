@@ -6,7 +6,7 @@
 
 namespace ghx {
 namespace {
-static_assert(sizeof(Vector) == 16 && sizeof(Camera) == 96 && sizeof(Surface) == 192);
+static_assert(sizeof(Vector) == 16 && sizeof(Camera) == 112 && sizeof(Surface) == 244);
 
 void constants(unsigned first, const void* values, unsigned vectors) {
     const auto* src = static_cast<const uint8_t*>(values);
@@ -43,7 +43,8 @@ struct Pipeline {
     MaterialBind material;
     void* context;
     const Transform* world;
-    unsigned skinStart;
+    DrawStats& stats;
+    unsigned texgen = 0;
     const Microcode* resident[2] = {};
     const Microcode* active = nullptr;
     const Environment* environment = nullptr;
@@ -97,7 +98,8 @@ bool bind(void* context, const Instance& instance, const Transform& world, float
         state.environment = env;
         state.point = env && surface.mode.w && env->count == 4;
         if (env && surface.mode.w) selectLights(surface, *env, state.world);
-        constants(18, &surface, 12);
+        state.texgen = surface.texgen;
+        constants(18, &surface, surface.texgen ? 15 : 12);
         state.lastMaterial = instance.material;
         state.lastTile = tileV;
     }
@@ -107,13 +109,31 @@ bool bind(void* context, const Instance& instance, const Transform& world, float
         const Vector position = pointPosition(*env, state.world, local);
         constants(22, &position, 1);
     }
-    const Program& pair = state.programs[bones];
-    const Microcode* code = state.point ? &pair.point : &pair.directional;
+    if (state.texgen == 2) {
+        const Transform* basis = !bones ? &world : bones == 1 ? palette->matrices : nullptr;
+        float scale = 1;
+        if (basis) {
+            const auto& a = basis->m[0];
+            const float length = sqrtf(a[0]*a[0] + a[1]*a[1] + a[2]*a[2]);
+            if (length > 1.e-6f) scale = 1.f / length;
+        }
+        const Vector reflection{scale, .5f, 1.e-30f, 0};
+        constants(34, &reflection, 1);
+    }
+    const Microcode* code = &state.programs[bones].variants[state.texgen * 2 + state.point];
     if (state.active != code) {
-        const unsigned start = bones ? state.skinStart : 0;
+        // Grow the two resident programs from opposite ends. Some reflection
+        // pairs exceed the 136 instruction store when combined.
+        const unsigned start = bones ? 136 - code->instructions : 0;
         auto& slot = state.resident[bones != 0];
         if (slot != code) {
+            auto& other = state.resident[bones == 0];
+            if (other && other->instructions + code->instructions > 136) {
+                other = nullptr;
+                ++state.stats.evictions;
+            }
             upload(start, *code);
+            ++state.stats.uploads;
             slot = code;
         }
         pb_end(pb_push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_START, start));
@@ -127,16 +147,9 @@ bool drawMeshes(const Geometry& geometry, const View& view, const Camera& camera
                 const Palette* palettes, uint32_t count, const Program (&programs)[5],
                 MaterialBind material, void* context, DrawStats& stats) {
     if (!material || (count && !palettes)) return false;
-    const auto& rigid = programs[0];
-    const unsigned split = rigid.directional.instructions > rigid.point.instructions
-                         ? rigid.directional.instructions : rigid.point.instructions;
-    for (unsigned i = 0; i < 5; ++i) {
-        const unsigned capacity = i ? 136 - split : 136;
-        const auto& a = programs[i].directional;
-        const auto& b = programs[i].point;
-        if (!a.words || !a.instructions || a.instructions > capacity ||
-            !b.words || !b.instructions || b.instructions > capacity) return false;
-    }
+    for (const auto& program : programs)
+        for (const auto& variant : program.variants)
+            if (!variant.words || !variant.instructions || variant.instructions > 136) return false;
     auto* p = pb_begin();
     p = pb_push1(p, NV097_SET_TRANSFORM_EXECUTION_MODE,
                  NV097_SET_TRANSFORM_EXECUTION_MODE_MODE_PROGRAM |
@@ -144,8 +157,9 @@ bool drawMeshes(const Geometry& geometry, const View& view, const Camera& camera
     pb_end(pb_push1(p, NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN, 0));
     constants(12, &camera, 6);
     constexpr Vector literals{0, 1, 0, 0};
-    constants(30, &literals, 1);
-    Pipeline pipeline{palettes, count, programs, material, context, view.world, split};
+    constants(33, &camera.eye, 1);
+    constants(36, &literals, 1);
+    Pipeline pipeline{palettes, count, programs, material, context, view.world, stats};
     return geometry.draw(view, bind, &pipeline, stats);
 }
 } // namespace ghx

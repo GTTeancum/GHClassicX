@@ -6,7 +6,7 @@ import zlib
 
 from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node
 from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN, ENVIRONMENT, Light, Lighting
-from xbox_textures import INTENSIFY, PASS, Material, ENVIRON
+from xbox_textures import INTENSIFY, PASS, Material, ENVIRON, PROJECTED, REFLECTED
 
 
 def word(n):
@@ -53,9 +53,9 @@ def mesh(owner=b"", legacy=False, children=()):
     return body + (string(b"bone") + bytes(12) + IDENTITY * 4 if owner else bytes(4))
 
 
-def material(following):
-    return (word(28) + HEADER + word(1) + pack("<4f", 1, 1, 1, 1) + bytes(12) +
-            word(0) + IDENTITY + string(b"diffuse") + string(following) + b"\1" + bytes(47))
+def material(following, mode=0, matrix=IDENTITY):
+    return (word(28) + HEADER + word(1) + pack("<4f", 1, 1, 1, 1) + bytes(8) +
+            word(mode) + word(0) + matrix + string(b"diffuse") + string(following) + b"\1" + bytes(47))
 
 
 def names(items):
@@ -122,13 +122,33 @@ class SceneTests(unittest.TestCase):
                                  for mid in (0, 1)])
         self.assertEqual(unpack_from("<4s4xII", banks.motion), (b"GXM1", 3, 1))
         tag, _, images, passes, offset = unpack_from("<4s4I", banks.textures)
-        self.assertEqual((tag, images, passes), (b"GXT1", 1, 2))
+        self.assertEqual((tag, images, passes), (b"GXT2", 1, 2))
         self.assertEqual(PASS.unpack_from(banks.textures, offset)[3], INTENSIFY)
         self.assertEqual(next(iter(banks.images)).data, bytes([3, 2, 1, 0, 5, 4, 7, 6]))
 
     def test_pass_cycle(self):
         with self.assertRaisesRegex(ValueError, "cyclic material"):
             scene(b"base").banks([b"source"])
+
+    def test_projected_and_reflected_multipass(self):
+        rig = scene()
+        matrix = pack("<12f", 0, 2, 0, -4, 0, 0, 0, 0, 8, 12, 4, -8)
+        rig.source.objects[b"Mat", b"base"] = material(b"overlay", 3, matrix)
+        rig.source.objects[b"Mat", b"overlay"] = material(b"", 5, matrix)
+        data = rig.banks([b"source"]).textures
+        offset, _, stride = unpack_from("<3I", data, 16)
+        self.assertEqual(stride, 108)
+        a, b = (PASS.unpack_from(data, offset + i*stride) for i in range(2))
+        self.assertEqual(a[0], b[0])
+        self.assertEqual(a[14:], (PROJECTED, 0, .5, 0, -2, 0, 0, -.125, -1, -.25, 0, 0, 3))
+        self.assertEqual(b[14:], (REFLECTED, 0, 2, 0, 0, 0, 0, -8, 0, -4, 0, 0, 0))
+
+    def test_invalid_projector(self):
+        rig = scene()
+        for matrix in (bytes(48), pack("<f", float("nan")) + IDENTITY[4:]):
+            rig.source.objects[b"Mat", b"base"] = material(b"", 3, matrix)
+            with self.assertRaisesRegex(ValueError, "projector|basis"):
+                rig.banks([b"source"])
 
     def test_nested_visibility_across_repeated_draws(self):
         rig = scene(groups=[

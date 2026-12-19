@@ -117,7 +117,10 @@ void raster(uint32_t*& p, const Pass& m) {
 }
 
 bool Materials::valid(const Pass& m) const {
-    if (m.flags >= 4096 || m.blend >= 6 || m.depth >= 5) return false;
+    if (m.flags >= 4096 || m.blend >= 6 || m.depth >= 5 || m.texgen > 2) return false;
+    for (const auto& row : m.coordinates)
+        if (!__builtin_isfinite(row.x) || !__builtin_isfinite(row.y) ||
+            !__builtin_isfinite(row.z) || !__builtin_isfinite(row.w)) return false;
     if (!__builtin_isfinite(m.color.x) || !__builtin_isfinite(m.color.y) ||
         !__builtin_isfinite(m.color.z) || !__builtin_isfinite(m.color.w)) return false;
     for (float x : m.uv) if (!__builtin_isfinite(x)) return false;
@@ -142,7 +145,7 @@ bool Materials::load(const char* path, uint32_t offset, uint32_t bytes, void* st
     fclose(file);
     if (!read) return false;
     auto& h = *static_cast<Header*>(storage);
-    if (memcmp(h.magic, "GXT1", 4) || h.length != bytes || !h.passes ||
+    if (memcmp(h.magic, "GXT2", 4) || h.length != bytes || !h.passes ||
         h.imageSize != sizeof(Image) || h.passSize != sizeof(Pass) ||
         h.textures > (bytes - sizeof(Header)) / sizeof(Image) ||
         h.table != sizeof(Header) + h.textures * sizeof(Image) ||
@@ -200,6 +203,8 @@ bool Materials::bind(void* context, uint32_t material, float tileV, Surface& s) 
         s.v.y *= tileV;
     }
     s.tint = m.color;
+    s.texgen = m.texgen;
+    if (s.texgen) memcpy(s.coordinates, m.coordinates, sizeof(s.coordinates));
     // The register combiner doubles RGB after sampling. Together with
     // this scale that gives the authored 255/128 intensify factor.
     s.mode = {float(bool(m.flags & Pass::Prelit)), float(bool(m.flags & Pass::VertexDynamic)),

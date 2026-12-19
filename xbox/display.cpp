@@ -203,10 +203,7 @@ bool Display::playFrame(Concert& concert, Stage& stage, const Program (&programs
         !stage.beginFrame(video.width, video.height, scene.clear) ||
         !stage.draw(scene.camera, scene.lights, programs, stats, scene.visibility) ||
         !game.overlay(game.context, concert, video, overlay)) return fail(VideoError::Frame);
-    stats.draws += overlay.draws;
-    stats.triangles += overlay.triangles;
-    stats.hidden += overlay.hidden;
-    stats.culled += overlay.culled;
+    stats.add(overlay);
     return submit(stats);
 }
 

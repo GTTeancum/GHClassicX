@@ -14,15 +14,23 @@ foreach ($key in 'HOME','USERPROFILE','TMP','TEMP','TMPDIR','XDG_CACHE_HOME') {
 }
 try {
     $code = @('#pragma once', '#include "program.h"', 'namespace ghx {')
-    foreach ($variant in 0..9) {
+    $rigid = 0
+    $skin = 0
+    foreach ($variant in 0..29) {
         $bones = $variant % 5
-        $point = [int]($variant -ge 5)
-        & (Join-Path $Nxdk 'tools/cg/win/cgc.exe') -profile vp20 "-DBONES=$bones" "-DPOINT_LIGHT=$point" -o $assembly xbox/mesh.vs.cg
+        $point = [int](($variant % 10) -ge 5)
+        $texgen = [math]::Floor($variant / 10)
+        & (Join-Path $Nxdk 'tools/cg/win/cgc.exe') -profile vp20 "-DBONES=$bones" "-DPOINT_LIGHT=$point" "-DTEXGEN=$texgen" -o $assembly xbox/mesh.vs.cg
         if ($LASTEXITCODE) { throw "Cg failed for $bones bones" }
         $constants = @(Get-Content -LiteralPath $assembly | Where-Object { $_ -match '^#const ' })
-        if ($constants.Count -ne 1 -or $constants[0].Trim() -ne '#const c[30] = 0 1') {
+        if ($constants.Count -ne 1 -or $constants[0].Trim() -ne '#const c[36] = 0 1') {
             throw "Unexpected compiler constants for $bones bones"
         }
+        # Keep Cg's debug metadata out of the assembler's 4 KiB input buffer.
+        $source = @(Get-Content -LiteralPath $assembly | Where-Object { $_ -notmatch '^#' -and $_.Trim() })
+        if ($source[-1] -ne 'END') { throw 'Missing vp20 program terminator' }
+        [IO.File]::WriteAllLines($assembly, $source, [Text.Encoding]::ASCII)
+        if ((Get-Item -LiteralPath $assembly).Length -ge 4096) { throw 'vp20 assembly too long' }
         $words = @(& (Join-Path $Nxdk 'tools/vp20compiler/vp20compiler.exe') $assembly |
             Where-Object { $_.Trim() -and $_ -notmatch '^\s*//' })
         if ($LASTEXITCODE -or !$words.Count -or $words.Count -gt 136) {
@@ -34,13 +42,19 @@ try {
         $code += "inline constexpr uint32_t mesh$variant[] = {"
         $code += $words
         $code += '};'
-        Write-Output "$bones bones, point=$point, $($words.Count) NV2A instructions"
+        if ($bones) { $skin = [Math]::Max($skin, $words.Count) }
+        else { $rigid = [Math]::Max($rigid, $words.Count) }
+        Write-Output "$bones bones, point=$point, texgen=$texgen, $($words.Count) NV2A instructions"
     }
     $code += 'inline constexpr Program meshPrograms[5] = {'
     foreach ($bones in 0..4) {
-        $other = $bones + 5
-        $code += "{{mesh$bones, sizeof(mesh$bones) / 16}, {mesh$other, sizeof(mesh$other) / 16}},"
+        $entries = foreach ($kind in 0..5) {
+            $index = $bones + 5 * $kind
+            "{mesh$index, sizeof(mesh$index) / 16}"
+        }
+        $code += '{{' + ($entries -join ', ') + '}},'
     }
+    Write-Output "Largest rigid and skinned programs use $rigid and $skin instructions"
     $code += '};', '}'
     if ($Emit) {
         [IO.File]::WriteAllLines((Join-Path $scratch 'mesh_programs.h'), $code, [Text.Encoding]::ASCII)

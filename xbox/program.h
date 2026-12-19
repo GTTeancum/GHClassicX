@@ -7,16 +7,20 @@ struct Microcode {
     const uint32_t* words;
     unsigned instructions;
 };
-struct Program { Microcode directional, point; };
+// Each coordinate mode has a directional and a point-light variant.
+struct Program { Microcode variants[6]; };
 struct Vector { float x, y, z, w; };
 struct Camera {
     Vector projection[4]; // row-vector world to clip
     Vector scale, offset;
+    Vector eye;
 };
 struct Surface {
     Vector u, v, tint, ambient;
     Vector lights[3], diffuse[4];
     Vector mode;
+    Vector coordinates[3];
+    unsigned texgen;
 };
 
 // Select textures, blending and depth state and return current lighting

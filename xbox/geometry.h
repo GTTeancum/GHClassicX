@@ -51,7 +51,17 @@ struct View {
     const Label* labels = nullptr;
     unsigned labelCount = 0;
 };
-struct DrawStats { uint32_t hidden, culled, draws, triangles; };
+struct DrawStats {
+    uint32_t hidden, culled, draws, triangles, uploads, evictions;
+    void add(const DrawStats& batch) {
+        hidden += batch.hidden;
+        culled += batch.culled;
+        draws += batch.draws;
+        triangles += batch.triangles;
+        uploads += batch.uploads;
+        evictions += batch.evictions;
+    }
+};
 
 class Geometry {
 public:

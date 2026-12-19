@@ -65,7 +65,7 @@ class Scenes:
             raw.extend(s.camera.encode(s.nodes))
             raw.extend(pack("<32f", *(n for v in s.lights for n in v)))
             raw.extend(add_bank(packs, b"GXG3", s.geometry, 28))
-            raw.extend(add_bank(packs, b"GXT1", s.textures, 28))
+            raw.extend(add_bank(packs, b"GXT2", s.textures, 28))
             raw.extend(add_bank(packs, b"GXM1", s.motion, 28))
             texture = len(s.textures)
             if s.players:

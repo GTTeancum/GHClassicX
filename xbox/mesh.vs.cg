@@ -25,7 +25,7 @@ float3 direction(float3 n, float4 x, float4 y, float4 z) {
     return float3(dot(n,x.xyz), dot(n,y.xyz), dot(n,z.xyz));
 }
 
-Output main(Input v, uniform float4 k[30] : C0) {
+Output main(Input v, uniform float4 k[36] : C0) {
     Output o;
     float3 p = point(v.position,k[0],k[1],k[2]);
     float3 n = direction(v.normal,k[0],k[1],k[2]);
@@ -79,7 +79,21 @@ Output main(Input v, uniform float4 k[30] : C0) {
     rgb = max(rgb,0.0);
 #endif
     o.color = float4(rgb*k[29].z, base.a);
-    float3 uv = float3(v.tex,1.0);
+#if TEXGEN == 1
+    // Orthographic projector, already inverted and swizzled at install time.
+    float4 wp = float4(p,1.0);
+    float2 tc = float2(dot(wp,k[30]),dot(wp,k[31]));
+#elif TEXGEN == 2
+    // Reflect the vector to this view's eye in texture space. Only the
+    // normal loses the object's uniform scale.
+    float3 eye = direction(k[33].xyz-p,k[30],k[31],k[32]);
+    float3 normal = direction(n,k[30],k[31],k[32])*k[34].x;
+    float3 reflected = normal*(k[33].w*dot(normal,eye))-eye;
+    float2 tc = reflected.xy*(k[34].y*rsqrt(max(dot(eye,eye),k[34].z)))+k[34].y;
+#else
+    float2 tc = v.tex;
+#endif
+    float3 uv = float3(tc,1.0);
     o.tex = float4(dot(uv,k[18].xyz),dot(uv,k[19].xyz),0.0,1.0);
     return o;
 }

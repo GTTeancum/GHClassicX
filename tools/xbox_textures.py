@@ -10,7 +10,8 @@ from xbox_geometry import Reader
 
 HEADER = Struct("<4s7I")
 IMAGE = Struct("<8I")
-PASS = Struct("<4I10f")
+PASS = Struct("<4I10fI12f")
+UV, PROJECTED, REFLECTED = range(3)
 LIMIT = 10 * 1024 * 1024
 NONE = 0xffffffff
 ARGB, DXT1, DXT5 = 6, 12, 15
@@ -210,6 +211,8 @@ class Material:
     flags: int = 0
     color: tuple = (1., 1., 1., 1.)
     uv: tuple = (1., 0., 0., 1., 0., 0.)
+    texgen: int = UV
+    coordinates: tuple = (0.,) * 12
 
 
 def read_tex(body, version, external=None, tables=None):
@@ -254,6 +257,29 @@ def uv_transform(mode, matrix):
     return a, b, c, d, x, y
 
 
+def texture_coordinates(mode, matrix):
+    """Precompute world-space columns for the NV2A dot products."""
+    if mode not in (3, 5):
+        return uv_transform(mode, matrix), UV, (0.,) * 12
+    if len(matrix) != 12 or not all(map(isfinite, matrix)):
+        raise ValueError("invalid texture basis")
+    columns = []
+    # Milo's texture axes are X, -Z, Y. Projection uses FastInvert,
+    # reflection transposes the rotation without the inverse scale.
+    for axis, sign in ((0, 1), (2, -1), (1, 1)):
+        row = matrix[axis * 3:axis * 3 + 3]
+        offset = 0.
+        if mode == 3:
+            length2 = sum(x*x for x in row)
+            if not length2:
+                raise ValueError("singular projector axis")
+            sign /= length2
+            offset = -sign * sum(x*y for x, y in zip(row, matrix[9:]))
+        columns.extend(sign*x for x in row)
+        columns.append(offset)
+    return uv_transform(0, matrix), PROJECTED if mode == 3 else REFLECTED, tuple(columns)
+
+
 def read_pass(body, version, textures):
     """Read the common diffuse pass and return its revision-specific tail."""
     r = Reader(body)
@@ -273,9 +299,9 @@ def read_pass(body, version, textures):
              (CUT if cut else 0) | (WRITE_ALPHA if write else 0) | (WRAP if wrap else 0))
     if texture and blend == 2 and not prelit:
         flags |= HIGHLIGHT
-    uv = uv_transform(mode if texture else 0, matrix)
+    uv, texgen, coordinates = texture_coordinates(mode if texture else 0, matrix)
     return Material(texture, blend if blend < 6 else 3, depth if depth < 5 else 1,
-                    flags, color, uv), body[r.at:]
+                    flags, color, uv, texgen, coordinates), body[r.at:]
 
 
 def read_mat21(body):
@@ -291,7 +317,7 @@ def read_mat21(body):
 
 
 def bank(passes, animated=()):
-    """Return GXT1 and texture IDs for the animation compiler.
+    """Return GXT2 and texture IDs for the animation compiler.
 
     Deduplicate across static passes and all keyed texture frames. Pass order
     defines material IDs even when two materials start with identical state.
@@ -301,7 +327,9 @@ def bank(passes, animated=()):
     for m in passes:
         if not (0 <= m.blend < 6 and 0 <= m.depth < 5 and 0 <= m.flags < 4096):
             raise ValueError("invalid pass state")
-        if len(m.color) != 4 or len(m.uv) != 6 or not all(map(isfinite, m.color + m.uv)):
+        if (len(m.color) != 4 or len(m.uv) != 6 or len(m.coordinates) != 12 or
+                m.texgen not in (UV, PROJECTED, REFLECTED) or
+                not all(map(isfinite, m.color + m.uv + m.coordinates))):
             raise ValueError("invalid material constants")
         image = NONE
         if m.texture is not None:
@@ -309,7 +337,8 @@ def bank(passes, animated=()):
             if m.flags & WRAP and (extent(t.width), extent(t.height)) != (t.width, t.height):
                 raise ValueError("padded texture cannot repeat at the allocation boundary")
             image = textures.setdefault(t, len(textures))
-        records.extend(PASS.pack(image, m.blend, m.depth, m.flags, *m.color, *m.uv))
+        records.extend(PASS.pack(image, m.blend, m.depth, m.flags, *m.color, *m.uv,
+                                 m.texgen, *m.coordinates))
     for texture in animated:
         textures.setdefault(texture, len(textures))
     if not records:
@@ -323,7 +352,7 @@ def bank(passes, animated=()):
         out.extend(t.data)
     if len(out) > LIMIT:
         raise ValueError("texture bank exceeds scene budget")
-    HEADER.pack_into(out, 0, b"GXT1", len(out), len(textures), len(records) // PASS.size,
+    HEADER.pack_into(out, 0, b"GXT2", len(out), len(textures), len(records) // PASS.size,
                      table, IMAGE.size, PASS.size, 0)
     pack_into("<I", out, 28, crc32(out))
     return bytes(out), textures

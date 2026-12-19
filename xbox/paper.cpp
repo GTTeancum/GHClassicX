@@ -183,8 +183,7 @@ bool Paper::frame(Display& display, Controllers& pads, unsigned port, Stage& sta
         DrawStats text{};
         if (!stage.draw(scene.camera, scene.lights, programs, text, nullptr,
                         nullptr, 0, lettering.data(), lettering.size())) return display.frameError();
-        stats.draws += text.draws;
-        stats.triangles += text.triangles;
+        stats.add(text);
     }
     return display.submit(stats);
 }

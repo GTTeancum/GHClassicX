@@ -213,8 +213,7 @@ bool Highway::render(const Concert& concert, const VideoInfo& video, DrawStats& 
             DrawStats batch{};
             const auto& box = pass ? layouts[i].hud : layouts[i].board;
             if (!stage.draw(lens(box, video), scene.lights, programs, batch, nullptr, items, used)) return false;
-            stats.draws += batch.draws;
-            stats.triangles += batch.triangles;
+            stats.add(batch);
         }
     }
     if (panel) {
@@ -223,8 +222,7 @@ bool Highway::render(const Concert& concert, const VideoInfo& video, DrawStats& 
         const Placement item{panel->group, 0, 0, 0};
         if (!panel->camera.resolve(stage.nodeCount(), video, camera) ||
             !stage.draw(camera, scene.lights, programs, batch, nullptr, &item, 1)) return false;
-        stats.draws += batch.draws;
-        stats.triangles += batch.triangles;
+        stats.add(batch);
     }
     return true;
 }

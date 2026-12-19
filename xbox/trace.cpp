@@ -94,13 +94,13 @@ bool TraceLog::output(const Entry& e) {
     const auto& o = e.observation;
     const auto& f = o.frame;
     return fprintf(file, "GXF %u %llu %u %u %u %u %u %u %u %u %llu %u %u %u "
-                         "%llu %llu %llu %llu %llu %u %u %u %u %u %u\n",
+                         "%llu %llu %llu %llu %llu %u %u %u %u %u %u %u %u\n",
         o.blank, (unsigned long long)o.tick, f.id, f.address, unsigned(f.phase),
         unsigned(f.mode), unsigned(f.players), f.epoch, f.sample, f.poll, (unsigned long long)f.audio,
         o.periods, o.skipped, unsigned(o.repeated), (unsigned long long)f.start,
         (unsigned long long)f.acquired, (unsigned long long)f.simulated, (unsigned long long)f.submitted,
         (unsigned long long)f.completed, f.wraps, f.emptyPolls, f.draws.hidden, f.draws.culled,
-        f.draws.draws, f.draws.triangles) > 0;
+        f.draws.draws, f.draws.triangles, f.draws.uploads, f.draws.evictions) > 0;
 }
 
 int SDLCALL TraceLog::write(void* context) {

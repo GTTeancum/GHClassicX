@@ -98,8 +98,7 @@ bool Runtime::drawMenu(uint32_t sample) {
         DrawStats labels{};
         if (!scene.stage.draw(frame.camera, frame.lights, programs, labels, nullptr,
                               nullptr, 0, scene.text.data(), scene.text.size())) return display.frameError();
-        stats.triangles += labels.triangles;
-        stats.draws += labels.draws;
+        stats.add(labels);
     }
     return display.submit(stats);
 }

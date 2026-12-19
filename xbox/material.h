@@ -10,13 +10,15 @@ struct Pass {
     uint32_t texture, blend, depth, flags;
     Vector color;
     float uv[6];
+    uint32_t texgen;
+    Vector coordinates[3];
     enum : uint32_t {
         Wrap = 1, Nearest = 2, Cut = 4, WriteAlpha = 8, TestDest = 16, Decal = 32,
         Prelit = 64, VertexDynamic = 128, Environ = 256, Intensify = 512,
         Highlight = 1024, CutHalf = 2048
     };
 };
-static_assert(sizeof(Image) == 32 && sizeof(Pass) == 56);
+static_assert(sizeof(Image) == 32 && sizeof(Pass) == 108);
 
 struct Lighting {
     Vector ambient;

@@ -38,6 +38,8 @@ bool project(View& view, Camera& camera, const Lens& l, float aspect) {
     if (l.node >= view.nodeCount || !(aspect > 0 && f > n && l.verticalFov >= 0 &&
         l.verticalFov < 3.14159265f && l.zStart >= 0 && l.zEnd <= 1 && l.zStart <= l.zEnd) ||
         !inverse(view.world[l.node], v)) return false;
+    const auto& eye = view.world[l.node].m[3];
+    camera.eye = {eye[0], eye[1], eye[2], 2.f};
     const bool perspective = l.verticalFov != 0;
     if (perspective && !(n > 0)) return false;
     const float sy = perspective ? 1.f / tanf(l.verticalFov * .5f) : 1.f / aspect;

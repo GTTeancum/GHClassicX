@@ -34,6 +34,8 @@ class Frame:
     culled: int
     draws: int
     triangles: int
+    uploads: int | None = None
+    evictions: int | None = None
 
 
 @dataclass
@@ -68,6 +70,8 @@ def runs(lines):
                     raise ValueError(f"invalid video header on line {number}")
                 current.video = tuple(map(int, args))
             elif tag == "GXF":
+                if len(args) not in (25, 27):
+                    raise ValueError(f"invalid frame on line {number}")
                 current.frames.append(Frame(*map(int, args)))
             elif tag == "GXM":
                 scene, free, peak, mesh, textures, motion, gameplay, scratch = map(int, args)
@@ -143,6 +147,8 @@ def segment(frames, hz, frequency):
                 gpu_wait_ms=cost("start", "acquired"), simulation_ms=cost("acquired", "simulated"),
                 submission_ms=cost("simulated", "submitted"), completion_ms=cost("submitted", "completed"),
                 draws=summary([f.draws for f in distinct]), triangles=summary([f.triangles for f in distinct]),
+                shader_uploads=summary([f.uploads for f in distinct if f.uploads is not None]),
+                shader_overlap_evictions=summary([f.evictions for f in distinct if f.evictions is not None]),
                 buffer_wraps=sum(f.wraps for f in distinct), max_empty_polls=max(f.empty_polls for f in frames),
                 cadence_failure=bool(misses or skipped or errors or not intervals or not hz))
 
