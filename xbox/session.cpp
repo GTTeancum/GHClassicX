@@ -17,6 +17,12 @@ void Session::judge(uint8_t seat, const Decision& decision) {
         const int64_t time = decision.sample - setup.player[seat].syncSamples;
         for (unsigned j = 0; j < 5; ++j)
             if (frets & (1u << j)) strikes[seat][j] = time < 0 ? 0 : uint32_t(time);
+        // A late fret can resolve a pending strum. Apply its effect when
+        // judgement succeeds, without rewinding the cue cursor.
+        if (stage.hit && playback.position() < until) {
+            dispatchChart();
+            stage.hit(stage.context, {playback.position(), seat, uint8_t(frets)});
+        }
     }
     if (setup.hasMeter() && !meter.failed) {
         const auto& rules = setup.crowd;
@@ -156,11 +162,15 @@ bool Session::practice(uint32_t first, uint32_t last, PlaybackRate speed) {
     return restart();
 }
 
-bool Session::dispatch() {
+void Session::dispatchChart() {
     while (const Event* e = playback.nextCue()) {
         if (e->sample > until || (e->sample == until && until < set->end())) break;
         if (stage.event) stage.event(stage.context, set->chart(), *e, false);
     }
+}
+
+bool Session::dispatch() {
+    dispatchChart();
     const uint32_t at = playback.position() < until ? playback.position() : until;
     if (stage.advance && !stage.advance(stage.context, at)) return fail(Phase::StageError);
     return true;

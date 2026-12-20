@@ -35,6 +35,8 @@ class Scene:
         drivers.update(targets or {})
         scripted = venue_triggers(script, bindings, drivers, players=len(layouts), nodes=rig.nodes)
         triggers = combine_triggers(triggers, scripted)
+        if any(t.track is None and t.event >= 5*len(layouts) for t in triggers):
+            raise ValueError("live hit trigger references missing player")
         actions = [action for trigger in triggers for step in trigger.steps + trigger.parallel
                    for action in step.animations]
         switched = dict.fromkeys(action.target for action in actions)
@@ -95,7 +97,7 @@ class Scenes:
                     raise ValueError("invalid gameplay layout")
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
                 cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16))
-                raw.extend(add_bank(packs, b"GXQ4", cues, 8))
+                raw.extend(add_bank(packs, cues[:4], cues, 8))
                 seats.add(s.players)
                 scratch = placements * 36 + len(cues) + ((len(s.nodes) + 3) & ~3)
             elif not s.layout and not s.fonts:

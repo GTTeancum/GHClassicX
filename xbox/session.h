@@ -23,6 +23,12 @@ protected:
     ~SongAudio() = default;
 };
 
+struct StageHit {
+    uint32_t sample;
+    uint8_t seat, frets;
+    float beatFrame = 0; // filled by Motion after dispatching tempo events
+};
+
 struct StageEvents {
     void* context;
     // Reset persistent stage state on restart, then replay preceding cues
@@ -31,6 +37,7 @@ struct StageEvents {
     void (*event)(void*, const Chart&, const Event&, bool restoring);
     // Called once after dispatch, including at the initial practice seek.
     bool (*advance)(void*, uint32_t sample) = nullptr;
+    void (*hit)(void*, StageHit) = nullptr;
 };
 
 enum class Phase : uint8_t {
@@ -91,6 +98,7 @@ private:
     bool fail(Phase error);
     void finish(Phase target);
     bool dispatch();
+    void dispatchChart();
     void applyMix();
 };
 } // namespace ghx

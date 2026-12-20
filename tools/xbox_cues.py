@@ -102,7 +102,7 @@ class Change:
 
 @dataclass(frozen=True)
 class Trigger:
-    track: str
+    track: str | None  # None selects a live hit, indexed by seat * 5 + fret
     event: str | int  # exact MIDI text or note-on pitch
     steps: tuple[Change, ...]  # successive triggers cycle through these steps
     parallel: tuple[Change, ...] = ()  # independently cycling script on the same event
@@ -111,6 +111,11 @@ class Trigger:
     phase: int = 0
 
     def key(self):
+        if self.track is None:
+            if (type(self.event) != int or not 0 <= self.event < 10 or not self.steps
+                    or self.delay or self.period != 1 or self.phase):
+                raise ValueError("invalid or delayed live hit trigger")
+            return None, self.event
         if not self.track or not self.steps:
             raise ValueError("empty venue trigger")
         if self.delay < 0 or not 0 <= self.phase < self.period:
@@ -182,6 +187,10 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
                 return players == 2
             if value[0] == (5, "!") and len(value) == 2:
                 return not condition(value[1], variables)
+            if value[0] in ((5, "=="), (5, "!=")) and len(value) == 3:
+                a, b = (resolve(arg, variables) for arg in value[1:])
+                if a[0] in (0, 1) and b[0] in (0, 1):
+                    return (a[1] == b[1]) == (value[0][1] == "==")
         raise ValueError("dynamic venue condition")
 
     def expand(name, values, stack, delay):
@@ -199,6 +208,11 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
                 if kind != 2 or key in variables or value[0] not in (0, 1, 5, 0x12):
                     raise ValueError(f"unsupported venue argument for {name}")
                 variables[key] = value
+        elif name in handlers and name == "hit_gem" and len(values) == 1:
+            variables["slot"] = values[0]
+            body = handlers[name]
+            if body and body[0] == (0x10, [(2, "slot")]):
+                body = body[1:]
         elif name in handlers and not values:
             body = handlers[name]
         else:
@@ -212,6 +226,20 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
                 raise ValueError(f"unsupported venue statement in {name}")
             if cmd[0] == (5, "do"):
                 yield from statements(cmd[1:], variables, stack, delay)
+                continue
+            if cmd[0] == (5, "switch") and len(cmd) >= 3:
+                kind, selector = resolve(cmd[1], variables)
+                if kind not in (0, 1, 5, 0x12):
+                    raise ValueError("dynamic venue switch")
+                for tag, arm in cmd[2:]:
+                    if tag != 0x10 or not arm:
+                        raise ValueError("invalid venue switch arm")
+                    key, test = resolve(arm[0], variables)
+                    if key not in (0, 1, 5, 0x12):
+                        raise ValueError("dynamic venue switch case")
+                    if (key, test) == (5, "default") or test == selector:
+                        yield from statements(arm[1:], variables, stack, delay)
+                        break
                 continue
             if cmd[0] in ((5, "if"), (5, "unless"), (5, "if_else")):
                 if len(cmd) < 3 or (cmd[0][1] == "if_else" and len(cmd) != 4):
@@ -262,6 +290,10 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
     automatic = bindings is None
     if automatic:
         bindings = {key: name for key, name in GH1_EVENTS.items() if name in handlers}
+        if "hit_gem" in handlers or "hit_gem" in functions:
+            # src/gh1/scripts.dta routes hit_p0_fret1..5 only.
+            for i in range(5):
+                bindings[None, i] = "hit_gem"
     for (track, event), sequence in bindings.items():
         if isinstance(sequence, str):
             sequence = (sequence,)
@@ -271,7 +303,13 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
         schedules = {}
         for phase, name in enumerate(sequence):
             batches = {}
-            for delay, action in expand(name, (), (), Fraction(0)):
+            if track is None and (type(event) != int or not 0 <= event < 5*(players or 2)):
+                raise ValueError("invalid live hit binding")
+            values = ((0, event % 5),) if track is None and name == "hit_gem" else ()
+            if values and name in functions and (not functions[name] or functions[name][0][0] != 0x10
+                                                  or not functions[name][0][1]):
+                values = ()
+            for delay, action in expand(name, values, (), Fraction(0)):
                 batches.setdefault(delay, []).append(action)
             if not batches and not automatic:
                 raise ValueError(f"empty animation handler {name}")
@@ -313,7 +351,7 @@ def combine_triggers(authored, scripted):
 
 
 def cue_ids(scenes):
-    keys = {trigger.key() for scene in scenes for trigger in scene.triggers}
+    keys = {trigger.key() for scene in scenes for trigger in scene.triggers if trigger.track is not None}
     return {key: i for i, key in enumerate(sorted(keys))}
 
 
@@ -418,10 +456,13 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0):
     drivers = drivers or {}
     slots = {name: i for i, name in enumerate(drivers)}
     switches = bytearray()
-    groups = [(0, 0)] * (2 * len(ids))
+    triggers = tuple(triggers)
+    live = any(t.track is None for t in triggers)
+    groups = [(0, 0)] * (2 * (len(ids) + (10 if live else 0)))
     steps, overrides = bytearray(), bytearray()
     for trigger in triggers:
-        i = 2 * ids[trigger.key()]
+        key = trigger.key()
+        i = 2 * (len(ids) + trigger.event if trigger.track is None else ids[key])
         if groups[i][1]:
             raise ValueError("duplicate venue trigger")
         groups[i] = (len(steps) // 192, len(trigger.steps))
@@ -449,7 +490,7 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0):
                 if node not in nodes or showing not in (-1, 0, 1):
                     raise ValueError("invalid visibility target")
                 overrides.extend(pack("<Ii", nodes[node], showing))
-    raw = bytearray(pack("<4s7I", b"GXQ4", 0, 0, len(ids), len(steps) // 192,
+    raw = bytearray(pack("<4s7I", b"GXQ5" if live else b"GXQ4", 0, 0, len(ids), len(steps) // 192,
                          len(overrides) // 8, len(switches) // 24, len(slots)))
     for first, count in groups:
         raw.extend(pack("<III", first, count, 0))

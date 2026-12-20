@@ -132,6 +132,44 @@ class VenueTest(TestCase):
         self.assertEqual(hits, [(0, 0, 0), (19680, 82, 1), (21600, 90, 2),
                                 (24000, 100, 3), (192000, 800, 4)])
 
+    def test_live_hit_routes(self):
+        play = (0x11, [(5, "arena"), (5, "anim_task"), (5, "lamp"),
+                       (0, 100), (0, 0), (2, "slot")])
+        show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
+        branch = (0x11, [(5, "switch"), (2, "slot"), (0x10, [(0, 3), show])])
+        script = [(0x11, [(5, "arena"), (5, "add_handlers"),
+                          (0x10, [(5, "hit_gem"), play, branch])])]
+        targets = {b"lamp": (b"lamp",)}
+        nodes = {b"sign": 0}
+        triggers = venue_triggers(script, None, targets, players=2, nodes=nodes)
+        self.assertEqual([t.key() for t in triggers], [(None, i) for i in range(5)])
+        self.assertEqual([t.steps[0].animations[0].end for t in triggers], list(range(5)))
+        self.assertEqual([t.event for t in triggers if t.steps[0].visibility], [3])
+        both = triggers + (self.verse,)
+        ids = cue_ids([SimpleNamespace(triggers=both)])
+        self.assertEqual(ids, {self.verse.key(): 0})
+        raw = bank(both, {b"sign": 0, "eye": 1}, ids, {b"lamp": (0, 1)}, 1)
+        self.assertEqual(raw[:4], b"GXQ5")
+        self.assertEqual(unpack_from("<5I", raw, 12), (1, 6, 1, 5, 1))
+        self.assertEqual(unpack_from("<3I", raw, 32), (5, 1, 0))
+        for i in range(5):
+            self.assertEqual(unpack_from("<3I", raw, 32 + 24*(1+i)), (i, 1, 0))
+        self.assertEqual(raw[32+6*24:32+11*24], bytes(5*24))
+        other, = venue_triggers(script, {(None, 9): "hit_gem"}, targets, players=2, nodes=nodes)
+        self.assertEqual(other.steps, triggers[4].steps)
+        with self.assertRaisesRegex(ValueError, "live hit binding"):
+            venue_triggers(script, {(None, 9): "hit_gem"}, targets, players=1)
+
+    def test_hit_function_and_delayed_hit_guard(self):
+        show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
+        branch = (0x11, [(5, "if"), (0x11, [(5, "=="), (2, "n"), (0, 2)]), show])
+        script = [(0x11, [(5, "func"), (5, "hit_gem"), (0x10, [(2, "n")]), branch])]
+        trigger, = venue_triggers(script, None, {}, nodes={b"sign": 0})
+        self.assertEqual(trigger.key(), (None, 2))
+        script[0][1][-1] = (0x11, [(5, "arena"), (5, "delay_task"), (0, 10), show])
+        with self.assertRaisesRegex(ValueError, "delayed live hit"):
+            venue_triggers(script, None, {}, nodes={b"sign": 0})
+
     def test_multiplayer_visibility(self):
         multiplayer = (0x11, [(5, "game"), (5, "multiplayer")])
         show = (0x11, [(5, "arena::sign"), (5, "set_showing"), (0, 1)])

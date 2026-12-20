@@ -552,6 +552,16 @@ StageEvents Motion::events(StageEvents cues) {
             const auto& d = m.downstream;
             return (!m.venue.advance || m.venue.advance(m.venue.context, at)) &&
                    m.sample(at) && (!d.advance || d.advance(d.context, at));
+        },
+        [](void* context, StageHit hit) {
+            auto& m = *static_cast<Motion*>(context);
+            if (!m.venue.hit && !m.downstream.hit) return;
+            hit.beatFrame = m.tempo.frame(hit.sample);
+            if (m.venue.hit) {
+                m.sampled = false;
+                m.venue.hit(m.venue.context, hit);
+            }
+            if (m.downstream.hit) m.downstream.hit(m.downstream.context, hit);
         }};
 }
 } // namespace ghx

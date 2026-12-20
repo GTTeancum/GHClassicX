@@ -34,6 +34,7 @@ private:
     const Override* overrides = nullptr;
     int8_t* visibility = nullptr;
     unsigned groupCount = 0, nodeCount = 0, cursor = 0;
+    unsigned liveGroups = 0;
     uint32_t since = 0;
     bool valid = false;
     const CameraBox* shot = nullptr;
@@ -41,7 +42,9 @@ private:
     const Step* target = nullptr;
     void reset();
     bool dispatch(const Chart& chart, const Event& event);
-    bool apply(GroupState& group, float frame, const Event& event);
+    static void hit(void* context, StageHit hit);
+    bool trigger(unsigned id, float frame, uint32_t sample);
+    bool apply(GroupState& group, float frame, uint32_t sample);
     Lighting lightAt(uint32_t sample) const;
 };
 struct Layout {

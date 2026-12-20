@@ -5,6 +5,14 @@
 #include <string.h>
 
 namespace ghx::track {
+namespace {
+// One bit per live group, in the installer's seat-major fret order.
+constexpr unsigned hitMask(StageHit hit) {
+    return hit.seat < 2 && hit.frets <= 31 ? unsigned(hit.frets) << (5 * hit.seat) : 0;
+}
+static_assert(hitMask({0, 0, 17}) == 17 && hitMask({0, 1, 17}) == 544 &&
+              hitMask({0, 2, 1}) == 0 && hitMask({0, 0, 32}) == 0);
+}
 unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned nodes,
                          const VideoInfo& video) {
     struct Header { char magic[4]; uint32_t bytes, crc, groups, steps, overrides, actions, drivers; };
@@ -21,8 +29,10 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
                     fread(storage, 1, file.bytes, f) == file.bytes;
     fclose(f);
     auto& h = *static_cast<Header*>(storage);
-    if (!ok || memcmp(h.magic, "GXQ4", 4) || h.bytes != file.bytes || h.crc != file.crc ||
-        sizeof(h) + uint64_t(h.groups)*2*sizeof(GroupState) + uint64_t(h.steps)*sizeof(Step) +
+    if (!ok) return 0;
+    liveGroups = !memcmp(h.magic, "GXQ5", 4) ? 10 : 0;
+    if ((!liveGroups && memcmp(h.magic, "GXQ4", 4)) || h.bytes != file.bytes || h.crc != file.crc ||
+        sizeof(h) + (uint64_t(h.groups)+liveGroups)*2*sizeof(GroupState) + uint64_t(h.steps)*sizeof(Step) +
         uint64_t(h.overrides)*sizeof(Override) + uint64_t(h.actions)*sizeof(Action) +
         uint64_t(h.drivers)*sizeof(motion::Driver) != h.bytes) return 0;
     h.crc = 0;
@@ -30,14 +40,14 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     groupCount = h.groups;
     nodeCount = nodes;
     groups = reinterpret_cast<GroupState*>(&h + 1);
-    steps = reinterpret_cast<const Step*>(groups + 2*h.groups);
+    steps = reinterpret_cast<const Step*>(groups + 2*(groupCount + liveGroups));
     overrides = reinterpret_cast<const Override*>(steps + h.steps);
     actions = reinterpret_cast<const Action*>(overrides + h.overrides);
     driverCount = h.drivers;
     drivers = reinterpret_cast<motion::Driver*>(static_cast<uint8_t*>(storage) +
                                                h.bytes - h.drivers * sizeof(motion::Driver));
     visibility = static_cast<int8_t*>(storage) + h.bytes;
-    for (unsigned i = 0; i < 2*h.groups; ++i) {
+    for (unsigned i = 0; i < 2*(groupCount + liveGroups); ++i) {
         const auto& g = groups[i];
         if (g.first > h.steps || g.count > h.steps - g.first || g.next) return 0;
     }
@@ -94,12 +104,13 @@ bool VenueCues::attach(Stage& stage, const Lighting& initial) {
             auto& cues = *static_cast<VenueCues*>(context);
             if (cues.valid) cues.valid = cues.dispatch(chart, event);
         },
-        [](void* context, uint32_t) { return static_cast<VenueCues*>(context)->valid; }
+        [](void* context, uint32_t) { return static_cast<VenueCues*>(context)->valid; },
+        liveGroups ? hit : nullptr
     }, drivers, driverCount);
 }
 
 void VenueCues::reset() {
-    for (unsigned i = 0; i < 2*groupCount; ++i) groups[i].next = 0;
+    for (unsigned i = 0; i < 2*(groupCount + liveGroups); ++i) groups[i].next = 0;
     for (unsigned i = 0; i < driverCount; ++i) {
         drivers[i].current = {};
         drivers[i].prior = {};
@@ -127,18 +138,36 @@ bool VenueCues::dispatch(const Chart& chart, const Event& event) {
         memcpy(&frame, payload, sizeof(frame));
         if (!__builtin_isfinite(frame) || frame < 0) return false;
     }
-    return apply(groups[2*cue.id], frame, event) && apply(groups[2*cue.id+1], frame, event);
+    return trigger(cue.id, frame, event.sample);
 }
 
-bool VenueCues::apply(GroupState& group, float frame, const Event& event) {
+void VenueCues::hit(void* context, StageHit hit) {
+    auto& cues = *static_cast<VenueCues*>(context);
+    unsigned mask = hitMask(hit);
+    if (!mask) {
+        cues.valid = false;
+        return;
+    }
+    while (mask && cues.valid) {
+        const unsigned id = cues.groupCount + __builtin_ctz(mask);
+        mask &= mask - 1;
+        cues.valid = cues.trigger(id, hit.beatFrame, hit.sample);
+    }
+}
+
+bool VenueCues::trigger(unsigned id, float frame, uint32_t sample) {
+    return apply(groups[2*id], frame, sample) && apply(groups[2*id+1], frame, sample);
+}
+
+bool VenueCues::apply(GroupState& group, float frame, uint32_t sample) {
     if (!group.count) return true;
     const auto& step = steps[group.first + group.next];
     if (++group.next == group.count) group.next = 0;
     if (step.flags & 1) shot = &step.camera;
     if (step.flags & 2) {
-        start = lightAt(event.sample);
+        start = lightAt(sample);
         target = &step;
-        since = event.sample;
+        since = sample;
     }
     for (unsigned i = 0; i < step.count; ++i) {
         const auto& item = overrides[step.first + i];
@@ -147,7 +176,7 @@ bool VenueCues::apply(GroupState& group, float frame, const Event& event) {
     for (unsigned i = 0; i < step.actions; ++i) {
         const auto& item = actions[step.action + i];
         auto& driver = drivers[item.slot];
-        if (!driver.start(item.command, event.sample, frame))
+        if (!driver.start(item.command, sample, frame))
             return false;
     }
     return true;

@@ -279,6 +279,15 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(payloads[b"GXQ4"][2][-20:], FrameFilter(.5, 7).encode())
         self.assertEqual(unpack_from("<2I", payloads[b"GXM3"][0], 16), (1, 0))
         self.assertEqual([len(blob) for blob in payloads[b"GXH1"]], [1124, 2232]*2)
+        script[0][1][2][1][0] = (5, "hit_gem")
+        live = Scene.gameplay(2, rig, 0, camera, scenes[0].lights, (layout, layout),
+                              {"piece": [b"model"]}, script=script,
+                              overrides={b"base": (Material(),)})
+        mixed = Scenes(Packs(), [scenes[0], live], set(), 0, 20)
+        cues, = payloads[b"GXQ5"]
+        self.assertEqual(unpack_from("<5I", cues, 12), (1, 5, 0, 5, 1))
+        self.assertEqual(cues[32:56], bytes(24))
+        self.assertEqual(mixed.peak[3], 20*36 + len(cues) + ((len(rig.nodes)+3) & ~3))
 
     def test_section_clocks_and_shared_keys(self):
         chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +
