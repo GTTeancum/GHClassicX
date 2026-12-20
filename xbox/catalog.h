@@ -41,6 +41,7 @@ public:
     const char* name(unsigned game) const;
     unsigned rows(unsigned game) const;
     bool describe(const Saves& saves, Pick pick, SongInfo& out, Mode mode = Mode::Quickplay) const;
+    bool resolveParts(Pick pick, Setup& setup) const;
     bool buy(Saves& saves, Pick pick, Engine engine) const;
     bool offer(const Saves& saves, unsigned game, unsigned slot, Engine engine,
                unsigned index, Offer& out) const;

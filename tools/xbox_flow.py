@@ -47,10 +47,11 @@ class Player:
     mute: bool = True
     audible: bool = False
     hold_whammy: bool = False
+    alternate_part: bool = False  # permit the other chart on the same co-op stem
 
     def encode(self):
         flags = (self.strum_limit, self.overlap, self.joypad, self.left, self.mute,
-                 self.audible, self.hold_whammy)
+                 self.audible, self.hold_whammy, self.alternate_part)
         if (self.port not in range(4) or len(self.frets) != 5 or not all(self.frets) or
                 not self.head or not self.tail or not 0 <= self.release_ms <= 500 or
                 not 0 < self.gain <= 1 or not 0 < self.activation <= 1 or
@@ -95,6 +96,8 @@ class Preset:
                     raise ValueError("invalid crowd adjustment")
         if self.mode == "coop" and sum(p.part in PARTS[:2] for p in self.players) != 1:
             raise ValueError("co-op needs separate instrument planes")
+        if self.mode != "coop" and any(p.alternate_part for p in self.players):
+            raise ValueError("alternate parts require co-op")
         data = pack("<II4H4f", mode, int(self.no_fail) | (int(self.all_access) << 1),
                     *self.rate, self.easy, self.hard, *self.meter)
         return data + b"".join(p.encode() for p in self.players) + bytes(76 * (2 - len(self.players)))

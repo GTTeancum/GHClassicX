@@ -246,8 +246,12 @@ def arrangements(song, packs, audio_tails, triggers=None):
             first, limit = song.preview
             if not 0 <= first < limit <= frames:
                 raise ValueError(f"preview outside main recording for {song.symbol}")
-        if i == 1 and lanes & 0xff00 and voices != 3:
-            raise ValueError(f"missing second instrument for {song.symbol}")
+        if lanes & 0xff00 and voices != 3:
+            # A shared chart may include rhythm/bass for the co-op recording
+            # even when solo and versus have only backing and guitar.
+            lanes &= 0xff
+            if i == 1 or not lanes:
+                raise ValueError(f"missing second instrument for {song.symbol}")
         if frames < end:
             audio_tails[f"{song.id:016x}.{i}"] = end - frames
         fields.extend((lanes, *source, *stream))

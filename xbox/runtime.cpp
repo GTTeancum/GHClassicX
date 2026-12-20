@@ -127,7 +127,8 @@ bool Runtime::browse(unsigned port, PaperEvent& event) {
 bool Runtime::start(unsigned venueScene, Setup setup) {
     Pick pick;
     if ((state != Screen::Setlist && state != Screen::Menu) ||
-        setup.mode != selectedMode || !list.selection(pick)) return false;
+        setup.mode != selectedMode || !list.selection(pick) ||
+        !catalog.resolveParts(pick, setup)) return false;
     return change(venueScene, &setup, &pick);
 }
 

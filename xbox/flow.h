@@ -61,6 +61,7 @@ private:
     unsigned offerIndex = 0;
     Engine shopEngine = Engine::GH2;
     bool configure(unsigned index, Setup& setup) const;
+    unsigned destination(Runtime& r, unsigned preset, Setup& setup) const;
     bool enter(Runtime& r, const Node& node);
     bool apply(Runtime& r, const Edge& edge);
     const track::Overlay* overlay(unsigned id) const;

@@ -32,6 +32,21 @@ class ShopTest(TestCase):
     def compile(self):
         return self.flow.compile(self.directory, [SimpleNamespace(game="gh2")], set(), 123)
 
+    def test_coop_part_selection(self):
+        base = self.flow.presets["p"]
+        self.assertFalse(unpack_from("<I", base.encode(), 44)[0] & 128)
+        lead = replace(base.players[0], part="coop_guitar", alternate_part=True)
+        second = replace(lead, port=1, part="bass", difficulty="hard")
+        coop = replace(base, mode="coop", players=(lead, second))
+        data = coop.encode()
+        self.assertEqual(len(data), 184)
+        for offset in (44, 120):
+            self.assertTrue(unpack_from("<I", data, offset)[0] & 128)
+        with self.assertRaisesRegex(ValueError, "require co-op"):
+            replace(base, players=(lead,)).encode()
+        with self.assertRaisesRegex(ValueError, "separate instrument"):
+            replace(coop, players=(lead, replace(second, part="guitar"))).encode()
+
     def test_edges(self):
         data = self.compile()
         pages = list(self.flow.pages)

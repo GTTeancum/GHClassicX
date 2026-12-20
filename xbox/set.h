@@ -31,6 +31,7 @@ struct PlayerSetup {
     uint16_t speedTenths = 0; // zero inherits the difficulty mix
     bool leftHanded = false;
     uint16_t highwayLength = 0;
+    bool alternatePart = false;
 };
 
 struct Setup {

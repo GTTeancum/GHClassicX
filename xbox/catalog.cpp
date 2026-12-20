@@ -12,10 +12,32 @@ struct Header {
 };
 static_assert(sizeof(Header) == 32 && sizeof(Venue) == 28);
 
-bool supports(uint32_t lanes, const PlayerSetup& player) {
-    return player.part <= Part::Bass && player.difficulty <= Difficulty::Expert &&
-           (lanes & (1u << (4 * unsigned(player.part) + unsigned(player.difficulty))));
+constexpr Mode versionFor(Mode mode, Part part) {
+    if (mode == Mode::FaceOff || mode == Mode::ProFaceOff) return mode;
+    return part == Part::Guitar ? mode : Mode::Coop;
 }
+
+constexpr bool resolve(uint32_t lanes, Difficulty level, Part& part, bool alternate) {
+    if (part > Part::Bass || level > Difficulty::Expert) return false;
+    const unsigned bit = 4 * unsigned(part) + unsigned(level);
+    if (lanes & (1u << bit)) return true;
+    // Guitar and co-op guitar share one plane. Rhythm and bass share the other.
+    if (!alternate || !(lanes & (1u << (bit ^ 4)))) return false;
+    part = Part(unsigned(part) ^ 1);
+    return true;
+}
+
+constexpr bool checkParts() {
+    Part lead = Part::CoopGuitar, second = Part::Bass;
+    return !resolve(0x408, Difficulty::Expert, lead, false) &&
+           resolve(0x408, Difficulty::Expert, lead, true) && lead == Part::Guitar &&
+           resolve(0x408, Difficulty::Hard, second, true) && second == Part::Rhythm &&
+           !resolve(0x408, Difficulty::Expert, second, true) &&
+           resolve(0xffff, Difficulty::Hard, second, true) && second == Part::Rhythm &&
+           versionFor(Mode::Practice, Part::Bass) == Mode::Coop &&
+           versionFor(Mode::FaceOff, Part::Bass) == Mode::FaceOff;
+}
+static_assert(checkParts());
 }
 
 bool Catalog::load(void* arena, unsigned capacity) {
@@ -163,6 +185,23 @@ bool Catalog::buy(Saves& saves, Pick pick, Engine engine) const {
            saves.purchase(pick.game, pick.slot, engine, pick.row - lists[pick.game].career, info.price);
 }
 
+bool Catalog::resolveParts(Pick pick, Setup& setup) const {
+    if (pick.row >= rows(pick.game) || setup.mode > Mode::Coop) return false;
+    const auto& track = tracks[lists[pick.game].first + pick.row];
+    const auto lanes = track.select(versionFor(setup.mode, setup.player[0].part)).lanes;
+    Part parts[2]{};
+    for (unsigned i = 0; i < setup.count(); ++i) {
+        const auto& p = setup.player[i];
+        parts[i] = p.part;
+        if (!resolve(lanes, p.difficulty, parts[i], setup.mode == Mode::Coop && p.alternatePart))
+            return false;
+    }
+    if (setup.mode == Mode::Coop && (parts[0] <= Part::CoopGuitar) == (parts[1] <= Part::CoopGuitar))
+        return false;
+    for (unsigned i = 0; i < setup.count(); ++i) setup.player[i].part = parts[i];
+    return true;
+}
+
 LoadError Catalog::start(Concert& concert, Pick pick, Setup setup, void* chart,
                          unsigned chartBytes, void* streams, unsigned streamBytes) const {
     SongInfo info;
@@ -173,18 +212,10 @@ LoadError Catalog::start(Concert& concert, Pick pick, Setup setup, void* chart,
     } else if (info.access != Access::Playable) return LoadError::Selection;
     const auto& track = tracks[lists[pick.game].first + pick.row];
     setup.songId = info.id;
-    if (setup.mode == Mode::Coop) {
-        // Each player must own a separate audio plane, regardless of port order.
-        if ((setup.player[0].part <= Part::CoopGuitar) == (setup.player[1].part <= Part::CoopGuitar))
-            return LoadError::Selection;
-    }
-    Mode version = setup.mode;
-    if (version != Mode::FaceOff && version != Mode::ProFaceOff &&
-        setup.player[0].part != Part::Guitar) version = Mode::Coop;
-    const auto& arrangement = track.select(version);
+    if (!resolveParts(pick, setup)) return LoadError::Selection;
+    const auto& arrangement = track.select(versionFor(setup.mode, setup.player[0].part));
     for (unsigned i = 0; i < setup.count(); ++i) {
         auto& p = setup.player[i];
-        if (!supports(arrangement.lanes, p)) return LoadError::Selection;
         p.rules.hopoThreshold = track.hopo;
     }
     const auto& audio = arrangement.audio;

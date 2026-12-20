@@ -106,6 +106,13 @@ class SongTest(TestCase):
             self.assertEqual(fields[::9], [1, 0x1010, 1])
             self.assertEqual(fields[2::9], [ALIGN, 3 * ALIGN, ALIGN])
             self.assertEqual(fields[6::9], [2 * ALIGN, 4 * ALIGN, 5 * ALIGN])
+            shared = Song("gh2", "sample", "Sample", "", song.coop_chart, song.solo,
+                          coop=song.coop)
+            fields, _, _ = arrangements(shared, Pack(), {})
+            self.assertEqual(fields[::9], [0x10, 0x1010, 0x10])
+            with self.assertRaisesRegex(ValueError, "missing second instrument"):
+                arrangements(Song("gh2", "sample", "Sample", "", song.coop_chart, song.solo),
+                             Pack(), {})
             fallback = Song("gh2", "sample", "Sample", "", song.chart, song.solo)
             packs = Pack()
             fields, peak, placements = arrangements(fallback, packs, {})

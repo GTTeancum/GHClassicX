@@ -84,13 +84,15 @@ bool Flow::configure(unsigned index, Setup& setup) const {
     for (unsigned i = 0; i < setup.count(); ++i) {
         const auto& s = p.players[i];
         auto& out = setup.player[i];
-        if (s.part > 3 || s.difficulty > 3 || s.engine > 1 || s.flags > 127 || s.port >= 4 ||
+        if (s.part > 3 || s.difficulty > 3 || s.engine > 1 || s.flags > 255 || s.port >= 4 ||
+            ((s.flags & 128) && setup.mode != Mode::Coop) ||
             (i && s.port == p.players[0].port)) return false;
         out.part = Part(s.part);
         out.difficulty = Difficulty(s.difficulty);
         out.rules = {Engine(s.engine), 170, bool(s.flags & 1), bool(s.flags & 2)};
         out.layout.joypad = s.flags & 4;
         out.leftHanded = s.flags & 8;
+        out.alternatePart = s.flags & 128;
         out.syncSamples = s.sync;
         out.port = uint8_t(s.port);
         out.speedTenths = s.speed;
@@ -112,6 +114,23 @@ const track::Overlay* Flow::overlay(unsigned id) const {
     return nullptr;
 }
 
+unsigned Flow::destination(Runtime& r, unsigned preset, Setup& setup) const {
+    Pick pick{};
+    SongInfo info{};
+    if (!configure(preset, setup) || setup.mode != r.selectedMode ||
+        !r.songs().selection(pick) || !r.library().resolveParts(pick, setup) ||
+        !r.songs().read(r.songs().cursor(), info)) return 0;
+    unsigned fallback = 0;
+    for (unsigned i = 0; i < h->routes; ++i) {
+        const auto& route = routes[i];
+        if (route.preset != preset) continue;
+        const uint64_t song = (uint64_t(route.high) << 32) | route.low;
+        if (!song) fallback = route.scene;
+        else if (song == info.id) return route.scene;
+    }
+    return fallback;
+}
+
 bool Flow::enter(Runtime& r, const Node& node) {
     Setup setup{};
     if (node.kind != Kind::Shop) r.values.offer = {};
@@ -126,20 +145,7 @@ bool Flow::enter(Runtime& r, const Node& node) {
             setup.player[0].rules.engine, setup.player[0].difficulty, presets[node.preset].flags & 2);
     case Kind::Play: {
         if (r.screen() == Screen::Concert) return r.phase() == Phase::Playing;
-        SongInfo info;
-        if (!configure(node.preset, setup) || !r.songs().read(r.songs().cursor(), info) ||
-            info.access != Access::Playable) return false;
-        venue = 0;
-        for (unsigned i = 0; i < h->routes; ++i) {
-            const auto& route = routes[i];
-            if (route.preset != node.preset) continue;
-            const uint64_t song = (uint64_t(route.high) << 32) | route.low;
-            if (!song) venue = route.scene;
-            else if (song == info.id) {
-                venue = route.scene;
-                break;
-            }
-        }
+        venue = destination(r, node.preset, setup);
         r.values.players = 0;
         return venue && r.start(venue, setup);
     }
@@ -241,6 +247,19 @@ bool Flow::run(Runtime& r) {
                 if (!r.drawMenu(uint32_t(at))) return false;
             } else if (node.kind == Kind::List) {
                 if (!r.browse(node.owner, paper)) return false;
+                // Resolve against the actual play preset before leaving the
+                // paper, including both selected difficulties and song route.
+                if (paper == PaperEvent::Accept) {
+                    for (unsigned i = 0; i < node.count; ++i) {
+                        const auto& e = edges[node.first+i];
+                        if (e.event != Event::Accept) continue;
+                        const auto& target = nodes[e.target];
+                        Setup candidate{};
+                        if (target.kind == Kind::Play && !destination(r, target.preset, candidate))
+                            paper = PaperEvent::Locked;
+                        break;
+                    }
+                }
             } else {
                 const auto before = r.phase();
                 if (!r.play(node.kind == Kind::Overlay ? overlay(node.scene) : nullptr)) return false;
@@ -299,6 +318,10 @@ bool Flow::run(Runtime& r) {
                     break;
                 }
                 if (!fire) continue;
+                if (node.kind == Kind::Menu && nodes[e.target].kind == Kind::Play) {
+                    Setup candidate{};
+                    if (!destination(r, nodes[e.target].preset, candidate)) break;
+                }
                 if (!apply(r, e)) {
                     if (r.screen() == Screen::Error || r.phase() >= Phase::AudioError) return false;
                     break;
