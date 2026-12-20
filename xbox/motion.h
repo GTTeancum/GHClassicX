@@ -17,11 +17,18 @@ struct VenueTempo {
         anchor = sample;
         micros = value;
     }
-    constexpr float frame(uint32_t sample) const {
+    constexpr double frame(uint32_t sample) const {
         // 48000 samples per 10^6 microseconds reduces to 6/125.
         const double delta = sample == anchor ? 0. :
             (double(sample) * division * 125. - double(elapsed) * 6.) / (6. * micros);
-        return float((tick + delta) * 480. / division);
+        return (tick + delta) * 480. / division;
+    }
+    // Invert only the active tempo segment. Pending tasks are drained
+    // through its last sample before installing the next tempo.
+    constexpr uint32_t sampleAt(double frame) const {
+        const double delta = frame * division / 480. - tick;
+        const double sample = (double(elapsed) + delta * micros) * 6. / (division * 125.);
+        return sample <= anchor ? anchor : sample >= UINT32_MAX ? UINT32_MAX : uint32_t(sample + .5);
     }
 };
 struct SurfaceState {
@@ -66,6 +73,7 @@ public:
               Materials& surfaces);
     bool sample(uint32_t songSample);
     StageEvents events(StageEvents cues = {});
+    const motion::VenueTempo& venueTempo() const { return tempo; }
     bool attach(StageEvents events, const motion::Driver* slots, unsigned count);
     void view(View& v) const { v.world = world; v.nodeCount = nodes; }
     const Palette* palettes() const { return palette; }

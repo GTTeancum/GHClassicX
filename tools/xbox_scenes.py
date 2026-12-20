@@ -96,10 +96,16 @@ class Scenes:
                         len(s.layout) != 16 + 1108 * s.players):
                     raise ValueError("invalid gameplay layout")
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
-                cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16))
+                # placements already bounds every note head on both lanes.
+                # Each head has at most one pending chain, regardless of delays.
+                cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16),
+                            hit_capacity=placements)
                 raw.extend(add_bank(packs, cues[:4], cues, 8))
                 seats.add(s.players)
-                scratch = placements * 36 + len(cues) + ((len(s.nodes) + 3) & ~3)
+                used = len(cues) + len(s.nodes)
+                if cues[:4] == b"GXQ6":
+                    used = ((used + 7) & ~7) + word(cues, 36) * 16
+                scratch = placements * 36 + ((used + 3) & ~3)
             elif not s.layout and not s.fonts:
                 scratch = 0
             elif s.id not in games:

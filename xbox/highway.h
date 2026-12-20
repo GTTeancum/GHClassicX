@@ -1,6 +1,7 @@
 #pragma once
 
 #include "display.h"
+#include "venue_tasks.h"
 
 namespace ghx {
 namespace track {
@@ -35,6 +36,9 @@ private:
     int8_t* visibility = nullptr;
     unsigned groupCount = 0, nodeCount = 0, cursor = 0;
     unsigned liveGroups = 0;
+    HitQueue pending{};
+    const motion::VenueTempo* clock = nullptr;
+    bool drain(uint32_t sample);
     uint32_t since = 0;
     bool valid = false;
     const CameraBox* shot = nullptr;

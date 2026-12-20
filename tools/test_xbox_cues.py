@@ -160,15 +160,37 @@ class VenueTest(TestCase):
         with self.assertRaisesRegex(ValueError, "live hit binding"):
             venue_triggers(script, {(None, 9): "hit_gem"}, targets, players=1)
 
-    def test_hit_function_and_delayed_hit_guard(self):
+    def test_hit_function_and_delayed_hit(self):
         show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
         branch = (0x11, [(5, "if"), (0x11, [(5, "=="), (2, "n"), (0, 2)]), show])
         script = [(0x11, [(5, "func"), (5, "hit_gem"), (0x10, [(2, "n")]), branch])]
         trigger, = venue_triggers(script, None, {}, nodes={b"sign": 0})
         self.assertEqual(trigger.key(), (None, 2))
         script[0][1][-1] = (0x11, [(5, "arena"), (5, "delay_task"), (0, 10), show])
-        with self.assertRaisesRegex(ValueError, "delayed live hit"):
-            venue_triggers(script, None, {}, nodes={b"sign": 0})
+        delayed = venue_triggers(script, None, {}, nodes={b"sign": 0})
+        self.assertEqual([t.key() for t in delayed], [(None, i, 10, 1, 0) for i in range(5)])
+        self.assertEqual(cue_ids([SimpleNamespace(triggers=delayed)]), {})
+        with self.assertRaisesRegex(ValueError, "queue capacity"):
+            bank(delayed, {b"sign": 0}, {})
+        raw = bank(delayed, {b"sign": 0}, {}, hit_capacity=100)
+        self.assertEqual(raw[:4], b"GXQ6")
+        self.assertEqual(unpack_from("<II", raw, 32), (5, 100))
+        for i in range(5):
+            self.assertEqual(unpack_from("<IfII", raw, 40 + 16*i), (i, 10, 1, 0))
+            self.assertEqual(unpack_from("<III", raw, 120 + 24*(10+i)), (i, 1, 0))
+
+    def test_live_schedule_phase_and_route_order(self):
+        show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
+        later = (0x11, [(5, "arena"), (5, "delay_task"), (1, 120.5), show])
+        soon = (0x11, [(5, "arena"), (5, "delay_task"), (0, 20), show])
+        script = [(0x11, [(5, "func"), (5, "a"), later, soon]),
+                  (0x11, [(5, "func"), (5, "b"), show])]
+        routes = venue_triggers(script, {(None, 6): ("a", "b")}, {}, players=2, nodes={b"sign": 0})
+        raw = bank(routes, {b"sign": 0}, {}, hit_capacity=4)
+        self.assertEqual([unpack_from("<IfII", raw, 40 + 16*i) for i in range(3)],
+                         [(6, 0, 2, 1), (6, 20, 2, 0), (6, 120.5, 2, 0)])
+        self.assertEqual([unpack_from("<I", raw, 88 + 24*(10+i))[0] for i in range(3)],
+                         [2, 1, 0])
 
     def test_multiplayer_visibility(self):
         multiplayer = (0x11, [(5, "game"), (5, "multiplayer")])

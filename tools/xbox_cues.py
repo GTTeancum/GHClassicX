@@ -111,16 +111,15 @@ class Trigger:
     phase: int = 0
 
     def key(self):
-        if self.track is None:
-            if (type(self.event) != int or not 0 <= self.event < 10 or not self.steps
-                    or self.delay or self.period != 1 or self.phase):
-                raise ValueError("invalid or delayed live hit trigger")
-            return None, self.event
-        if not self.track or not self.steps:
-            raise ValueError("empty venue trigger")
-        if self.delay < 0 or not 0 <= self.phase < self.period:
+        if not isfinite(self.delay) or self.delay < 0 or not 0 <= self.phase < self.period:
             raise ValueError("invalid venue schedule")
         schedule = (self.delay, self.period, self.phase) if self.delay or self.period != 1 else ()
+        if self.track is None:
+            if type(self.event) != int or not 0 <= self.event < 10 or not self.steps:
+                raise ValueError("invalid live hit trigger")
+            return (None, self.event) + schedule
+        if not self.track or not self.steps:
+            raise ValueError("empty venue trigger")
         if type(self.event) is int and 0 <= self.event <= 127:
             return (self.track.encode("ascii"), 1, bytes([self.event])) + schedule
         if isinstance(self.event, str) and self.event:
@@ -321,8 +320,8 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
             if len(phases) == len(sequence):
                 triggers.append(Trigger(track, event, tuple(phases.values()), delay=delay))
             else:
-                # Only some occurrences schedule this action. Select them
-                # offline so the runtime never has to advance empty steps.
+                # Sparse phases are selected offline for chart events and
+                # by the per-fret occurrence counter for judged hits.
                 for phase, step in phases.items():
                     triggers.append(Trigger(track, event, (step,), delay=delay,
                                             period=len(sequence), phase=phase))
@@ -452,17 +451,24 @@ def scheduled_chart(data, events, immediate, pending):
     return header + timeline + records + pool
 
 
-def bank(triggers, nodes, ids, drivers=None, tracks=0):
+def bank(triggers, nodes, ids, drivers=None, tracks=0, *, hit_capacity=0):
     drivers = drivers or {}
     slots = {name: i for i, name in enumerate(drivers)}
     switches = bytearray()
     triggers = tuple(triggers)
     live = any(t.track is None for t in triggers)
-    groups = [(0, 0)] * (2 * (len(ids) + (10 if live else 0)))
+    routes = sorted({t.key() for t in triggers if t.track is None and (t.delay or t.period != 1)})
+    route_ids = {key: len(ids) + 10 + i for i, key in enumerate(routes)}
+    if routes and (not 0 < hit_capacity <= 65535 or len(routes) > 65535):
+        raise ValueError("invalid live hit queue capacity")
+    groups = [(0, 0)] * (2 * (len(ids) + (10 if live else 0) + len(routes)))
     steps, overrides = bytearray(), bytearray()
     for trigger in triggers:
         key = trigger.key()
-        i = 2 * (len(ids) + trigger.event if trigger.track is None else ids[key])
+        if trigger.track is None:
+            i = 2 * route_ids.get(key, len(ids) + trigger.event)
+        else:
+            i = 2 * ids[key]
         if groups[i][1]:
             raise ValueError("duplicate venue trigger")
         groups[i] = (len(steps) // 192, len(trigger.steps))
@@ -490,8 +496,13 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0):
                 if node not in nodes or showing not in (-1, 0, 1):
                     raise ValueError("invalid visibility target")
                 overrides.extend(pack("<Ii", nodes[node], showing))
-    raw = bytearray(pack("<4s7I", b"GXQ5" if live else b"GXQ4", 0, 0, len(ids), len(steps) // 192,
+    tag = b"GXQ6" if routes else b"GXQ5" if live else b"GXQ4"
+    raw = bytearray(pack("<4s7I", tag, 0, 0, len(ids), len(steps) // 192,
                          len(overrides) // 8, len(switches) // 24, len(slots)))
+    if routes:
+        raw.extend(pack("<II", len(routes), hit_capacity))
+        for _, fret, delay, period, phase in routes:
+            raw.extend(pack("<IfII", fret, delay, period, phase))
     for first, count in groups:
         raw.extend(pack("<III", first, count, 0))
     raw.extend(steps)

@@ -288,6 +288,15 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(unpack_from("<5I", cues, 12), (1, 5, 0, 5, 1))
         self.assertEqual(cues[32:56], bytes(24))
         self.assertEqual(mixed.peak[3], 20*36 + len(cues) + ((len(rig.nodes)+3) & ~3))
+        action = script[0][1][2][1][1]
+        script[0][1][2][1][1] = (0x11, [(5, "arena"), (5, "delay_task"), (0, 200), action])
+        delayed = Scene.gameplay(2, rig, 0, camera, scenes[0].lights, (layout, layout),
+                                 {"piece": [b"model"]}, script=script,
+                                 overrides={b"base": (Material(),)})
+        queued = Scenes(Packs(), [scenes[0], delayed], set(), 0, 20)
+        scheduled, = payloads[b"GXQ6"]
+        self.assertEqual(unpack_from("<II", scheduled, 32), (5, 20))
+        self.assertEqual(queued.peak[3], 20*(36+16) + ((len(scheduled)+len(rig.nodes)+7) & ~7))
 
     def test_section_clocks_and_shared_keys(self):
         chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +

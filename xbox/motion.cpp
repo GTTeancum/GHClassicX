@@ -534,6 +534,7 @@ StageEvents Motion::events(StageEvents cues) {
         },
         [](void* context, const Chart& chart, const Event& event, bool restoring) {
             auto& m = *static_cast<Motion*>(context);
+            if (m.venue.event) m.venue.event(m.venue.context, chart, event, restoring);
             if (!event.track && event.status == 255 && event.meta == 81) {
                 uint32_t size;
                 const auto* bytes = chart.payload(event, size);
@@ -543,7 +544,6 @@ StageEvents Motion::events(StageEvents cues) {
                     m.sampled = false;
                 }
             }
-            if (m.venue.event) m.venue.event(m.venue.context, chart, event, restoring);
             const auto& d = m.downstream;
             if (d.event) d.event(d.context, chart, event, restoring);
         },
