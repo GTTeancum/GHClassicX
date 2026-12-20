@@ -41,6 +41,7 @@ private:
     const Step* target = nullptr;
     void reset();
     bool dispatch(const Chart& chart, const Event& event);
+    void apply(GroupState& group, const Chart& chart, const Event& event);
     Lighting lightAt(uint32_t sample) const;
 };
 struct Layout {

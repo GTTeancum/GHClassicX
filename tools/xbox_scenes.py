@@ -7,7 +7,7 @@ from struct import pack, pack_into, unpack_from
 from zlib import crc32
 
 from xbox_highway import CameraBox, layout_bank
-from xbox_cues import bank, cue_ids, venue_triggers
+from xbox_cues import bank, combine_triggers, cue_ids, venue_triggers
 
 
 @dataclass(frozen=True)
@@ -30,9 +30,13 @@ class Scene:
     def gameplay(cls, scene_id, rig, clear, camera, lights, layouts, templates, *,
                  script=(), bindings=None, targets=None, triggers=(), **options):
         """Build the stage, highway and animation slots from a single rig."""
-        triggers = tuple(triggers) + venue_triggers(script, bindings or {}, targets or {})
+        drivers = {name: (name,) for kind, name in rig.source.objects
+                   if kind in (b"TransAnim", b"MatAnim")}
+        drivers.update(targets or {})
+        scripted = venue_triggers(script, bindings, drivers, players=len(layouts), nodes=rig.nodes)
+        triggers = combine_triggers(triggers, scripted)
         switched = dict.fromkeys(action.target for trigger in triggers
-                                 for step in trigger.steps for action in step.animations)
+                                 for step in trigger.steps + trigger.parallel for action in step.animations)
         banks = rig.banks(templates=templates, switched=switched, **options)
         layout = layout_bank(rig.nodes, banks.groups, layouts)
         return cls(scene_id, len(layouts), clear, camera, rig.nodes, lights,
@@ -88,7 +92,7 @@ class Scenes:
                     raise ValueError("invalid gameplay layout")
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
                 cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16))
-                raw.extend(add_bank(packs, b"GXQ2", cues, 8))
+                raw.extend(add_bank(packs, b"GXQ3", cues, 8))
                 seats.add(s.players)
                 scratch = placements * 36 + len(cues) + ((len(s.nodes) + 3) & ~3)
             elif not s.layout and not s.fonts:

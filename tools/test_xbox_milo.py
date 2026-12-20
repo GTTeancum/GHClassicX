@@ -248,15 +248,14 @@ class SceneTests(unittest.TestCase):
         ])), section=b"stage")
         script = [(0x11, [(5, "arena"), (5, "add_handlers"),
                           (0x10, [(5, "verse"), (0x11, [(5, "arena"), (5, "switch_anim"),
-                                  (5, "prop"), (0x10, [(5, "loop"), (0, 0), (0, 480)])])])])]
+                                  (5, "move"), (0x10, [(5, "loop"), (0, 0), (0, 480)])])])])]
         camera = CameraBox(b"stage", .5, 300, 1, (0, 1), (0, 0, 1, 1))
         layout = TrackLayout(camera, camera, tuple(range(5)), 4, 1, 1, 48,
                              dict.fromkeys(("score", "streak", "multiplier"), (0, 0, 0, 1)),
                              dict.fromkeys(roles(), "piece"))
         scenes = [Scene.gameplay(n, rig, 0, camera, ((0, 0, 0, 1),)*8, (layout,)*n,
                                  {"piece": [b"model"]}, script=script,
-                                 bindings={("EVENTS", "[verse]"): "verse"},
-                                 targets={b"prop": (b"move",)}, overrides={b"base": (Material(),)})
+                                 overrides={b"base": (Material(),)})
                   for n in (1, 2)]
         class Packs:
             def add(self, tag, stream):
@@ -267,8 +266,8 @@ class SceneTests(unittest.TestCase):
         payloads = {}
         packed = Scenes(Packs(), scenes, set(), 0, 20)
         self.assertEqual(packed.kinds, {1: 1, 2: 2})
-        self.assertEqual(payloads[b"GXQ2"][0], payloads[b"GXQ2"][1])
-        self.assertEqual(unpack_from("<5I", payloads[b"GXQ2"][0], 12), (1, 1, 0, 1, 1))
+        self.assertEqual(payloads[b"GXQ3"][0], payloads[b"GXQ3"][1])
+        self.assertEqual(unpack_from("<5I", payloads[b"GXQ3"][0], 12), (1, 1, 0, 1, 1))
         self.assertEqual(unpack_from("<2I", payloads[b"GXM3"][0], 16), (1, 0))
         self.assertEqual([len(blob) for blob in payloads[b"GXH1"]], [1124, 2232])
 

@@ -1,6 +1,6 @@
 """Resolve venue triggers once, preserving chart order at equal sample times."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import isfinite
 from struct import pack, pack_into, unpack_from
 from zlib import crc32
@@ -71,6 +71,7 @@ class Trigger:
     track: str
     event: str | int  # exact MIDI text or note-on pitch
     steps: tuple[Change, ...]  # successive triggers cycle through these steps
+    parallel: tuple[Change, ...] = ()  # independently cycling script on the same event
 
     def key(self):
         if not self.track or not self.steps:
@@ -88,7 +89,21 @@ def venue_script(read, name, defines=()):
     return Config(read, defines, typed=True).load(f"venues/{name}/{name}.dta")
 
 
-def venue_triggers(script, bindings, targets):
+# gh1_stage retains the original triggers as well as these time-adjusted
+# events. Only the latter carry the venue's required lead times.
+GH1_EVENTS = {
+    ("BAND DRUMS", 36): "kick_drum",
+    ("BAND BASS", 36): "bass_hit",
+    ("GH1 UPCOMING", 60): "upcoming_drum_on",
+    ("GH1 UPCOMING", 61): "upcoming_drum_off",
+    ("EVENTS", "[music_start]"): "music_start",
+    ("EVENTS", "[verse]"): "verse",
+    ("EVENTS", "[chorus]"): "chorus",
+    ("EVENTS", "[solo]"): "solo",
+}
+
+
+def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
     """Bind (track, MIDI event) to a sequence of GH1 handler names.
 
     Expand only reachable static calls. Dynamic commands must be handled
@@ -118,6 +133,17 @@ def venue_triggers(script, bindings, targets):
             return kind, [resolve(child, variables) for child in value]
         return node
 
+    def condition(node, variables):
+        kind, value = resolve(node, variables)
+        if kind in (0, 1):
+            return bool(value)
+        if kind == 0x11 and value:
+            if tuple(value) == ((5, "game"), (5, "multiplayer")) and players in (1, 2):
+                return players == 2
+            if value[0] == (5, "!") and len(value) == 2:
+                return not condition(value[1], variables)
+        raise ValueError("dynamic venue condition")
+
     def expand(name, values, stack):
         if name in stack or len(stack) >= 64:
             raise ValueError(f"recursive venue call {name}")
@@ -137,10 +163,35 @@ def venue_triggers(script, bindings, targets):
             body = handlers[name]
         else:
             raise ValueError(f"unresolved venue call {name}")
+        yield from statements(body, variables, stack + (name,))
+
+    def statements(body, variables, stack):
+        name = stack[-1]
         for tag, cmd in body:
-            if tag != 0x11 or not cmd or cmd[0][0] != 5:
+            if tag != 0x11 or not cmd:
                 raise ValueError(f"unsupported venue statement in {name}")
+            if cmd[0] == (5, "do"):
+                yield from statements(cmd[1:], variables, stack)
+                continue
+            if cmd[0] in ((5, "if"), (5, "unless"), (5, "if_else")):
+                if len(cmd) < 3 or (cmd[0][1] == "if_else" and len(cmd) != 4):
+                    raise ValueError(f"invalid conditional in {name}")
+                take = condition(cmd[1], variables)
+                if cmd[0][1] == "if_else":
+                    branch = (cmd[2] if take else cmd[3],)
+                else:
+                    branch = cmd[2:] if take != (cmd[0][1] == "unless") else ()
+                yield from statements(branch, variables, stack)
+                continue
             args = [resolve(node, variables) for node in cmd]
+            if args[0][0] != 5:
+                raise ValueError(f"dynamic venue command in {name}")
+            if len(args) == 3 and args[1] == (5, "set_showing"):
+                target = args[0][1].removeprefix("arena::").encode("latin-1")
+                if nodes is None or target not in nodes:
+                    raise ValueError(f"unresolved visibility target {target!r}")
+                yield target, int(condition(args[2], variables))
+                continue
             if args[0] in ((5, "arena"), (5, "game")):
                 if len(args) < 2 or args[1][0] != 5:
                     raise ValueError(f"invalid venue command in {name}")
@@ -150,9 +201,12 @@ def venue_triggers(script, bindings, targets):
                 if args[0] == (5, "game"):
                     raise ValueError(f"unsupported game command in {name}")
                 args = args[1:]
-            yield from expand(args[0][1], args[1:], stack + (name,))
+            yield from expand(args[0][1], args[1:], stack)
 
     triggers = []
+    automatic = bindings is None
+    if automatic:
+        bindings = {key: name for key, name in GH1_EVENTS.items() if name in handlers}
     for (track, event), sequence in bindings.items():
         if isinstance(sequence, str):
             sequence = (sequence,)
@@ -160,12 +214,36 @@ def venue_triggers(script, bindings, targets):
         for name in sequence:
             actions = tuple(expand(name, (), ()))
             if not actions:
+                if automatic:
+                    continue
                 raise ValueError(f"empty animation handler {name}")
-            steps.append(Change(animations=actions))
+            steps.append(Change(animations=tuple(a for a in actions if isinstance(a, Switch)),
+                                visibility=tuple(a for a in actions if not isinstance(a, Switch))))
+        if automatic and not steps:
+            continue
         trigger = Trigger(track, event, tuple(steps))
         trigger.key()
         triggers.append(trigger)
     return tuple(triggers)
+
+
+def combine_triggers(authored, scripted):
+    """Advance camera and script cycles together on their shared MIDI event."""
+    result = {}
+    for trigger in authored:
+        key = trigger.key()
+        if key in result:
+            raise ValueError("duplicate venue trigger")
+        result[key] = trigger
+    for trigger in scripted:
+        key = trigger.key()
+        if key not in result:
+            result[key] = trigger
+            continue
+        if result[key].parallel or trigger.parallel:
+            raise ValueError("duplicate parallel trigger")
+        result[key] = replace(result[key], parallel=trigger.steps)
+    return tuple(result.values())
 
 
 def cue_ids(scenes):
@@ -205,14 +283,16 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0):
     drivers = drivers or {}
     slots = {name: i for i, name in enumerate(drivers)}
     switches = bytearray()
-    groups = [(0, 0)] * len(ids)
+    groups = [(0, 0)] * (2 * len(ids))
     steps, overrides = bytearray(), bytearray()
     for trigger in triggers:
-        i = ids[trigger.key()]
+        i = 2 * ids[trigger.key()]
         if groups[i][1]:
             raise ValueError("duplicate venue trigger")
         groups[i] = (len(steps) // 192, len(trigger.steps))
-        for step in trigger.steps:
+        if trigger.parallel:
+            groups[i+1] = (groups[i][0] + len(trigger.steps), len(trigger.parallel))
+        for step in trigger.steps + trigger.parallel:
             flags = int(step.camera is not None) | (int(step.lights is not None) << 1)
             if not flags and not step.visibility and not step.animations:
                 raise ValueError("empty stage change")
@@ -234,7 +314,7 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0):
                 if node not in nodes or showing not in (-1, 0, 1):
                     raise ValueError("invalid visibility target")
                 overrides.extend(pack("<Ii", nodes[node], showing))
-    raw = bytearray(pack("<4s7I", b"GXQ2", 0, 0, len(groups), len(steps) // 192,
+    raw = bytearray(pack("<4s7I", b"GXQ3", 0, 0, len(ids), len(steps) // 192,
                          len(overrides) // 8, len(switches) // 24, len(slots)))
     for first, count in groups:
         raw.extend(pack("<III", first, count, 0))

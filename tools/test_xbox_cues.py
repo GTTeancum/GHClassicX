@@ -6,8 +6,8 @@ from unittest import TestCase, main
 from zlib import crc32
 
 from xbox_charts import EVENT, compile_chart
-from xbox_cues import (Change, Switch, Trigger, animation_switches, bank, cue_ids, index_chart,
-                       venue_triggers)
+from xbox_cues import (Change, Switch, Trigger, animation_switches, bank, combine_triggers,
+                       cue_ids, index_chart, venue_triggers)
 from xbox_highway import CameraBox
 
 
@@ -51,18 +51,70 @@ class VenueTest(TestCase):
         self.assertEqual(data[48:], src[24:])
         self.assertEqual(index_chart(src, {})[4:], src[4:])
 
+    def test_automatic_gh1_cues(self):
+        def track(name, events=b""):
+            data = b"\0\xff\x03" + bytes([len(name)]) + name + events + b"\0\xff\x2f\0"
+            return pack(">4sI", b"MTrk", len(data)) + data
+
+        data = (pack(">4sIHHH", b"MThd", 6, 1, 4, 100)
+                + track(b"TEMPO") + track(b"T1 GEMS")
+                + track(b"EVENTS", b"\x64\xff\x01\x07drum_on\0\xff\x01\x05verse")
+                + track(b"TRIGGERS", b"\x64\x90\x3c\x64\0\x3d\x64\0\x3c\0\0\x3d\0"))
+        names = ["upcoming_drum_on", "kick_drum", "bass_hit", "verse", "music_start"]
+        handlers = [(0x10, [(5, name), (0x11, [(5, "arena"), (5, "switch_anim"), (5, "m"),
+                                              (0x10, [(5, "range"), (0, i), (0, i)])])])
+                    for i, name in enumerate(names)]
+        script = [(0x11, [(5, "arena"), (5, "add_handlers"), *handlers])]
+        triggers = venue_triggers(script, None, {b"m": (b"m",)})
+        merged = combine_triggers((self.verse,), triggers)
+        ids = cue_ids([SimpleNamespace(triggers=merged)])
+        self.assertEqual(len(ids), 5)
+        self.assertEqual(merged[0].steps[0].camera, self.verse.steps[0].camera)
+        indexed = index_chart(compile_chart(data, "gh1"), ids)
+        self.assertEqual(unpack_from("<I", indexed, 20), (5,))
+        steps = {ids[t.key()]: (t.parallel or t.steps)[0].animations[0].start for t in merged}
+        hits = []
+        for i in range(5):
+            event, group = unpack_from("<II", indexed, 24 + i*8)
+            sample, tick = EVENT.unpack_from(indexed, 64 + event*EVENT.size)[:2]
+            hits.append((sample, tick, steps[group]))
+        self.assertEqual(hits, [(0, 0, 0), (19680, 82, 1), (21600, 90, 2),
+                                (24000, 100, 3), (192000, 800, 4)])
+
+    def test_multiplayer_visibility(self):
+        multiplayer = (0x11, [(5, "game"), (5, "multiplayer")])
+        show = (0x11, [(5, "arena::sign"), (5, "set_showing"), (0, 1)])
+        hide = (0x11, [(5, "sign"), (5, "set_showing"), (0, 0)])
+        branch = (0x11, [(5, "if_else"), multiplayer, (0x11, [(5, "do"), show]), hide])
+        script = [(0x11, [(5, "arena"), (5, "add_handlers"), (0x10, [(5, "verse"), branch])])]
+        for players in (1, 2):
+            trigger, = venue_triggers(script, None, {}, players=players, nodes={b"sign": 0})
+            self.assertEqual(trigger.steps[0].visibility, ((b"sign", players - 1),))
+        with self.assertRaisesRegex(ValueError, "dynamic venue condition"):
+            venue_triggers(script, None, {})
+        self.assertEqual(venue_triggers(script, {}, {}), ())
+
     def test_venue_steps(self):
         raw = bytearray(bank((self.key,), self.nodes, self.ids))
         tag, size, crc, groups, steps, overrides, actions, slots = unpack_from("<4s7I", raw)
         self.assertEqual((tag, size, groups, steps, overrides, actions, slots),
-                         (b"GXQ2", len(raw), 2, 2, 2, 0, 0))
+                         (b"GXQ3", len(raw), 2, 2, 2, 0, 0))
         raw[8:12] = bytes(4)
         self.assertEqual(crc32(raw), crc)
-        self.assertEqual(unpack_from("<6I", raw, 32), (0, 0, 0, 0, 2, 0))
-        self.assertEqual(unpack_from("<4I", raw, 56), (2, 4800, 0, 1))
-        self.assertEqual(unpack_from("<IiIi", raw, 56 + 2 * 192), (1, 0, 1, -1))
+        self.assertEqual(unpack_from("<12I", raw, 32), (0,)*6 + (0, 2, 0, 0, 0, 0))
+        self.assertEqual(unpack_from("<4I", raw, 80), (2, 4800, 0, 1))
+        self.assertEqual(unpack_from("<IiIi", raw, 80 + 2 * 192), (1, 0, 1, -1))
         camera = bank((self.verse,), self.nodes, self.ids)
-        self.assertEqual(unpack_from("<5I", camera, 56), (1, 0, 0, 0, 0))
+        self.assertEqual(unpack_from("<5I", camera, 80), (1, 0, 0, 0, 0))
+
+    def test_independent_cycles(self):
+        script = Trigger("TRIGGERS", 48, tuple(Change(animations=(Switch(b"m", i, i),))
+                                              for i in range(17)))
+        authored = Trigger("TRIGGERS", 48, self.key.steps * 5 + self.key.steps[:1])
+        triggers = combine_triggers((authored,), (script,))
+        raw = bank(triggers, self.nodes, self.ids, {b"m": (0, 1)}, 1)
+        self.assertEqual(unpack_from("<6I", raw, 56), (0, 11, 0, 11, 17, 0))
+        self.assertEqual(len(raw), 80 + (11 + 17)*192 + 11*8 + 17*24 + 64)
 
     def test_literal_switch(self):
         targets = {b"pair": (b"left", b"right")}
@@ -105,7 +157,7 @@ class VenueTest(TestCase):
         drivers = {b"sign": (1, 2), b"move": (3, 1)}
         raw = bank(triggers, self.nodes, self.ids, drivers, 4)
         self.assertEqual(unpack_from("<2I", raw, 24), (2, 2))
-        at = 56 + 192
+        at = 80 + 192
         self.assertEqual(unpack_from("<2I", raw, at - 8), (0, 2))
         self.assertEqual(unpack_from("<I4fI", raw, at), (1, 480, 0, 2, .5, 3))
         self.assertEqual(unpack_from("<I4fI", raw, at + 24), (0, 3, 3, 1, 0, 0))

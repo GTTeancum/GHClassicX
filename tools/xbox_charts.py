@@ -172,7 +172,7 @@ def gh1_stage(events, division, tracks):
             text(tick, guitar, b"map " + token)
         if track != stage:
             continue
-        if token in (b"verse", b"chorus", b"solo", b"end"):
+        if token in (b"verse", b"chorus", b"solo", b"end", b"music_start"):
             text(tick, stage, token)
         elif token in (b"wail_on", b"wail_off", b"solo_on", b"solo_off"):
             text(tick, guitar, token)
