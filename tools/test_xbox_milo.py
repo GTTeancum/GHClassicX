@@ -8,12 +8,12 @@ import zlib
 from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node, animated_uv
 from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN, ENVIRONMENT, Light, Lighting
 from xbox_textures import INTENSIFY, PASS, Material, ENVIRON, PROJECTED, REFLECTED
-from xbox_motion import (MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY, NONE,
+from xbox_motion import (character, MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY, NONE,
                          UV_CENTER, UV_ROTATE_CENTER, UV_ROTATE_ORIGIN,
                          FILTER, CLOCK, FrameFilter, BeatClock, PATH, HEADER as MOTION_HEADER)
 from xbox_charts import HEADER as CHART, EVENT, RATE
 from xbox_highway import CameraBox, TrackLayout, roles
-from xbox_scenes import Scene, Scenes
+from xbox_scenes import Cast, Scene, Scenes
 
 
 def word(n):
@@ -133,6 +133,55 @@ class SceneTests(unittest.TestCase):
         self.assertEqual((tag, images, passes), (b"GXT2", 1, 2))
         self.assertEqual(PASS.unpack_from(banks.textures, offset)[3], INTENSIFY)
         self.assertEqual(next(iter(banks.images)).data, bytes([3, 2, 1, 0, 5, 4, 7, 6]))
+
+    def test_actor_skin_and_prop_attachment(self):
+        stage = scene()
+        actor = scene(groups=((b"outfit", group((b"copy",), False)),))
+        original = stage.nodes.copy()
+        cast = Cast("coat", "axe")
+        models = {("outfit", "coat"): (actor, (b"outfit",), 0.),
+                  ("guitar", "axe"): (actor, (b"source",), 1.)}
+        with self.assertRaisesRegex(ValueError, "socket"):
+            cast.mount(stage, models, {b"lead": b"bone"}, hand=b"unknown")
+        self.assertEqual(stage.nodes, original)
+        mounted = cast.mount(stage, models, {b"lead": b"bone"}, hand=b"bone")
+        lead, guitar = mounted[b"lead"], mounted[b"guitar"]
+        self.assertTrue(original.items() <= stage.nodes.items())
+        self.assertEqual(stage.parents[stage.nodes[b"lead"]], original[b"bone"])
+        self.assertEqual(stage.parents[lead[b"bone"]], stage.nodes[b"lead"])
+        self.assertEqual(stage.parents[stage.nodes[b"guitar"]], lead[b"bone"])
+        self.assertEqual(stage.parents[guitar[b"source"]], guitar[b"bone"])
+        self.assertEqual(actor.nodes.keys(), lead.keys())
+        clip = (word(7) + word(5) + bytes(9) + pack("<3f", 0, 1, 30) + bytes(33)
+                + names((b"bone.pos",)) + word(2) + bytes(16) + pack("<6f", 0, 0, 0, 1, 2, 3))
+        channels = character(clip, lead).channels
+        banks = stage.banks([b"lead", b"guitar"], clips=[channels],
+                            plays=[Play(0, ((0, 0.), (1600, 1.)))])
+        header = MOTION_HEADER.unpack_from(banks.motion)
+        self.assertEqual(header[2:6], (len(stage.nodes), 3, 1, 1))
+        start = MOTION_HEADER.size + 52 * len(stage.nodes)
+        self.assertEqual(unpack_from("<I", banks.motion, start + 208)[0], lead[b"bone"])
+        self.assertEqual(TRACK.unpack_from(banks.motion, start + 3*208)[0], lead[b"bone"])
+        _, _, ranges, count, offset = unpack_from("<4s4I", banks.geometry)
+        self.assertEqual((ranges, count), (1, 4))
+        draws = [DRAW.unpack_from(banks.geometry, offset + i*DRAW.size) for i in range(count)]
+        self.assertEqual(draws, [(0, lead[b"copy"], i, 2, 1) for i in (0, 1)] +
+                         [(0, guitar[b"source"], i, 0, 1) for i in (2, 3)])
+        self.assertEqual(unpack_from("<II", banks.textures, 8), (1, 4))
+        self.assertEqual(SPAN.unpack_from(banks.geometry, offset - 3*SPAN.size),
+                         (0, 2, lead[b"outfit"], 0))
+        self.assertEqual(SPAN.unpack_from(banks.geometry, offset - 2*SPAN.size),
+                         (2, 4, stage.nodes[b"lead"], 1))
+        self.assertEqual(SPAN.unpack_from(banks.geometry, offset - SPAN.size),
+                         (2, 4, stage.nodes[b"guitar"], 1))
+        self.assertEqual(stage.draw_list()[0][-2:], (b"lead/copy", b"guitar/source"))
+        keys = MaterialKeys((b"guitar", b"base"), 0, TEXTURE, ((b"diffuse", 0.),))
+        animated = stage.banks([b"lead", b"guitar"], clips=[(keys,)], plays=[Play(0, None)])
+        self.assertEqual(unpack_from("<I", animated.motion, start + 3*208)[0], 2)
+        with self.assertRaisesRegex(ValueError, "attachment"):
+            stage.attach(b"lead", actor, b"bone")
+        with self.assertRaisesRegex(ValueError, "attachment"):
+            stage.attach(b"bass", actor, b"missing")
 
     def test_pass_cycle(self):
         with self.assertRaisesRegex(ValueError, "cyclic material"):

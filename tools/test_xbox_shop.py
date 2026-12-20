@@ -7,6 +7,7 @@ from unittest import TestCase, main
 
 from xbox_flow import Flow, Link, Page, Player, Preset, song_shop
 from xbox_catalog import Campaign, Tier, Song
+from xbox_scenes import Cast
 from xbox_lettering import Caption, PRELIT, menu_fields
 
 
@@ -81,6 +82,20 @@ class ShopTest(TestCase):
         del flow.venues["p", "gh2"]["c"]
         with self.assertRaisesRegex(ValueError, "unresolved venue"):
             flow.compile(self.directory, games, ids, 123)
+
+    def test_cast_survives_locked_venue(self):
+        cast = Cast("lead", "axe", ("drums",))
+        song = Song("gh1", "song", "Song", "", None, None, quickplay_venue="c", cast=cast)
+        tiers = tuple(Tier(key, (song,) if key == "a" else (), (), (), key) for key in "abc")
+        game = Campaign("gh1", "Game", tiers, (), False, 0, ())
+        variants = {"a": {cast: 8}, "c": {cast: 9}}
+        flow = replace(self.flow, routes={}, venues={("p", "gh1"): variants})
+        self.assertEqual(flow.song_routes([game])["p", song.id], (9, 8, 3))
+        variants["a"] = {Cast(band=cast.band): 10}
+        with self.assertRaisesRegex(ValueError, "missing cast"):
+            flow.song_routes([game])
+        career = replace(flow, presets={"p": replace(flow.presets["p"], mode="career")})
+        self.assertEqual(career.song_routes([game])["p", song.id], (10, 0, 0))
 
     def test_edges(self):
         data = self.compile()

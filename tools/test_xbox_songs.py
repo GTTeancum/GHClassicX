@@ -13,7 +13,8 @@ from xbox_catalog import Song, TRACK, arrangements, identifier
 from xbox_charts import compile_chart
 from xbox_cues import Switch, venue_script, venue_triggers
 from xbox_dtb import Config, field
-from xbox_songs import preview_range, quickplay_venue, recording, routes
+from xbox_songs import preview_range, quickplay_venue, recording, routes, song_cast
+from xbox_scenes import Cast
 
 
 def binary(nodes):
@@ -38,6 +39,20 @@ def binary(nodes):
 
 
 class SongTest(TestCase):
+    def test_song_cast(self):
+        entry = [["quickplay", ["character", "long_hair"], ["guitar", "body"]],
+                 ["band", ["singer", ["outfit", ["directory", "charsys/vocals"]]],
+                          ["drummer", ["outfit", ["directory", "charsys/kit/"]]]]]
+        expected = Cast("long_hair", "body", ("vocals", "kit"))
+        self.assertEqual(song_cast(entry, "gh1"), expected)
+        entry[0][1][0] = "character_outfit"
+        entry[1] = ["band", "vocals", "kit"]
+        for game in ("gh2", "gh80s", "gh2x"):
+            self.assertEqual(song_cast(entry, game), expected)
+        self.assertEqual(song_cast([], "gh2"), Cast())
+        with self.assertRaisesRegex(ValueError, "performer"):
+            song_cast([["band", 2]], "gh2")
+
     def test_quickplay_venue(self):
         self.assertEqual(quickplay_venue([["quickplay", ["venue", "club"]]]), "club")
         self.assertEqual(quickplay_venue([]), "")

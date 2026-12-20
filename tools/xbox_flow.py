@@ -6,6 +6,7 @@ from struct import pack, pack_into
 from zlib import crc32
 
 from xbox_highway import CameraBox
+from xbox_scenes import Cast
 
 
 KINDS = ("menu", "list", "play", "overlay", "quit", "shop")
@@ -169,7 +170,7 @@ class Flow:
     presets: dict[str, Preset]
     routes: dict[tuple[str, int], int]  # (preset, song ID or zero for default) -> scene
     overlays: dict[tuple[int, int], Overlay]  # (panel ID, venue scene) -> template
-    venues: dict[tuple[str, str], dict[str, int]] = field(default_factory=dict)
+    venues: dict[tuple[str, str], dict[str, int | dict[Cast, int]]] = field(default_factory=dict)
 
     def song_routes(self, campaigns):
         """Resolve (preset, release) venue maps using original, untranslated symbols."""
@@ -196,7 +197,17 @@ class Flow:
                         raise ValueError(f"unresolved venue for {game}/{song.symbol}: {wanted} or {home}")
                     # One-based tier so zero still denotes an unconditional route.
                     gated = wanted != home and tiers[wanted] >= 2
-                    result[key] = (scenes[wanted], scenes[home] if gated else 0,
+                    cast = song.cast if mode == "quickplay" else Cast(band=song.cast.band)
+
+                    def scene_for(venue):
+                        variants = scenes[venue]
+                        if isinstance(variants, int):
+                            return variants
+                        if not variants.get(cast):
+                            raise ValueError(f"missing cast for {game}/{song.symbol} at {venue}")
+                        return variants[cast]
+
+                    result[key] = (scene_for(wanted), scene_for(home) if gated else 0,
                                    tiers[wanted] + 1 if gated else 0)
         return result
 

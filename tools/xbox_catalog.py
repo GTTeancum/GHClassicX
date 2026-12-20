@@ -9,7 +9,7 @@ from zlib import crc32
 
 from xbox_audio import ALIGN, FRAMES, HEADER as AUDIO
 from xbox_charts import HEADER as CHART, EVENT, PRIVATE
-from xbox_scenes import Scenes
+from xbox_scenes import Cast, Scenes
 from xbox_cues import cue_ids, index_chart
 
 
@@ -49,6 +49,7 @@ class Song:
     versus_chart: Path | None = None
     preview: tuple[int, int] = (0, 0)  # 48 kHz source frames, exclusive end
     quickplay_venue: str = ""
+    cast: Cast = Cast()
 
     @property
     def id(self):

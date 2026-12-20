@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from xbox_catalog import Song, chart_info, check_audio, identifier, private
 from xbox_charts import Archive, compile_chart
 from xbox_dtb import Config, field, value
+from xbox_scenes import Cast
 from xbox_vgs import Route, write_mogg, write_vgs
 
 
@@ -60,6 +61,27 @@ def recording(read, game, audio, song_id, out, delay=0):
         write_vgs(out, song_id, BytesIO(read(name + ".vgs")), mix, delay)
     out.seek(0)
     return check_audio(out, song_id)
+
+
+def song_cast(entry, game):
+    quickplay = field(entry, "quickplay", False) or []
+    outfit = value(quickplay, "character" if game == "gh1" else "character_outfit", "")
+    guitar = value(quickplay, "guitar", "")
+    if not isinstance(outfit, str) or not isinstance(guitar, str):
+        raise ValueError("invalid quickplay character or guitar")
+    band = []
+    for member in (field(entry, "band", False) or [])[1:]:
+        if game == "gh1":
+            if not isinstance(member, list):
+                raise ValueError("invalid GH1 band member")
+            folder = value(field(member, "outfit"), "directory")
+            if not isinstance(folder, str):
+                raise ValueError("invalid GH1 band folder")
+            member = folder.rstrip("/").rsplit("/", 1)[-1]
+        if not isinstance(member, str) or not member:
+            raise ValueError("invalid backing performer")
+        band.append(member)
+    return Cast(outfit, guitar, tuple(band))
 
 
 def quickplay_venue(entry):
@@ -119,7 +141,7 @@ class SongLibrary:
                     base.with_suffix(".coop.gxc") if coop_midi != midi else None,
                     base.with_suffix(".vs.gxa") if versus else None,
                     base.with_suffix(".vs.gxc") if versus_midi != midi else None,
-                    preview_range(entry), quickplay_venue(entry))
+                    preview_range(entry), quickplay_venue(entry), song_cast(entry, self.game))
         pending = []
         def staged(path):
             out = NamedTemporaryFile(dir=folder, delete=False)

@@ -44,7 +44,7 @@ class MaterialKeys:
     UV_CENTER keeps the untranslated pivot. Rotating stages carry X/Y
     translation and scale followed by the three unwrapped Euler angles.
     """
-    material: bytes
+    material: bytes | tuple[bytes, bytes]  # standalone or (instance, local material)
     stage: int
     kind: int
     keys: tuple

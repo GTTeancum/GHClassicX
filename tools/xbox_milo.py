@@ -7,7 +7,7 @@ from struct import iter_unpack, unpack_from
 import zlib
 
 from xbox_geometry import Light, Lighting, Reader, VERTEX, geometry, read_mesh
-from xbox_motion import (hierarchy, motion, transform, MaterialKeys, TEXTURE, UV_KEYS,
+from xbox_motion import (hierarchy, motion, transform, MaterialKeys, TEXTURE, UV_KEYS, NONE,
                          UV_CENTER, UV_ROTATE_CENTER, UV_ROTATE_ORIGIN,
                          FrameFilter, Play, legacy_clock)
 from xbox_textures import bank, read_pass, read_tex, uv_transform, extent, INTENSIFY, WRAP
@@ -357,6 +357,9 @@ class Rig:
         self.groups = {}
         self.environments = {}
         self.lights = {}
+        self.instances = {}
+        self.attached_meshes = {}
+        self.attachment_owners = {}
         self.objects = dict(extra_nodes or {})
         legacy, parents = {}, {}
         for (kind, name), body in source.objects.items():
@@ -428,6 +431,52 @@ class Rig:
                 matrices = [VERTEX.unpack(r.take(48)) for _ in range(4)]
                 skin = tuple((self.nodes[b], m) if b else None for b, m in zip(bones, matrices))
                 self.bindings[name] = self.skins.setdefault(skin, len(self.skins))
+
+    def attach(self, name, actor, parent, *, roots=None, draw_order=0., external=None, tables=None):
+        """Mount a separate actor or prop directory without rebinding existing node IDs.
+
+        The returned local-name map can be passed directly to character(). The
+        instance name is a drawable root, independent of its transform anchor.
+        """
+        if (not name or b"/" in name or name in self.nodes or parent not in self.nodes
+                or actor is self or actor.instances or not isfinite(draw_order)):
+            raise ValueError("invalid rig attachment")
+        prefix = name + b"/"
+        if any(key.startswith(prefix) for key in self.nodes):
+            raise ValueError("ambiguous rig namespace")
+        order, spans = actor.draw_list(roots)
+        if not order or any(key not in actor.meshes for key in order):
+            raise ValueError("expected an actor draw list without environment changes")
+        # A separate root lets visibility cues address the entire performer.
+        root = len(self.nodes)
+        offset = root + 1
+        nodes = {key: offset + i for key, i in actor.nodes.items()}
+        identity = (1., 0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0.)
+        self.objects[name] = Node(identity, identity, 0, b"", 0, parent)
+        self.groups[name] = Group((), True, (), draw_order, b"", b"")
+        self.nodes[name] = root
+        self.nodes.update((prefix + key, i) for key, i in nodes.items())
+        self.parents.append(self.nodes[parent])
+        self.parents.extend(root if p == NONE else offset + p for p in actor.parents)
+        self.rest.append(identity)
+        self.rest.extend(actor.rest)
+        skins = {}
+        for skin, index in actor.skins.items():
+            palette = tuple((offset + b[0], b[1]) if b else None for b in skin)
+            skins[index] = self.skins.setdefault(palette, len(self.skins))
+        for key, mesh in actor.meshes.items():
+            target = prefix + key
+            self.attached_meshes[target] = replace(mesh, owner=prefix + mesh.owner if mesh.owner else b"",
+                                                   material=(name, mesh.material) if mesh.material else b"")
+            if key in actor.bindings:
+                self.bindings[target] = skins[actor.bindings[key]]
+        self.instances[name] = (Textures(actor.source, external, tables),
+                                tuple(prefix + key for key in order),
+                                tuple((a, b, prefix + key, show) for a, b, key, show in spans))
+        owner = parent.split(b"/", 1)[0]
+        if owner in self.instances and owner != name:
+            self.attachment_owners[name] = (owner, *self.attachment_owners.get(owner, ()))
+        return nodes
 
     def animation(self, name, driven=False):
         tracks, owner, tail = transform(self.source.objects[b"TransAnim", name],
@@ -503,7 +552,7 @@ class Rig:
             children[name] = tuple(n for n in members if n and n not in auxiliary)
             listed.update(children[name])
         if roots is None and self.section is not None:
-            roots = (self.section,)
+            roots = (self.section, *self.instances)
         automatic = roots is None
         if automatic:
             if self.source.version == 10:
@@ -527,6 +576,17 @@ class Rig:
             if name in active:
                 raise ValueError(f"cyclic draw group {name!r}")
             visited.add(name)
+            if name in self.instances:
+                _, meshes, visibility = self.instances[name]
+                first = len(order)
+                order.extend(meshes)
+                # Props can sort separately from the performer. Keep their
+                # visibility dependent on every containing instance.
+                for owner in self.attachment_owners.get(name, ()):
+                    spans.append((first, len(order), owner, self.groups[owner].showing))
+                spans.append((first, len(order), name, item.showing))
+                spans.extend((first+a, first+b, key, show) for a, b, key, show in visibility)
+                continue
             if name in self.environments:
                 active.add(name)
                 stack.append((name, len(order)))
@@ -551,6 +611,7 @@ class Rig:
         GH1 sections follow the active chart unless supplied a fixed clock.
         """
         textures = Textures(self.source, external, tables)
+        meshes = self.meshes | self.attached_meshes
         passes, ids, chains = [], {}, {}
         order, spans = self.draw_list(order)
         environments = {}
@@ -564,7 +625,7 @@ class Rig:
             for name in draw:
                 if name in environments:
                     continue
-                mesh = self.meshes[name]
+                mesh = meshes[name]
                 if not mesh.owner and not mesh.vertices and not mesh.indices:
                     continue
                 material = mesh.material
@@ -582,15 +643,19 @@ class Rig:
                             passes.extend(overrides[current])
                             following = b""
                         else:
-                            body = self.source.objects[b"Mat", current]
-                            item, tail = read_pass(body, self.source.version, textures)
+                            scope, key = current if isinstance(current, tuple) else (None, current)
+                            local = self.instances[scope][0] if scope else textures
+                            body = local.source.objects[b"Mat", key]
+                            item, tail = read_pass(body, local.source.version, local)
                             r = Reader(tail)
                             following = r.string()
+                            if following and scope:
+                                following = (scope, following)
                             intensify, cull = r.take(2)
                             r.take(20)  # emissive multiplier and specular parameters
                             maps = [r.string() for _ in range(5)]
                             per_pixel, normalize = r.take(2)
-                            stencil = r.word() if self.source.version == 25 else 0
+                            stencil = r.word() if local.source.version == 25 else 0
                             if r.at != len(tail) or any(maps) or per_pixel or stencil:
                                 raise ValueError(f"specialized material required for {current!r}")
                             if intensify:
@@ -602,7 +667,7 @@ class Rig:
                     indices, current = ids[current]
                     chain.extend(indices)
                 chains[material] = tuple(chain)
-        geo, groups = geometry(self.meshes, order, self.nodes, chains, self.bindings,
+        geo, groups = geometry(meshes, order, self.nodes, chains, self.bindings,
                                templates, spans, environments)
         # Collect every keyed texture before assigning stable bank indices.
         # Secondary passes may be referenced directly by their authored name.
@@ -643,11 +708,17 @@ class Rig:
                 ranges[name] += (clock,)
             clips.append(channels)
             first += len(channels)
+        def texture_scope(channel):
+            if isinstance(channel.material, tuple):
+                return self.instances[channel.material[0]][0]
+            return textures
+
         keyed = list(animated)
         for clip in clips:
             for channel in clip:
                 if isinstance(channel, MaterialKeys) and channel.kind == TEXTURE:
-                    keyed.extend(textures[n] for n, frame in channel.keys if n)
+                    local = texture_scope(channel)
+                    keyed.extend(local[n] for n, frame in channel.keys if n)
         tex, images = bank(passes, keyed)
         targets = {name: values[0] for name, values in ids.items()}
         targets.update(chains)
@@ -656,11 +727,12 @@ class Rig:
             channels = []
             for channel in clip:
                 if isinstance(channel, MaterialKeys):
-                    bound = channel.resolve(targets, textures, images)
+                    local = texture_scope(channel)
+                    bound = channel.resolve(targets, local, images)
                     if channel.kind == TEXTURE and passes[bound.node].flags & WRAP:
                         for n, frame in channel.keys:
                             if n:
-                                t = textures[n]
+                                t = local[n]
                                 if (extent(t.width), extent(t.height)) != (t.width, t.height):
                                     raise ValueError("animated repeating texture requires padding")
                     channel = bound

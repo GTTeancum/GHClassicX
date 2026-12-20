@@ -11,6 +11,45 @@ from xbox_cues import bank, combine_triggers, cue_ids, venue_triggers
 
 
 @dataclass(frozen=True)
+class Cast:
+    """Release-local model identifiers, with backing performers in authored order."""
+    outfit: str = ""
+    guitar: str = ""
+    band: tuple[str, ...] = ()
+
+    def mount(self, stage, models, markers, *, hand=None):
+        """Attach resolved model directories at stage markers and the guitar socket.
+
+        Each model entry is (rig, draw roots, draw order). Return local bone
+        maps for the character clips, preserving the original channel names.
+        """
+        roles = []
+        if self.outfit:
+            roles.append((b"lead", "outfit", self.outfit))
+        if self.guitar:
+            if not self.outfit or not hand:
+                raise ValueError("missing guitar attachment")
+            roles.append((b"guitar", "guitar", self.guitar))
+        roles.extend((f"band{i}".encode(), "band", model) for i, model in enumerate(self.band))
+        resolved = []
+        for role, kind, model in roles:
+            if (kind, model) not in models:
+                raise ValueError(f"missing {kind} model {model}")
+            rig, roots, order = models[kind, model]
+            if kind == "guitar":
+                if hand not in models["outfit", self.outfit][0].nodes:
+                    raise ValueError("missing guitar socket")
+                parent = b"lead/" + hand
+            else:
+                parent = markers.get(role)
+                if parent not in stage.nodes:
+                    raise ValueError(f"missing placement for {role!r}")
+            resolved.append((role, rig, parent, roots, order))
+        return {role: stage.attach(role, rig, parent, roots=roots, draw_order=order)
+                for role, rig, parent, roots, order in resolved}
+
+
+@dataclass(frozen=True)
 class Scene:
     id: int  # setlist uses the campaign ID, venue variants have their own IDs
     players: int  # zero for a menu or setlist
