@@ -8,6 +8,7 @@ from zlib import crc32
 from xbox_charts import HEADER, EVENT
 from xbox_dtb import Config
 from xbox_highway import CameraBox
+from xbox_motion import FrameFilter
 
 
 @dataclass(frozen=True)
@@ -20,14 +21,46 @@ class Switch:
     realtime: bool = False
     scale: float = 1.
     blend: float = 0.
+    duration: float | None = None
+    from_current: bool = False
 
     def encode(self, slots):
         if (self.target not in slots or self.blend < 0 or
                 not all(map(isfinite, (self.start, self.end, self.scale, self.blend)))):
             raise ValueError("invalid animation switch")
+        if self.duration is not None:
+            if (not isfinite(self.duration) or self.duration < 0 or self.loop or self.blend
+                    or self.scale != 1 or (self.from_current and self.realtime)):
+                raise ValueError("invalid animation task")
+            if not self.duration:
+                return Switch(self.target, self.end, self.end).encode(slots)
+            flags = 4 | (2 if self.realtime else 0) | (8 if self.from_current else 0)
+            return pack("<I4fI", slots[self.target], self.start, self.end, self.duration, 0, flags)
+        if self.from_current:
+            raise ValueError("missing animation duration")
         flags = int(self.loop and self.start != self.end) | (int(self.realtime) << 1)
         return pack("<I4fI", slots[self.target], self.start, self.end,
                     abs(self.scale) or 1., self.blend, flags)
+
+
+def animation_task(args, targets):
+    """GH1 anim_task takes duration first. animate_to starts at the live frame."""
+    current = args[0] == (5, "animate_to")
+    if (len(args) != (5 if current else 6) or args[2][0] != 5 or
+            (current and args[1] != (5, "arena")) or
+            any(k not in (0, 1) or not isfinite(v) for k, v in args[3:])):
+        raise ValueError("invalid animation task arguments")
+    names = targets.get(args[2][1].encode("latin-1"))
+    if not names:
+        raise ValueError("unresolved animation task target")
+    if current:
+        start, end, duration = 0., args[3][1], args[4][1]
+    else:
+        duration, start, end = (v for _, v in args[3:])
+    if duration < 0:
+        raise ValueError("negative animation duration")
+    return tuple(Switch(name, start, end, realtime=args[0] == (5, "game"),
+                        duration=duration, from_current=current) for name in names)
 
 
 def animation_switches(command, targets, *, hold=False):
@@ -186,6 +219,10 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
             args = [resolve(node, variables) for node in cmd]
             if args[0][0] != 5:
                 raise ValueError(f"dynamic venue command in {name}")
+            if args[0] == (5, "animate_to") or (args[0] in ((5, "arena"), (5, "game"))
+                                                and len(args) >= 2 and args[1] == (5, "anim_task")):
+                yield from animation_task(args, targets)
+                continue
             if len(args) == 3 and args[1] == (5, "set_showing"):
                 target = args[0][1].removeprefix("arena::").encode("latin-1")
                 if nodes is None or target not in nodes:
@@ -314,17 +351,20 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0):
                 if node not in nodes or showing not in (-1, 0, 1):
                     raise ValueError("invalid visibility target")
                 overrides.extend(pack("<Ii", nodes[node], showing))
-    raw = bytearray(pack("<4s7I", b"GXQ3", 0, 0, len(ids), len(steps) // 192,
+    raw = bytearray(pack("<4s7I", b"GXQ4", 0, 0, len(ids), len(steps) // 192,
                          len(overrides) // 8, len(switches) // 24, len(slots)))
     for first, count in groups:
         raw.extend(pack("<III", first, count, 0))
     raw.extend(steps)
     raw.extend(overrides)
     raw.extend(switches)
-    for first, count in drivers.values():
+    for first, count, *filters in drivers.values():
         if first < 0 or count <= 0 or first + count > tracks:
             raise ValueError("invalid animation track span")
+        if len(filters) > 1:
+            raise ValueError("invalid driver filter count")
         raw.extend(pack("<II56x", first, count))
+        raw.extend((filters[0] if filters else FrameFilter()).encode())
     pack_into("<I", raw, 4, len(raw))
     pack_into("<I", raw, 8, crc32(raw))
     return bytes(raw)

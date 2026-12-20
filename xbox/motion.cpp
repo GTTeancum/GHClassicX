@@ -24,7 +24,6 @@ struct Header {
     uint32_t bytes, nodes, skins, tracks, plays, workspace, crc, passes, clocks;
 };
 struct Point { uint32_t sample; float frame; };
-struct Filter { float scale, offset, low, high; uint32_t loop; };
 enum Kind : unsigned { Position, Scale, Quaternion, Packed, AxisX, AxisY, AxisZ, Path, Spline, Turn,
                        TextureKey, Tint, UV, UVCenter, UVRotateCenter, UVRotateOrigin };
 constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20, 8, 20, 28, 28, 32, 32};
@@ -32,6 +31,12 @@ static_assert(sizeof(widths) / sizeof(widths[0]) == UVRotateOrigin + 1);
 static_assert(sizeof(Header) == 40 && sizeof(SurfaceState) == 44 && sizeof(Track) == 24 && sizeof(Play) == 36 &&
               sizeof(Clock) == 8 && sizeof(Filter) == 20 &&
               sizeof(Rotation) == 32 && sizeof(Skin) == 208 && sizeof(Palette) == 196);
+
+bool validFilter(const Filter& f) {
+    return __builtin_isfinite(f.scale) && __builtin_isfinite(f.offset) &&
+           __builtin_isfinite(f.low) && __builtin_isfinite(f.high) &&
+           f.high >= f.low && f.loop <= 1;
+}
 
 bool finiteMatrix(const Transform& t) {
     for (const auto& row : t.m)
@@ -90,10 +95,7 @@ bool validate(const Header& h, const uint8_t* data, const Track* tracks, const P
         }
         const auto* filters = reinterpret_cast<const Filter*>(data + at);
         for (unsigned j = 0; j < p.filters; ++j) {
-            const Filter& f = filters[j];
-            if (!__builtin_isfinite(f.scale) || !__builtin_isfinite(f.offset) ||
-                !__builtin_isfinite(f.low) || !__builtin_isfinite(f.high) ||
-                f.high < f.low || f.loop > 1) return false;
+            if (!validFilter(filters[j])) return false;
         }
         at += p.filters * sizeof(Filter);
     }
@@ -265,7 +267,8 @@ bool Motion::attach(StageEvents events, const Driver* slots, unsigned count) {
     if (count && !slots) return false;
     for (unsigned i = 0; i < count; ++i) {
         const auto& d = slots[i];
-        if (d.first >= trackCount || !d.count || d.count > trackCount - d.first) return false;
+        if (d.first >= trackCount || !d.count || d.count > trackCount - d.first ||
+            !validFilter(d.filter)) return false;
     }
     venue = events;
     drivers = slots;
@@ -399,17 +402,21 @@ void Motion::apply(const Track& track, float frame, float weight) {
 
 namespace {
 constexpr float elapsed(const Run& run, uint32_t sample, float beatFrame) {
-    if (run.action.flags & 2) return float(sample - run.sample) / 48.f;
+    if (run.action.flags & Milliseconds) return float(sample - run.sample) / 48.f;
     return beatFrame > run.beatFrame ? beatFrame - run.beatFrame : 0.f;
 }
 
 constexpr float switchedFrame(const Switch& action, float time) {
     const float span = action.to - action.from;
     if (!span) return action.from;
+    if (action.flags & Duration) {
+        if (time >= action.rateOrDuration) return action.to;
+        return action.from + span * (time / action.rateOrDuration);
+    }
     const float duration = span < 0 ? -span : span;
-    float progress = time * action.speed;
+    float progress = time * action.rateOrDuration;
     if (progress >= duration) {
-        if (!(action.flags & 1)) return action.to;
+        if (!(action.flags & Loop)) return action.to;
         progress = fmodf(progress, duration);
     }
     return action.from + (span < 0 ? -progress : progress);
@@ -418,6 +425,32 @@ static_assert(switchedFrame({8, 2, 2, 0, 0}, 1) == 6 &&
               switchedFrame({8, 2, 2, 0, 0}, 4) == 2 &&
               switchedFrame({5, 5, 1, 0, 1}, 30) == 5 &&
               elapsed({{0, 1, 1, 0, 2}, 4800, 0}, 9600, 0) == 100);
+
+constexpr float runFrame(const Run& run, uint32_t sample, float beatFrame) {
+    return run.action.rateOrDuration ?
+        switchedFrame(run.action, elapsed(run, sample, beatFrame)) : 0.f;
+}
+constexpr Run beatTask{{32, 8, 480, 0, Duration}, 24000, 480};
+constexpr Run panelTask{{8, 32, 200, 0, Duration | Milliseconds}, 24000, 480};
+constexpr Run resumed{{runFrame(panelTask, 28800, 600), 12, 96, 0, Duration | FromCurrent}, 28800, 600};
+static_assert(runFrame(beatTask, 28800, 600) == 26 &&
+              runFrame(panelTask, 28800, 600) == 20 &&
+              runFrame(beatTask, 48000, 960) == 8 &&
+              runFrame(panelTask, 48000, 960) == 32 &&
+              runFrame(resumed, 30720, 648) == 16 &&
+              runFrame({}, 48000, 960) == 0);
+}
+
+bool motion::Driver::start(Switch command, uint32_t sample, float beatFrame) {
+    // Evaluate at the event timestamp, even if no draw occurred between
+    // commands (practice restoration or several cues in one refresh).
+    if (command.flags & FromCurrent) {
+        command.from = runFrame(current, sample, beatFrame);
+        if (!__builtin_isfinite(command.to - command.from)) return false;
+    }
+    prior = current;
+    current = {command, sample, beatFrame};
+    return true;
 }
 
 bool Motion::sample(uint32_t at) {
@@ -460,17 +493,17 @@ bool Motion::sample(uint32_t at) {
         for (unsigned i = 0; i < driverCount; ++i) {
             const auto& d = drivers[i];
             const auto& run = d.current;
-            if (!run.action.speed) continue;
+            if (!run.action.rateOrDuration) continue;
             if (at < run.sample) return false;
             const float time = elapsed(run, at, beatFrame);
             const float weight = time < run.action.blend ? time / run.action.blend : 1.f;
-            if (weight < 1 && d.prior.action.speed) {
-                const float old = switchedFrame(d.prior.action, elapsed(d.prior, at, beatFrame));
+            if (weight < 1 && d.prior.action.rateOrDuration) {
+                const float old = filtered(runFrame(d.prior, at, beatFrame), d.filter);
                 if (!__builtin_isfinite(old)) return false;
                 for (unsigned j = 0; j < d.count; ++j) apply(tracks[d.first+j], old, 1);
             }
             if (!weight) continue;
-            const float frame = switchedFrame(run.action, time);
+            const float frame = filtered(switchedFrame(run.action, time), d.filter);
             if (!__builtin_isfinite(frame)) return false;
             for (unsigned j = 0; j < d.count; ++j) apply(tracks[d.first+j], frame, weight);
         }

@@ -10,7 +10,7 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     struct Header { char magic[4]; uint32_t bytes, crc, groups, steps, overrides, actions, drivers; };
     static_assert(sizeof(Header) == 32 && sizeof(GroupState) == 12 &&
                   sizeof(Step) == 192 && sizeof(Override) == 8 &&
-                  sizeof(Action) == 24 && sizeof(motion::Driver) == 64);
+                  sizeof(Action) == 24 && sizeof(motion::Driver) == 84);
     *this = {};
     if (!file.path || !storage || (uintptr_t(storage) & 3) || !nodes ||
         file.bytes < sizeof(Header) || file.bytes > capacity || nodes > capacity - file.bytes ||
@@ -21,7 +21,7 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
                     fread(storage, 1, file.bytes, f) == file.bytes;
     fclose(f);
     auto& h = *static_cast<Header*>(storage);
-    if (!ok || memcmp(h.magic, "GXQ3", 4) || h.bytes != file.bytes || h.crc != file.crc ||
+    if (!ok || memcmp(h.magic, "GXQ4", 4) || h.bytes != file.bytes || h.crc != file.crc ||
         sizeof(h) + uint64_t(h.groups)*2*sizeof(GroupState) + uint64_t(h.steps)*sizeof(Step) +
         uint64_t(h.overrides)*sizeof(Override) + uint64_t(h.actions)*sizeof(Action) +
         uint64_t(h.drivers)*sizeof(motion::Driver) != h.bytes) return 0;
@@ -58,8 +58,12 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     }
     for (unsigned i = 0; i < h.actions; ++i) {
         const auto& a = actions[i].command;
-        if (actions[i].slot >= driverCount || a.flags > 3 || !(a.speed > 0) || a.blend < 0 ||
-            !__builtin_isfinite(a.speed) || !__builtin_isfinite(a.blend) ||
+        const bool task = a.flags == motion::Duration ||
+                          a.flags == (motion::Duration | motion::Milliseconds) ||
+                          a.flags == (motion::Duration | motion::FromCurrent);
+        if (actions[i].slot >= driverCount || (task ? a.blend != 0 : a.flags > 3) ||
+            !(a.rateOrDuration > 0) || a.blend < 0 ||
+            !__builtin_isfinite(a.rateOrDuration) || !__builtin_isfinite(a.blend) ||
             !__builtin_isfinite(a.from) || !__builtin_isfinite(a.to) ||
             !__builtin_isfinite(a.to - a.from)) return 0;
     }
@@ -115,13 +119,11 @@ bool VenueCues::dispatch(const Chart& chart, const Event& event) {
     if (index < cue.event) return true;
     if (index != cue.event || cue.id >= groupCount) return false;
     ++cursor;
-    apply(groups[2*cue.id], chart, event);
-    apply(groups[2*cue.id+1], chart, event);
-    return true;
+    return apply(groups[2*cue.id], chart, event) && apply(groups[2*cue.id+1], chart, event);
 }
 
-void VenueCues::apply(GroupState& group, const Chart& chart, const Event& event) {
-    if (!group.count) return;
+bool VenueCues::apply(GroupState& group, const Chart& chart, const Event& event) {
+    if (!group.count) return true;
     const auto& step = steps[group.first + group.next];
     if (++group.next == group.count) group.next = 0;
     if (step.flags & 1) shot = &step.camera;
@@ -137,9 +139,10 @@ void VenueCues::apply(GroupState& group, const Chart& chart, const Event& event)
     for (unsigned i = 0; i < step.actions; ++i) {
         const auto& item = actions[step.action + i];
         auto& driver = drivers[item.slot];
-        driver.prior = driver.current;
-        driver.current = {item.command, event.sample, float(double(event.tick)*480 / chart.division)};
+        if (!driver.start(item.command, event.sample, float(double(event.tick)*480 / chart.division)))
+            return false;
     }
+    return true;
 }
 
 bool VenueCues::prepare(uint32_t sample, const VideoInfo& video, SceneFrame& frame) const {

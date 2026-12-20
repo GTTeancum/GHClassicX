@@ -36,18 +36,22 @@ struct Play {
     uint32_t begin, end, fadeIn, fadeOut, first, count, clock, offset, filters;
 };
 struct Clock { uint32_t offset, points; };
+enum SwitchFlag : uint32_t { Loop = 1, Milliseconds = 2, Duration = 4, FromCurrent = 8 };
 struct Switch {
-    float from, to, speed, blend;
-    uint32_t flags; // 1 loops, 2 uses milliseconds
+    float from, to, rateOrDuration, blend;
+    uint32_t flags;
 };
 struct Run {
     Switch action;
     uint32_t sample;
     float beatFrame;
 };
+struct Filter { float scale, offset, low, high; uint32_t loop; };
 struct Driver {
     uint32_t first, count;
     Run current, prior;
+    Filter filter;
+    bool start(Switch command, uint32_t sample, float beatFrame);
 };
 struct Rotation {
     float q[4], scale[3];

@@ -35,9 +35,12 @@ class Scene:
         drivers.update(targets or {})
         scripted = venue_triggers(script, bindings, drivers, players=len(layouts), nodes=rig.nodes)
         triggers = combine_triggers(triggers, scripted)
-        switched = dict.fromkeys(action.target for trigger in triggers
-                                 for step in trigger.steps + trigger.parallel for action in step.animations)
-        banks = rig.banks(templates=templates, switched=switched, **options)
+        actions = [action for trigger in triggers for step in trigger.steps + trigger.parallel
+                   for action in step.animations]
+        switched = dict.fromkeys(action.target for action in actions)
+        direct = {action.target for action in actions if action.duration is None}
+        banks = rig.banks(templates=templates, switched=switched,
+                          task_only=switched.keys() - direct, **options)
         layout = layout_bank(rig.nodes, banks.groups, layouts)
         return cls(scene_id, len(layouts), clear, camera, rig.nodes, lights,
                    banks.geometry, banks.textures, banks.motion, layout,
@@ -92,7 +95,7 @@ class Scenes:
                     raise ValueError("invalid gameplay layout")
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
                 cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16))
-                raw.extend(add_bank(packs, b"GXQ3", cues, 8))
+                raw.extend(add_bank(packs, b"GXQ4", cues, 8))
                 seats.add(s.players)
                 scratch = placements * 36 + len(cues) + ((len(s.nodes) + 3) & ~3)
             elif not s.layout and not s.fonts:

@@ -98,7 +98,7 @@ class VenueTest(TestCase):
         raw = bytearray(bank((self.key,), self.nodes, self.ids))
         tag, size, crc, groups, steps, overrides, actions, slots = unpack_from("<4s7I", raw)
         self.assertEqual((tag, size, groups, steps, overrides, actions, slots),
-                         (b"GXQ3", len(raw), 2, 2, 2, 0, 0))
+                         (b"GXQ4", len(raw), 2, 2, 2, 0, 0))
         raw[8:12] = bytes(4)
         self.assertEqual(crc32(raw), crc)
         self.assertEqual(unpack_from("<12I", raw, 32), (0,)*6 + (0, 2, 0, 0, 0, 0))
@@ -114,7 +114,7 @@ class VenueTest(TestCase):
         triggers = combine_triggers((authored,), (script,))
         raw = bank(triggers, self.nodes, self.ids, {b"m": (0, 1)}, 1)
         self.assertEqual(unpack_from("<6I", raw, 56), (0, 11, 0, 11, 17, 0))
-        self.assertEqual(len(raw), 80 + (11 + 17)*192 + 11*8 + 17*24 + 64)
+        self.assertEqual(len(raw), 80 + (11 + 17)*192 + 11*8 + 17*24 + 84)
 
     def test_literal_switch(self):
         targets = {b"pair": (b"left", b"right")}
@@ -150,6 +150,32 @@ class VenueTest(TestCase):
         with self.assertRaisesRegex(ValueError, "recursive"):
             venue_triggers(script, bindings, targets)
 
+    def test_timed_tasks(self):
+        beat = (0x11, [(5, "arena"), (5, "anim_task"), (5, "pair"),
+                       (0, 480), (1, 32.), (0, 8)])
+        panel = (0x11, [(5, "game"), (5, "anim_task"), (5, "lamp"),
+                        (0, 200), (0, 8), (0, 32)])
+        resume = (0x11, [(5, "animate_to"), (5, "arena"), (5, "lamp"), (0, 12), (0, 96)])
+        script = [(0x11, [(5, "arena"), (5, "add_handlers"),
+                          (0x10, [(5, "verse"), beat, panel]),
+                          (0x10, [(5, "chorus"), resume])])]
+        targets = {b"pair": (b"left", b"right"), b"lamp": (b"left",)}
+        triggers = venue_triggers(script, None, targets)
+        ids = cue_ids([SimpleNamespace(triggers=triggers)])
+        raw = bank(triggers, {}, ids, {b"left": (0, 1), b"right": (1, 1)}, 2)
+        at = 32 + len(ids)*24 + 2*192
+        self.assertEqual([unpack_from("<I4fI", raw, at + i*24) for i in range(4)], [
+            (0, 32, 8, 480, 0, 4), (1, 32, 8, 480, 0, 4),
+            (0, 8, 32, 200, 0, 6), (0, 0, 12, 96, 0, 12)])
+        self.assertEqual(Switch(b"left", 0, 12, duration=0, from_current=True).encode({b"left": 0}),
+                         Switch(b"left", 12, 12).encode({b"left": 0}))
+        resume[1][-1] = (0, -1)
+        with self.assertRaisesRegex(ValueError, "negative animation duration"):
+            venue_triggers(script, None, targets)
+        resume[1][-1] = (0x11, [(5, "random_int"), (0, 1), (0, 100)])
+        with self.assertRaisesRegex(ValueError, "task arguments"):
+            venue_triggers(script, None, targets)
+
     def test_animation_only(self):
         change = Change(animations=(Switch(b"move", 480, 0, True, True, -2, .5),
                                     Switch(b"sign", 3, 3, True, scale=0)))
@@ -161,7 +187,7 @@ class VenueTest(TestCase):
         self.assertEqual(unpack_from("<2I", raw, at - 8), (0, 2))
         self.assertEqual(unpack_from("<I4fI", raw, at), (1, 480, 0, 2, .5, 3))
         self.assertEqual(unpack_from("<I4fI", raw, at + 24), (0, 3, 3, 1, 0, 0))
-        self.assertEqual(raw[at + 48:], pack("<II56xII56x", 1, 2, 3, 1))
+        self.assertEqual(raw[at + 48:], pack("<II56xf16xII56xf16x", 1, 2, 1., 3, 1, 1.))
         with self.assertRaisesRegex(ValueError, "track span"):
             bank(triggers, self.nodes, self.ids, drivers, 3)
         with self.assertRaisesRegex(ValueError, "animation switch"):

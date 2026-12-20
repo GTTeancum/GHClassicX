@@ -545,7 +545,7 @@ class Rig:
 
     def banks(self, order=None, clips=(), plays=(), overrides=None, external=None, tables=None,
               templates=None, animated=(), lighting=None, section_clock=None, scripted=(), bases=None,
-              switched=()):
+              switched=(), task_only=()):
         """Expand selected roots in order, or all ungrouped GH2 drawables.
 
         GH1 sections follow the active chart unless supplied a fixed clock.
@@ -630,6 +630,17 @@ class Rig:
             if not channels:
                 raise ValueError(f"empty switched animation {name!r}")
             ranges[name] = first, len(channels)
+            # GH1's switch_anim bypasses the object's own filter. Targets
+            # driven only by tasks still apply it after the task clock.
+            if name in task_only:
+                kind = b"TransAnim" if (b"TransAnim", name) in self.source.objects else b"MatAnim"
+                reader = Reader(self.source.objects[kind, name])
+                if reader.word() not in (4, 5):
+                    raise ValueError("expected legacy animation task target")
+                clock, children = legacy_clock(reader)
+                if children:
+                    raise ValueError("unresolved animation task children")
+                ranges[name] += (clock,)
             clips.append(channels)
             first += len(channels)
         keyed = list(animated)

@@ -239,7 +239,8 @@ class SceneTests(unittest.TestCase):
             animated_uv(4, (0.,)*12, b"", bytes(16), b"")
 
     def test_scripted_gameplay_scenes(self):
-        trans = word(4) + bytes(12) + word(1) + b"\1" + bytes(20)
+        trans = (word(4) + word(0) + word(1) + pack("<Iff", 0, .5, 7) + word(0)
+                 + word(1) + b"\1" + bytes(20))
         rig = Rig(directory(raw(10, [
             (b"View", b"stage", view([b"model"], [b"model"], drivers=[b"move"])),
             (b"TransAnim", b"move", trans + string(b"model") + word(0) + word(1)
@@ -266,10 +267,18 @@ class SceneTests(unittest.TestCase):
         payloads = {}
         packed = Scenes(Packs(), scenes, set(), 0, 20)
         self.assertEqual(packed.kinds, {1: 1, 2: 2})
-        self.assertEqual(payloads[b"GXQ3"][0], payloads[b"GXQ3"][1])
-        self.assertEqual(unpack_from("<5I", payloads[b"GXQ3"][0], 12), (1, 1, 0, 1, 1))
+        self.assertEqual(payloads[b"GXQ4"][0], payloads[b"GXQ4"][1])
+        self.assertEqual(unpack_from("<5I", payloads[b"GXQ4"][0], 12), (1, 1, 0, 1, 1))
+        self.assertEqual(payloads[b"GXQ4"][0][-20:], FrameFilter().encode())
+        script[0][1][2][1][1] = (0x11, [(5, "arena"), (5, "anim_task"), (5, "move"),
+                                        (0, 480), (0, 0), (0, 8)])
+        task = Scene.gameplay(1, rig, 0, camera, scenes[0].lights, (layout,),
+                              {"piece": [b"model"]}, script=script,
+                              overrides={b"base": (Material(),)})
+        Scenes(Packs(), [task, scenes[1]], set(), 0, 20)
+        self.assertEqual(payloads[b"GXQ4"][2][-20:], FrameFilter(.5, 7).encode())
         self.assertEqual(unpack_from("<2I", payloads[b"GXM3"][0], 16), (1, 0))
-        self.assertEqual([len(blob) for blob in payloads[b"GXH1"]], [1124, 2232])
+        self.assertEqual([len(blob) for blob in payloads[b"GXH1"]], [1124, 2232]*2)
 
     def test_section_clocks_and_shared_keys(self):
         chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +
