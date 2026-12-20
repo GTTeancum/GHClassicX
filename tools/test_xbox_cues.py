@@ -132,6 +132,39 @@ class VenueTest(TestCase):
         self.assertEqual(hits, [(0, 0, 0), (19680, 82, 1), (21600, 90, 2),
                                 (24000, 100, 3), (192000, 800, 4)])
 
+    def test_other_campaign_drums_in_gh1_venues(self):
+        def track(name, events):
+            data = b"\0\xff\x03" + bytes([len(name)]) + name + events + b"\0\xff\x2f\0"
+            return pack(">4sI", b"MTrk", len(data)) + data
+
+        def song(extra=()):
+            tracks = [track(b"TEMPO", b"\x60\xff\x51\x03\x03\xd0\x90"),
+                      track(b"BAND DRUMS", b"\x30\xff\x01\x07[play] "
+                            b"\x60\xff\x01\x06[idle]\0\xff\x01\x09[allbeat]"),
+                      track(b"BAND BASS", b"\x60\xff\x01\x06[play]"), *extra]
+            return pack(">4sIHHH", b"MThd", 6, 1, len(tracks), 96) + b"".join(tracks)
+
+        ids = {(b"GH1 UPCOMING", 1, bytes([pitch])): pitch-60 for pitch in (60, 61)}
+        for game in ("gh2", "gh80s", "gh2x", None):
+            with self.subTest(game=game):
+                chart = index_chart(compile_chart(song(), game), ids)
+                self.assertEqual(HEADER.unpack_from(chart)[2], 4)
+                self.assertEqual(HEADER.unpack_from(chart)[6], 2)
+                first, on, second, off = unpack_from("<4I", chart, 24)
+                self.assertEqual((on, off), (0, 1))
+                # The source idle event at tick 144 follows the tempo change.
+                # Its lead at tick 48 must use the earlier tempo.
+                for i, sample, tick, pitch in ((first, 0, 0, 60), (second, 12000, 48, 61)):
+                    self.assertEqual(EVENT.unpack_from(chart, 40+i*16),
+                                     (sample, tick, 3, 144, 0, 25600 + pitch))
+                    self.assertEqual(EVENT.unpack_from(chart, 40+(i+1)*16),
+                                     (sample, tick, 3, 128, 0, pitch))
+        authored = track(b"GH1 UPCOMING", b"\x60\x90\x3d\x64\0\x80\x3d\0")
+        data = index_chart(compile_chart(song([authored]), "gh2"), ids)
+        self.assertEqual(HEADER.unpack_from(data)[6], 1)
+        index, group = unpack_from("<II", data, 24)
+        self.assertEqual((group, EVENT.unpack_from(data, 32 + index*16)[0]), (1, 24000))
+
     def test_live_hit_routes(self):
         play = (0x11, [(5, "arena"), (5, "anim_task"), (5, "lamp"),
                        (0, 100), (0, 0), (2, "slot")])

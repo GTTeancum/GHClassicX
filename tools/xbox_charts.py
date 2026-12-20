@@ -123,6 +123,33 @@ def gh1_cues(events, division):
         yield cue(tick, b"section " + label)
 
 
+def upcoming_drums(events, division, tracks):
+    """Map BAND DRUMS cues to GH1's one-beat cymbal lead before tempo conversion."""
+    names = {payload.rstrip(b"\0 "): track for _, track, status, meta, payload in events
+             if status == 0xff and meta == 3}
+    if b"GH1 UPCOMING" in names:
+        return tracks
+    source = names.get(b"BAND DRUMS")
+    if source is None:
+        return tracks
+    extra = []
+    for tick, track, status, meta, data in events:
+        if track != source or status != 0xff or meta != 1:
+            continue
+        token = data.rstrip(b"\0 ")
+        if token not in (b"[play]", b"[idle]"):
+            continue
+        pitch = 60 if token == b"[play]" else 61
+        at = max(0, tick - division)
+        extra.append((at, tracks, 0x90, 0, bytes((pitch, 100))))
+        extra.append((at, tracks, 0x80, 0, bytes((pitch, 0))))
+    if not extra:
+        return tracks
+    events.append((0, tracks, 0xff, 3, b"GH1 UPCOMING"))
+    events.extend(extra)
+    return tracks + 1
+
+
 def gh1_stage(events, division, tracks):
     """Retarget GH1 actor cues while retaining the original source tracks."""
     ids = {payload.rstrip(b"\0 "): track for _, track, status, meta, payload in events
@@ -131,7 +158,7 @@ def gh1_stage(events, division, tracks):
         return tracks
     guitar, stage = ids[b"T1 GEMS"], ids[b"EVENTS"]
     extra = []
-    for name in (b"BAND BASS", b"BAND DRUMS", b"BAND SINGER", b"BAND KEYS", b"GH1 UPCOMING"):
+    for name in (b"BAND BASS", b"BAND DRUMS", b"BAND SINGER", b"BAND KEYS"):
         if name not in ids:
             ids[name] = tracks
             extra.append((0, tracks, 0xff, 3, name))
@@ -187,11 +214,6 @@ def gh1_stage(events, division, tracks):
                 name = name or actions.get(action)
                 if name:
                     text(tick, actors[who], name)
-            if token in (b"drum_on", b"drum_off"):
-                pitch = 60 if token == b"drum_on" else 61
-                for kind, velocity in ((0x90, 100), (0x80, 0)):
-                    extra.append((max(0, tick - division), ids[b"GH1 UPCOMING"], kind, 0,
-                                  bytes((pitch, velocity))))
     events.extend(extra)
     return tracks
 
@@ -215,6 +237,11 @@ def compile_chart(data, game=None):
         extra = list(gh1_cues(events, division))
         tracks = gh1_stage(events, division, tracks)
         events.extend(extra)
+    original = tracks
+    tracks = upcoming_drums(events, division, tracks)
+    if tracks > 65535:
+        raise ValueError("too many chart tracks after stage cue conversion")
+    if game == "gh1" or original != tracks:
         events.sort(key=lambda e: (e[0], e[1]))
     tempo = 500000
     previous = elapsed = 0
