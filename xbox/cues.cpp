@@ -7,9 +7,10 @@
 namespace ghx::track {
 unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned nodes,
                          const VideoInfo& video) {
-    struct Header { char magic[4]; uint32_t bytes, crc, groups, steps, overrides; };
-    static_assert(sizeof(Header) == 24 && sizeof(GroupState) == 12 &&
-                  sizeof(Step) == 184 && sizeof(Override) == 8);
+    struct Header { char magic[4]; uint32_t bytes, crc, groups, steps, overrides, actions, drivers; };
+    static_assert(sizeof(Header) == 32 && sizeof(GroupState) == 12 &&
+                  sizeof(Step) == 192 && sizeof(Override) == 8 &&
+                  sizeof(Action) == 24 && sizeof(motion::Driver) == 64);
     *this = {};
     if (!file.path || !storage || (uintptr_t(storage) & 3) || !nodes ||
         file.bytes < sizeof(Header) || file.bytes > capacity || nodes > capacity - file.bytes ||
@@ -20,9 +21,10 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
                     fread(storage, 1, file.bytes, f) == file.bytes;
     fclose(f);
     auto& h = *static_cast<Header*>(storage);
-    if (!ok || memcmp(h.magic, "GXQ1", 4) || h.bytes != file.bytes || h.crc != file.crc ||
+    if (!ok || memcmp(h.magic, "GXQ2", 4) || h.bytes != file.bytes || h.crc != file.crc ||
         sizeof(h) + uint64_t(h.groups)*sizeof(GroupState) + uint64_t(h.steps)*sizeof(Step) +
-        uint64_t(h.overrides)*sizeof(Override) != h.bytes) return 0;
+        uint64_t(h.overrides)*sizeof(Override) + uint64_t(h.actions)*sizeof(Action) +
+        uint64_t(h.drivers)*sizeof(motion::Driver) != h.bytes) return 0;
     h.crc = 0;
     if (checksum(storage, h.bytes) != file.crc) return 0;
     groupCount = h.groups;
@@ -30,6 +32,10 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     groups = reinterpret_cast<GroupState*>(&h + 1);
     steps = reinterpret_cast<const Step*>(groups + h.groups);
     overrides = reinterpret_cast<const Override*>(steps + h.steps);
+    actions = reinterpret_cast<const Action*>(overrides + h.overrides);
+    driverCount = h.drivers;
+    drivers = reinterpret_cast<motion::Driver*>(static_cast<uint8_t*>(storage) +
+                                               h.bytes - h.drivers * sizeof(motion::Driver));
     visibility = static_cast<int8_t*>(storage) + h.bytes;
     for (unsigned i = 0; i < h.groups; ++i) {
         const auto& g = groups[i];
@@ -38,8 +44,9 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     for (unsigned i = 0; i < h.steps; ++i) {
         const auto& s = steps[i];
         Lens check{};
-        if (s.flags > 3 || (!s.flags && !s.count) || (s.fade && !(s.flags & 2)) ||
+        if (s.flags > 3 || (!s.flags && !s.count && !s.actions) || (s.fade && !(s.flags & 2)) ||
             s.first > h.overrides || s.count > h.overrides - s.first ||
+            s.action > h.actions || s.actions > h.actions - s.action ||
             ((s.flags & 1) && !s.camera.resolve(nodes, video, check))) return 0;
         float values[32];
         memcpy(values, &s.lights, sizeof(values));
@@ -48,6 +55,13 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     for (unsigned i = 0; i < h.overrides; ++i) {
         const auto& item = overrides[i];
         if (item.node >= nodes || item.value < -1 || item.value > 1) return 0;
+    }
+    for (unsigned i = 0; i < h.actions; ++i) {
+        const auto& a = actions[i].command;
+        if (actions[i].slot >= driverCount || a.flags > 3 || !(a.speed > 0) || a.blend < 0 ||
+            !__builtin_isfinite(a.speed) || !__builtin_isfinite(a.blend) ||
+            !__builtin_isfinite(a.from) || !__builtin_isfinite(a.to) ||
+            !__builtin_isfinite(a.to - a.from)) return 0;
     }
     return (h.bytes + nodes + 3) & ~3u;
 }
@@ -68,39 +82,64 @@ Lighting VenueCues::lightAt(uint32_t sample) const {
     return out;
 }
 
-bool VenueCues::prepare(const Chart& chart, uint32_t sample, const VideoInfo& video, SceneFrame& frame) {
-    if (!groups) return false;
-    if (!initialized || sample < previous) {
-        for (unsigned i = 0; i < groupCount; ++i) groups[i].next = 0;
-        memset(visibility, -1, nodeCount);
-        camera = frame.camera;
-        start = frame.lights;
-        target = nullptr;
-        cursor = 0;
-        initialized = true;
+bool VenueCues::attach(Stage& stage, const Lighting& initial) {
+    base = initial;
+    return stage.attach({this,
+        [](void* context, const Chart&) { static_cast<VenueCues*>(context)->reset(); },
+        [](void* context, const Chart& chart, const Event& event, bool) {
+            auto& cues = *static_cast<VenueCues*>(context);
+            if (cues.valid) cues.valid = cues.dispatch(chart, event);
+        },
+        [](void* context, uint32_t) { return static_cast<VenueCues*>(context)->valid; }
+    }, drivers, driverCount);
+}
+
+void VenueCues::reset() {
+    for (unsigned i = 0; i < groupCount; ++i) groups[i].next = 0;
+    for (unsigned i = 0; i < driverCount; ++i) {
+        drivers[i].current = {};
+        drivers[i].prior = {};
     }
-    previous = sample;
-    while (cursor < chart.cueCount && chart.timeline[cursor].sample <= sample) {
-        const auto& cue = chart.timeline[cursor++];
-        if (cue.id >= groupCount) return false;
-        auto& group = groups[cue.id];
-        if (!group.count) continue;
-        const auto& step = steps[group.first + group.next];
-        if (++group.next == group.count) group.next = 0;
-        if ((step.flags & 1) && !step.camera.resolve(nodeCount, video, camera)) return false;
-        if (step.flags & 2) {
-            // An interrupted fade begins at its exact cue time, even when
-            // several events occur between adjacent display refreshes.
-            start = lightAt(cue.sample);
-            target = &step;
-            since = cue.sample;
-        }
-        for (unsigned i = 0; i < step.count; ++i) {
-            const auto& item = overrides[step.first + i];
-            visibility[item.node] = int8_t(item.value);
-        }
+    memset(visibility, -1, nodeCount);
+    shot = nullptr;
+    start = base;
+    target = nullptr;
+    cursor = 0;
+    valid = true;
+}
+
+bool VenueCues::dispatch(const Chart& chart, const Event& event) {
+    if (cursor == chart.cueCount) return true;
+    const auto& cue = chart.timeline[cursor];
+    const unsigned index = unsigned(&event - chart.events);
+    if (index < cue.event) return true;
+    if (index != cue.event || cue.id >= groupCount) return false;
+    ++cursor;
+    auto& group = groups[cue.id];
+    if (!group.count) return true;
+    const auto& step = steps[group.first + group.next];
+    if (++group.next == group.count) group.next = 0;
+    if (step.flags & 1) shot = &step.camera;
+    if (step.flags & 2) {
+        start = lightAt(event.sample);
+        target = &step;
+        since = event.sample;
     }
-    frame.camera = camera;
+    for (unsigned i = 0; i < step.count; ++i) {
+        const auto& item = overrides[step.first + i];
+        visibility[item.node] = int8_t(item.value);
+    }
+    for (unsigned i = 0; i < step.actions; ++i) {
+        const auto& item = actions[step.action + i];
+        auto& driver = drivers[item.slot];
+        driver.prior = driver.current;
+        driver.current = {item.command, event.sample, float(double(event.tick)*480 / chart.division)};
+    }
+    return true;
+}
+
+bool VenueCues::prepare(uint32_t sample, const VideoInfo& video, SceneFrame& frame) const {
+    if (!valid || (shot && !shot->resolve(nodeCount, video, frame.camera))) return false;
     frame.lights = lightAt(sample);
     frame.visibility = visibility;
     return true;

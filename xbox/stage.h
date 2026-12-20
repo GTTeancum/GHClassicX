@@ -24,6 +24,9 @@ public:
     // Pass events() to Concert. Keep the stage and its three arenas alive
     // across the session and through GPU retirement of the last use.
     StageEvents events(StageEvents cues = {}) { return motion.events(cues); }
+    bool attach(StageEvents cues, const motion::Driver* slots, unsigned count) {
+        return loaded && motion.attach(cues, slots, count);
+    }
     StageLoad load(ScenePart meshes, ScenePart textures, ScenePart animation);
     Materials& materials() { return surfaces; }
     bool beginFrame(unsigned width, unsigned height, uint32_t argb);

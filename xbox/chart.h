@@ -4,7 +4,7 @@
 
 namespace ghx {
 
-// Little endian GXC2 from tools/xbox_cues.py. The arena owns the data for
+// Little endian GXC3 from tools/xbox_cues.py. The arena owns the data for
 // the whole song. All seats and stage consumers share these immutable bytes.
 struct Event {
     uint32_t sample, tick;
@@ -14,7 +14,7 @@ struct Event {
 };
 static_assert(sizeof(Event) == 16);
 
-struct Cue { uint32_t sample, id; };
+struct Cue { uint32_t event, id; };
 struct Chart {
     const Event* events;
     const uint8_t* pool;

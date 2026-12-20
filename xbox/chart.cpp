@@ -19,7 +19,7 @@ bool Chart::bind(const void* data, uint32_t bytes) {
     if (!data || (reinterpret_cast<uintptr_t>(data) & 3) || bytes < sizeof(Header))
         return false;
     const Header& h = *static_cast<const Header*>(data);
-    if (h.magic != 0x32435847u || h.rate != 48000 || h.cues > h.count ||
+    if (h.magic != 0x33435847u || h.rate != 48000 || h.cues > h.count ||
         !h.tracks || !h.division || h.division >= 32768 || !h.count)
         return false;
     bytes -= sizeof(Header);
@@ -30,8 +30,8 @@ bool Chart::bind(const void* data, uint32_t bytes) {
         return false;
     const auto* records = reinterpret_cast<const Event*>(timeline + h.cues);
     for (unsigned i = 0; i < h.cues; ++i)
-        if ((i && timeline[i].sample < timeline[i-1].sample) ||
-            timeline[i].sample > records[h.count-1].sample) return false;
+        if ((i && timeline[i].event <= timeline[i-1].event) ||
+            timeline[i].event >= h.count) return false;
     const auto* strings = reinterpret_cast<const uint8_t*>(records + h.count);
     for (uint32_t i = 0; i < h.count; ++i) {
         const Event& e = records[i];

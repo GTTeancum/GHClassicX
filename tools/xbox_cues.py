@@ -10,11 +10,59 @@ from xbox_highway import CameraBox
 
 
 @dataclass(frozen=True)
+class Switch:
+    """GH1 switch_anim uses 480 units per beat, switch_anim_rt uses milliseconds."""
+    target: bytes
+    start: float
+    end: float
+    loop: bool = False
+    realtime: bool = False
+    scale: float = 1.
+    blend: float = 0.
+
+    def encode(self, slots):
+        if (self.target not in slots or self.blend < 0 or
+                not all(map(isfinite, (self.start, self.end, self.scale, self.blend)))):
+            raise ValueError("invalid animation switch")
+        flags = int(self.loop and self.start != self.end) | (int(self.realtime) << 1)
+        return pack("<I4fI", slots[self.target], self.start, self.end,
+                    abs(self.scale) or 1., self.blend, flags)
+
+
+def animation_switches(command, targets, *, hold=False):
+    """Compile a literal GH1 arena command from the installer's typed DTB nodes."""
+    kind, args = command
+    if (kind != 0x11 or len(args) < 4 or args[0] != (5, "arena") or
+            args[1] not in ((5, "switch_anim"), (5, "switch_anim_rt")) or args[2][0] != 5):
+        raise ValueError("expected literal arena animation switch")
+    names = targets.get(args[2][1].encode("latin-1"))
+    if not names:
+        raise ValueError("unresolved animation target")
+    options = {}
+    for tag, body in args[3:]:
+        if tag != 0x10 or not body or body[0][0] != 5:
+            raise ValueError("invalid animation option")
+        key = body[0][1]
+        size = {"loop": 2, "range": 2, "scale": 1, "blend": 1}.get(key)
+        if (key in options or size != len(body) - 1 or
+                any(k not in (0, 1) or not isfinite(v) for k, v in body[1:])):
+            raise ValueError(f"unsupported animation option {key}")
+        options[key] = tuple(v for _, v in body[1:])
+    if "loop" not in options and "range" not in options:
+        raise ValueError("missing animation range")
+    start, end = options.get("loop", options.get("range"))
+    return tuple(Switch(name, start, start if hold else end, "loop" in options,
+                        args[1][1] == "switch_anim_rt", options.get("scale", (1,))[0],
+                        options.get("blend", (0,))[0]) for name in names)
+
+
+@dataclass(frozen=True)
 class Change:
     camera: CameraBox | None = None
     lights: tuple | None = None
     fade: int = 0  # lighting transition duration in 48 kHz samples
     visibility: tuple = ()  # (motion node name, -1 inherit / 0 hide / 1 show)
+    animations: tuple[Switch, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -53,7 +101,7 @@ def index_chart(data, ids):
     names = {track: text(value) for _, _, track, status, meta, value in EVENT.iter_unpack(events)
              if status == 255 and meta == 3}
     timeline = bytearray()
-    for sample, _, track, status, meta, value in EVENT.iter_unpack(events):
+    for index, (_, _, track, status, meta, value) in enumerate(EVENT.iter_unpack(events)):
         if status == 255 and meta == 1:
             key = names.get(track), 0, text(value)
         elif status >> 4 == 9 and value >> 8:
@@ -61,22 +109,25 @@ def index_chart(data, ids):
         else:
             continue
         if key in ids:
-            timeline.extend(pack("<II", sample, ids[key]))
-    header = HEADER.pack(b"GXC2", division, tracks, rate, count, size, len(timeline) // 8)
+            timeline.extend(pack("<II", index, ids[key]))
+    header = HEADER.pack(b"GXC3", division, tracks, rate, count, size, len(timeline) // 8)
     return header + timeline + data[HEADER.size:]
 
 
-def bank(triggers, nodes, ids):
+def bank(triggers, nodes, ids, drivers=None, tracks=0):
+    drivers = drivers or {}
+    slots = {name: i for i, name in enumerate(drivers)}
+    switches = bytearray()
     groups = [(0, 0)] * len(ids)
     steps, overrides = bytearray(), bytearray()
     for trigger in triggers:
         i = ids[trigger.key()]
         if groups[i][1]:
             raise ValueError("duplicate venue trigger")
-        groups[i] = (len(steps) // 184, len(trigger.steps))
+        groups[i] = (len(steps) // 192, len(trigger.steps))
         for step in trigger.steps:
             flags = int(step.camera is not None) | (int(step.lights is not None) << 1)
-            if not flags and not step.visibility:
+            if not flags and not step.visibility and not step.animations:
                 raise ValueError("empty stage change")
             if not 0 <= step.fade <= 0xffffffff or (step.fade and step.lights is None):
                 raise ValueError("invalid lighting duration")
@@ -89,15 +140,24 @@ def bank(triggers, nodes, ids):
                                                 for v in step.lights):
                     raise ValueError("invalid cue lighting")
                 steps.extend(pack("<32f", *(n for v in step.lights for n in v)))
+            steps.extend(pack("<II", len(switches) // 24, len(step.animations)))
+            for action in step.animations:
+                switches.extend(action.encode(slots))
             for node, showing in step.visibility:
                 if node not in nodes or showing not in (-1, 0, 1):
                     raise ValueError("invalid visibility target")
                 overrides.extend(pack("<Ii", nodes[node], showing))
-    raw = bytearray(pack("<4s5I", b"GXQ1", 0, 0, len(groups), len(steps) // 184, len(overrides) // 8))
+    raw = bytearray(pack("<4s7I", b"GXQ2", 0, 0, len(groups), len(steps) // 192,
+                         len(overrides) // 8, len(switches) // 24, len(slots)))
     for first, count in groups:
         raw.extend(pack("<III", first, count, 0))
     raw.extend(steps)
     raw.extend(overrides)
+    raw.extend(switches)
+    for first, count in drivers.values():
+        if first < 0 or count <= 0 or first + count > tracks:
+            raise ValueError("invalid animation track span")
+        raw.extend(pack("<II56x", first, count))
     pack_into("<I", raw, 4, len(raw))
     pack_into("<I", raw, 8, crc32(raw))
     return bytes(raw)

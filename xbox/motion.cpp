@@ -261,9 +261,24 @@ void composeRotation(const Rotation& r, Transform& result) {
 }
 }
 
+bool Motion::attach(StageEvents events, const Driver* slots, unsigned count) {
+    if (count && !slots) return false;
+    for (unsigned i = 0; i < count; ++i) {
+        const auto& d = slots[i];
+        if (d.first >= trackCount || !d.count || d.count > trackCount - d.first) return false;
+    }
+    venue = events;
+    drivers = slots;
+    driverCount = count;
+    return true;
+}
+
 bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity,
                   Materials& surfaces) {
     nodes = skins = playCount = 0;
+    venue = {};
+    drivers = nullptr;
+    driverCount = trackCount = 0;
     tempo = {};
     sampled = false;
     if (!path || !arena || (uintptr_t(arena) & 3) || (bytes & 3) || bytes < sizeof(Header) ||
@@ -316,6 +331,7 @@ bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena
     nodes = h.nodes;
     skins = h.skins;
     playCount = h.plays;
+    trackCount = h.tracks;
     return true;
 }
 
@@ -381,6 +397,29 @@ void Motion::apply(const Track& track, float frame, float weight) {
     else blend(r.q, q, weight);
 }
 
+namespace {
+constexpr float elapsed(const Run& run, uint32_t sample, float beatFrame) {
+    if (run.action.flags & 2) return float(sample - run.sample) / 48.f;
+    return beatFrame > run.beatFrame ? beatFrame - run.beatFrame : 0.f;
+}
+
+constexpr float switchedFrame(const Switch& action, float time) {
+    const float span = action.to - action.from;
+    if (!span) return action.from;
+    const float duration = span < 0 ? -span : span;
+    float progress = time * action.speed;
+    if (progress >= duration) {
+        if (!(action.flags & 1)) return action.to;
+        progress = fmodf(progress, duration);
+    }
+    return action.from + (span < 0 ? -progress : progress);
+}
+static_assert(switchedFrame({8, 2, 2, 0, 0}, 1) == 6 &&
+              switchedFrame({8, 2, 2, 0, 0}, 4) == 2 &&
+              switchedFrame({5, 5, 1, 0, 1}, 30) == 5 &&
+              elapsed({{0, 1, 1, 0, 2}, 4800, 0}, 9600, 0) == 100);
+}
+
 bool Motion::sample(uint32_t at) {
     if (!nodes) return false;
     if (sampled && at == previous) return true;
@@ -415,6 +454,27 @@ bool Motion::sample(uint32_t at) {
         if (!__builtin_isfinite(frame)) return false;
         for (unsigned j = 0; j < play.count; ++j) apply(tracks[play.first + j], frame, weight);
     }
+    if (driverCount) {
+        if (!tempo.division || at < tempo.anchor) return false;
+        const float beatFrame = tempo.frame(at);
+        for (unsigned i = 0; i < driverCount; ++i) {
+            const auto& d = drivers[i];
+            const auto& run = d.current;
+            if (!run.action.speed) continue;
+            if (at < run.sample) return false;
+            const float time = elapsed(run, at, beatFrame);
+            const float weight = time < run.action.blend ? time / run.action.blend : 1.f;
+            if (weight < 1 && d.prior.action.speed) {
+                const float old = switchedFrame(d.prior.action, elapsed(d.prior, at, beatFrame));
+                if (!__builtin_isfinite(old)) return false;
+                for (unsigned j = 0; j < d.count; ++j) apply(tracks[d.first+j], old, 1);
+            }
+            if (!weight) continue;
+            const float frame = switchedFrame(run.action, time);
+            if (!__builtin_isfinite(frame)) return false;
+            for (unsigned j = 0; j < d.count; ++j) apply(tracks[d.first+j], frame, weight);
+        }
+    }
     for (unsigned i = 0; i < nodes; ++i)
         if (rotations[i].changed) composeRotation(rotations[i], local[i]);
     for (unsigned i = 0; i < passCount; ++i) {
@@ -435,6 +495,7 @@ StageEvents Motion::events(StageEvents cues) {
             m.sampled = false;
             m.tempo = {};
             m.tempo.division = chart.division;
+            if (m.venue.reset) m.venue.reset(m.venue.context, chart);
             const auto& d = m.downstream;
             if (d.reset) d.reset(d.context, chart);
         },
@@ -449,13 +510,15 @@ StageEvents Motion::events(StageEvents cues) {
                     m.sampled = false;
                 }
             }
+            if (m.venue.event) m.venue.event(m.venue.context, chart, event, restoring);
             const auto& d = m.downstream;
             if (d.event) d.event(d.context, chart, event, restoring);
         },
         [](void* context, uint32_t at) {
             auto& m = *static_cast<Motion*>(context);
             const auto& d = m.downstream;
-            return m.sample(at) && (!d.advance || d.advance(d.context, at));
+            return (!m.venue.advance || m.venue.advance(m.venue.context, at)) &&
+                   m.sample(at) && (!d.advance || d.advance(d.context, at));
         }};
 }
 } // namespace ghx

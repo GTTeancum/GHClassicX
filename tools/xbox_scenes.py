@@ -24,6 +24,7 @@ class Scene:
     layout: bytes
     fonts: tuple = ()
     triggers: tuple = ()
+    drivers: dict | None = None
 
 
 def word(data, at):
@@ -59,7 +60,7 @@ class Scenes:
                 raise ValueError("invalid scene lighting")
             if len(s.nodes) != word(s.motion, 8) or set(s.nodes.values()) != set(range(len(s.nodes))):
                 raise ValueError("motion node table mismatch")
-            if not s.players and s.triggers:
+            if not s.players and (s.triggers or s.drivers):
                 raise ValueError("chart triggers require a gameplay scene")
             raw = bytearray(pack("<4s7I", b"GXS2", 0, 0, s.id, 0, s.players, len(s.fonts), s.clear))
             raw.extend(s.camera.encode(s.nodes))
@@ -73,8 +74,8 @@ class Scenes:
                         len(s.layout) != 16 + 1108 * s.players):
                     raise ValueError("invalid gameplay layout")
                 raw.extend(add_bank(packs, b"GXH1", s.layout, 12))
-                cues = bank(s.triggers, s.nodes, ids)
-                raw.extend(add_bank(packs, b"GXQ1", cues, 8))
+                cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16))
+                raw.extend(add_bank(packs, b"GXQ2", cues, 8))
                 seats.add(s.players)
                 scratch = placements * 36 + len(cues) + ((len(s.nodes) + 3) & ~3)
             elif not s.layout and not s.fonts:

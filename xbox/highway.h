@@ -14,25 +14,33 @@ struct Overlay { Group group; CameraBox camera; };
 class VenueCues {
 public:
     unsigned load(Extent file, void* storage, unsigned capacity, unsigned nodes, const VideoInfo& video);
-    bool prepare(const Chart& chart, uint32_t sample, const VideoInfo& video, SceneFrame& frame);
+    bool attach(Stage& stage, const Lighting& initial);
+    bool prepare(uint32_t sample, const VideoInfo& video, SceneFrame& frame) const;
 private:
     struct GroupState { uint32_t first, count, next; };
     struct Step {
         uint32_t flags, fade, first, count;
         CameraBox camera;
         Lighting lights;
+        uint32_t action, actions;
     };
     struct Override { uint32_t node; int32_t value; };
+    struct Action { uint32_t slot; motion::Switch command; };
+    const Action* actions = nullptr;
+    motion::Driver* drivers = nullptr;
+    unsigned driverCount = 0;
     GroupState* groups = nullptr;
     const Step* steps = nullptr;
     const Override* overrides = nullptr;
     int8_t* visibility = nullptr;
     unsigned groupCount = 0, nodeCount = 0, cursor = 0;
-    uint32_t previous = 0, since = 0;
-    bool initialized = false;
-    Lens camera{};
-    Lighting start{};
+    uint32_t since = 0;
+    bool valid = false;
+    const CameraBox* shot = nullptr;
+    Lighting base{}, start{};
     const Step* target = nullptr;
+    void reset();
+    bool dispatch(const Chart& chart, const Event& event);
     Lighting lightAt(uint32_t sample) const;
 };
 struct Layout {

@@ -260,6 +260,11 @@ class SceneTests(unittest.TestCase):
         rig = Rig(source, section=b"top")
         with self.assertRaisesRegex(ValueError, "unresolved animation"):
             rig.section_tracks(b"top")
+        switched = rig.banks(switched=[b"move", b"pulse"], scripted=[b"skip"],
+                             overrides={b"base": (Material(),)})
+        self.assertEqual(switched.drivers, {b"move": (0, 1), b"pulse": (1, 1)})
+        header = MOTION_HEADER.unpack_from(switched.motion)
+        self.assertEqual((header[4:6], header[8:]), ((2, 0), (1, 0)))
         data = rig.banks(section_clock=clock, scripted=[b"skip"],
                          overrides={b"base": (Material(),)}).motion
         header = MOTION_HEADER.unpack_from(data)

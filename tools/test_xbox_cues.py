@@ -5,8 +5,8 @@ from types import SimpleNamespace
 from unittest import TestCase, main
 from zlib import crc32
 
-from xbox_charts import compile_chart
-from xbox_cues import Change, Trigger, bank, cue_ids, index_chart
+from xbox_charts import EVENT, compile_chart
+from xbox_cues import Change, Switch, Trigger, animation_switches, bank, cue_ids, index_chart
 from xbox_highway import CameraBox
 
 
@@ -37,25 +37,62 @@ class VenueTest(TestCase):
         src = compile_chart(midi())
         data = index_chart(src, self.ids)
         self.assertEqual(self.ids, cue_ids(reversed(self.scenes)))
-        self.assertEqual(data[:4], b"GXC2")
+        self.assertEqual(data[:4], b"GXC3")
         self.assertEqual(unpack_from("<I", data, 20), (3,))
         # Equal-tick events stay ordered, velocity zero is a release, and
         # the second beat runs at twice the tempo of the first.
-        self.assertEqual(unpack_from("<6I", data, 24), (24000, 0, 24000, 1, 36000, 1))
+        timeline = unpack_from("<6I", data, 24)
+        indices = timeline[::2]
+        self.assertEqual(indices, tuple(sorted(set(indices))))
+        self.assertEqual(timeline[1::2], (0, 1, 1))
+        self.assertEqual([EVENT.unpack_from(data, 48 + i * EVENT.size)[0] for i in indices],
+                         [24000, 24000, 36000])
         self.assertEqual(data[48:], src[24:])
         self.assertEqual(index_chart(src, {})[4:], src[4:])
 
     def test_venue_steps(self):
         raw = bytearray(bank((self.key,), self.nodes, self.ids))
-        tag, size, crc, groups, steps, overrides = unpack_from("<4s5I", raw)
-        self.assertEqual((tag, size, groups, steps, overrides), (b"GXQ1", len(raw), 2, 2, 2))
+        tag, size, crc, groups, steps, overrides, actions, slots = unpack_from("<4s7I", raw)
+        self.assertEqual((tag, size, groups, steps, overrides, actions, slots),
+                         (b"GXQ2", len(raw), 2, 2, 2, 0, 0))
         raw[8:12] = bytes(4)
         self.assertEqual(crc32(raw), crc)
-        self.assertEqual(unpack_from("<6I", raw, 24), (0, 0, 0, 0, 2, 0))
-        self.assertEqual(unpack_from("<4I", raw, 48), (2, 4800, 0, 1))
-        self.assertEqual(unpack_from("<IiIi", raw, 48 + 2 * 184), (1, 0, 1, -1))
+        self.assertEqual(unpack_from("<6I", raw, 32), (0, 0, 0, 0, 2, 0))
+        self.assertEqual(unpack_from("<4I", raw, 56), (2, 4800, 0, 1))
+        self.assertEqual(unpack_from("<IiIi", raw, 56 + 2 * 192), (1, 0, 1, -1))
         camera = bank((self.verse,), self.nodes, self.ids)
-        self.assertEqual(unpack_from("<5I", camera, 48), (1, 0, 0, 0, 0))
+        self.assertEqual(unpack_from("<5I", camera, 56), (1, 0, 0, 0, 0))
+
+    def test_literal_switch(self):
+        targets = {b"pair": (b"left", b"right")}
+        args = [(5, "arena"), (5, "switch_anim_rt"), (5, "pair"),
+                (0x10, [(5, "loop"), (0, 20), (0, 0)]),
+                (0x10, [(5, "scale"), (1, .5)]), (0x10, [(5, "blend"), (0, 4)])]
+        self.assertEqual(animation_switches((0x11, args), targets),
+                         tuple(Switch(name, 20, 0, True, True, .5, 4) for name in targets[b"pair"]))
+        args[1] = (5, "switch_anim")
+        self.assertEqual(animation_switches((0x11, args), targets, hold=True)[0],
+                         Switch(b"left", 20, 20, True, False, .5, 4))
+        args[3] = (0x10, [(5, "range"), (2, "variable"), (0, 10)])
+        with self.assertRaisesRegex(ValueError, "unsupported"):
+            animation_switches((0x11, args), targets)
+
+    def test_animation_only(self):
+        change = Change(animations=(Switch(b"move", 480, 0, True, True, -2, .5),
+                                    Switch(b"sign", 3, 3, True, scale=0)))
+        triggers = (Trigger("TRIGGERS", 48, (change,)),)
+        drivers = {b"sign": (1, 2), b"move": (3, 1)}
+        raw = bank(triggers, self.nodes, self.ids, drivers, 4)
+        self.assertEqual(unpack_from("<2I", raw, 24), (2, 2))
+        at = 56 + 192
+        self.assertEqual(unpack_from("<2I", raw, at - 8), (0, 2))
+        self.assertEqual(unpack_from("<I4fI", raw, at), (1, 480, 0, 2, .5, 3))
+        self.assertEqual(unpack_from("<I4fI", raw, at + 24), (0, 3, 3, 1, 0, 0))
+        self.assertEqual(raw[at + 48:], pack("<II56xII56x", 1, 2, 3, 1))
+        with self.assertRaisesRegex(ValueError, "track span"):
+            bank(triggers, self.nodes, self.ids, drivers, 3)
+        with self.assertRaisesRegex(ValueError, "animation switch"):
+            bank(triggers, self.nodes, self.ids)
 
     def test_bad_assignment(self):
         with self.assertRaisesRegex(ValueError, "duplicate"):

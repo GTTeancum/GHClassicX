@@ -36,6 +36,19 @@ struct Play {
     uint32_t begin, end, fadeIn, fadeOut, first, count, clock, offset, filters;
 };
 struct Clock { uint32_t offset, points; };
+struct Switch {
+    float from, to, speed, blend;
+    uint32_t flags; // 1 loops, 2 uses milliseconds
+};
+struct Run {
+    Switch action;
+    uint32_t sample;
+    float beatFrame;
+};
+struct Driver {
+    uint32_t first, count;
+    Run current, prior;
+};
 struct Rotation {
     float q[4], scale[3];
     uint32_t changed;
@@ -49,6 +62,7 @@ public:
               Materials& surfaces);
     bool sample(uint32_t songSample);
     StageEvents events(StageEvents cues = {});
+    bool attach(StageEvents events, const motion::Driver* slots, unsigned count);
     void view(View& v) const { v.world = world; v.nodeCount = nodes; }
     const Palette* palettes() const { return palette; }
     unsigned skinCount() const { return skins; }
@@ -72,6 +86,9 @@ private:
     bool sampled = false;
     motion::VenueTempo tempo{};
     StageEvents downstream{};
+    StageEvents venue{};
+    const motion::Driver* drivers = nullptr;
+    unsigned driverCount = 0, trackCount = 0;
     void apply(const motion::Track& track, float frame, float weight);
 };
 } // namespace ghx

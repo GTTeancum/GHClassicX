@@ -544,7 +544,8 @@ class Rig:
         return tuple(order), tuple(spans)
 
     def banks(self, order=None, clips=(), plays=(), overrides=None, external=None, tables=None,
-              templates=None, animated=(), lighting=None, section_clock=None, scripted=(), bases=None):
+              templates=None, animated=(), lighting=None, section_clock=None, scripted=(), bases=None,
+              switched=()):
         """Expand selected roots in order, or all ungrouped GH2 drawables.
 
         GH1 sections follow the active chart unless supplied a fixed clock.
@@ -607,13 +608,30 @@ class Rig:
         # Secondary passes may be referenced directly by their authored name.
         clips = [tuple(clip) for clip in clips]
         plays = list(plays)
+        switched = tuple(dict.fromkeys(switched))
         if self.section is not None or section_clock is not None:
             clock = tuple(section_clock) if section_clock is not None else None
             drivers = []
-            for filters, channels in self.section_tracks(self.section, scripted, bases):
+            for filters, channels in self.section_tracks(self.section, set(scripted).union(switched), bases):
                 drivers.append(Play(len(clips), clock, filters=filters))
                 clips.append(channels)
             plays = drivers + plays
+        # switch_anim supplies its own frame after the target's filters.
+        # Keep these tracks outside automatic plays until the first cue.
+        ranges = {}
+        first = sum(map(len, clips))
+        for name in switched:
+            if (b"TransAnim", name) in self.source.objects:
+                channels = self.animation(name, driven=True)[0]
+            elif (b"MatAnim", name) in self.source.objects:
+                channels = self.material_animation(name, (bases or {}).get(name), driven=True)
+            else:
+                raise ValueError(f"unresolved switch_anim target {name!r}")
+            if not channels:
+                raise ValueError(f"empty switched animation {name!r}")
+            ranges[name] = first, len(channels)
+            clips.append(channels)
+            first += len(channels)
         keyed = list(animated)
         for clip in clips:
             for channel in clip:
@@ -638,7 +656,7 @@ class Rig:
                 channels.append(channel)
             resolved.append(channels)
         anim = motion(self.parents, self.rest, self.skins, resolved, plays, len(passes), len(images))
-        return Banks(geo, tex, anim, groups, images, chains)
+        return Banks(geo, tex, anim, groups, images, chains, ranges)
 
 
 @dataclass
@@ -649,3 +667,4 @@ class Banks:
     groups: dict
     images: dict
     materials: dict
+    drivers: dict
