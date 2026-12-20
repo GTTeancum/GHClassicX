@@ -1,6 +1,7 @@
 """Resolve venue triggers once, preserving chart order at equal sample times."""
 
 from dataclasses import dataclass, replace
+from fractions import Fraction
 from math import isfinite
 from struct import pack, pack_into, unpack_from
 from zlib import crc32
@@ -8,7 +9,7 @@ from zlib import crc32
 from xbox_charts import HEADER, EVENT
 from xbox_dtb import Config
 from xbox_highway import CameraBox
-from xbox_motion import FrameFilter
+from xbox_motion import BeatClock, FrameFilter
 
 
 @dataclass(frozen=True)
@@ -105,14 +106,20 @@ class Trigger:
     event: str | int  # exact MIDI text or note-on pitch
     steps: tuple[Change, ...]  # successive triggers cycle through these steps
     parallel: tuple[Change, ...] = ()  # independently cycling script on the same event
+    delay: Fraction = Fraction(0)  # GH1 ticks, 480 per quarter note
+    period: int = 1
+    phase: int = 0
 
     def key(self):
         if not self.track or not self.steps:
             raise ValueError("empty venue trigger")
+        if self.delay < 0 or not 0 <= self.phase < self.period:
+            raise ValueError("invalid venue schedule")
+        schedule = (self.delay, self.period, self.phase) if self.delay or self.period != 1 else ()
         if type(self.event) is int and 0 <= self.event <= 127:
-            return self.track.encode("ascii"), 1, bytes([self.event])
+            return (self.track.encode("ascii"), 1, bytes([self.event])) + schedule
         if isinstance(self.event, str) and self.event:
-            return self.track.encode("ascii"), 0, self.event.encode("ascii")
+            return (self.track.encode("ascii"), 0, self.event.encode("ascii")) + schedule
         raise ValueError("expected MIDI text or note pitch")
 
 
@@ -177,7 +184,7 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
                 return not condition(value[1], variables)
         raise ValueError("dynamic venue condition")
 
-    def expand(name, values, stack):
+    def expand(name, values, stack, delay):
         if name in stack or len(stack) >= 64:
             raise ValueError(f"recursive venue call {name}")
         variables = {}
@@ -196,15 +203,15 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
             body = handlers[name]
         else:
             raise ValueError(f"unresolved venue call {name}")
-        yield from statements(body, variables, stack + (name,))
+        yield from statements(body, variables, stack + (name,), delay)
 
-    def statements(body, variables, stack):
+    def statements(body, variables, stack, delay):
         name = stack[-1]
         for tag, cmd in body:
             if tag != 0x11 or not cmd:
                 raise ValueError(f"unsupported venue statement in {name}")
             if cmd[0] == (5, "do"):
-                yield from statements(cmd[1:], variables, stack)
+                yield from statements(cmd[1:], variables, stack, delay)
                 continue
             if cmd[0] in ((5, "if"), (5, "unless"), (5, "if_else")):
                 if len(cmd) < 3 or (cmd[0][1] == "if_else" and len(cmd) != 4):
@@ -214,31 +221,42 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
                     branch = (cmd[2] if take else cmd[3],)
                 else:
                     branch = cmd[2:] if take != (cmd[0][1] == "unless") else ()
-                yield from statements(branch, variables, stack)
+                yield from statements(branch, variables, stack, delay)
+                continue
+            if (len(cmd) >= 2 and cmd[0] in ((5, "arena"), (5, "game")) and
+                    cmd[1] == (5, "delay_task")):
+                if len(cmd) < 4:
+                    raise ValueError("empty delay_task")
+                kind, ticks = resolve(cmd[2], variables)
+                if kind not in (0, 1) or not isfinite(ticks) or ticks < 0:
+                    raise ValueError("invalid delay_task duration")
+                yield from statements(cmd[3:], variables, stack, delay + Fraction(ticks))
                 continue
             args = [resolve(node, variables) for node in cmd]
             if args[0][0] != 5:
                 raise ValueError(f"dynamic venue command in {name}")
             if args[0] == (5, "animate_to") or (args[0] in ((5, "arena"), (5, "game"))
                                                 and len(args) >= 2 and args[1] == (5, "anim_task")):
-                yield from animation_task(args, targets)
+                for action in animation_task(args, targets):
+                    yield delay, action
                 continue
             if len(args) == 3 and args[1] == (5, "set_showing"):
                 target = args[0][1].removeprefix("arena::").encode("latin-1")
                 if nodes is None or target not in nodes:
                     raise ValueError(f"unresolved visibility target {target!r}")
-                yield target, int(condition(args[2], variables))
+                yield delay, (target, int(condition(args[2], variables)))
                 continue
             if args[0] in ((5, "arena"), (5, "game")):
                 if len(args) < 2 or args[1][0] != 5:
                     raise ValueError(f"invalid venue command in {name}")
                 if args[1][1] in ("switch_anim", "switch_anim_rt"):
-                    yield from animation_switches((tag, args), targets)
+                    for action in animation_switches((tag, args), targets):
+                        yield delay, action
                     continue
                 if args[0] == (5, "game"):
                     raise ValueError(f"unsupported game command in {name}")
                 args = args[1:]
-            yield from expand(args[0][1], args[1:], stack)
+            yield from expand(args[0][1], args[1:], stack, delay)
 
     triggers = []
     automatic = bindings is None
@@ -247,20 +265,31 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
     for (track, event), sequence in bindings.items():
         if isinstance(sequence, str):
             sequence = (sequence,)
-        steps = []
-        for name in sequence:
-            actions = tuple(expand(name, (), ()))
-            if not actions:
-                if automatic:
-                    continue
+        sequence = tuple(sequence)
+        if not sequence:
+            raise ValueError("empty venue trigger")
+        schedules = {}
+        for phase, name in enumerate(sequence):
+            batches = {}
+            for delay, action in expand(name, (), (), Fraction(0)):
+                batches.setdefault(delay, []).append(action)
+            if not batches and not automatic:
                 raise ValueError(f"empty animation handler {name}")
-            steps.append(Change(animations=tuple(a for a in actions if isinstance(a, Switch)),
-                                visibility=tuple(a for a in actions if not isinstance(a, Switch))))
-        if automatic and not steps:
-            continue
-        trigger = Trigger(track, event, tuple(steps))
+            for delay, actions in batches.items():
+                step = Change(animations=tuple(a for a in actions if isinstance(a, Switch)),
+                              visibility=tuple(a for a in actions if not isinstance(a, Switch)))
+                schedules.setdefault(delay, {})[phase] = step
+        for delay, phases in schedules.items():
+            if len(phases) == len(sequence):
+                triggers.append(Trigger(track, event, tuple(phases.values()), delay=delay))
+            else:
+                # Only some occurrences schedule this action. Select them
+                # offline so the runtime never has to advance empty steps.
+                for phase, step in phases.items():
+                    triggers.append(Trigger(track, event, (step,), delay=delay,
+                                            period=len(sequence), phase=phase))
+    for trigger in triggers:
         trigger.key()
-        triggers.append(trigger)
     return tuple(triggers)
 
 
@@ -288,7 +317,7 @@ def cue_ids(scenes):
     return {key: i for i, key in enumerate(sorted(keys))}
 
 
-def index_chart(data, ids):
+def index_chart(data, ids, *, extra_bytes=None):
     # The catalog has already checked the GXC1 event and payload bounds.
     tag, division, tracks, rate, count, size, reserved = HEADER.unpack_from(data)
     if tag != b"GXC1" or reserved:
@@ -302,8 +331,22 @@ def index_chart(data, ids):
 
     names = {track: text(value) for _, _, track, status, meta, value in EVENT.iter_unpack(events)
              if status == 255 and meta == 3}
-    timeline = bytearray()
-    for index, (_, _, track, status, meta, value) in enumerate(EVENT.iter_unpack(events)):
+    schedules = {}
+    for key, group in ids.items():
+        if len(key) > 3:
+            schedules.setdefault(key[:3], []).append((*key[3:], group))
+    occurrences, immediate, pending = {}, {}, []
+    last_tick = EVENT.unpack_from(events, (count - 1)*EVENT.size)[1] if count else 0
+    if schedules:
+        last_tick = next((tick for _, tick, track, status, meta, value in EVENT.iter_unpack(events)
+                          if status == 255 and meta == 1 and names.get(track) == b"EVENTS"
+                          and text(value) in (b"end", b"[end]")), last_tick)
+    # The original event data and lane workspace have already been budgeted.
+    # An inserted event adds its own timeline entry and length-prefixed frame.
+    remaining = extra_bytes
+    if remaining is not None and remaining < 0:
+        raise ValueError("chart exceeds gameplay arena")
+    for index, (_, tick, track, status, meta, value) in enumerate(EVENT.iter_unpack(events)):
         if status == 255 and meta == 1:
             key = names.get(track), 0, text(value)
         elif status >> 4 == 9 and value >> 8:
@@ -311,9 +354,64 @@ def index_chart(data, ids):
         else:
             continue
         if key in ids:
-            timeline.extend(pack("<II", index, ids[key]))
+            immediate[index] = ids[key]
+            if remaining is not None:
+                remaining -= 8
+                if remaining < 0:
+                    raise ValueError("venue timeline exceeds gameplay arena")
+        if key in schedules:
+            occurrence = occurrences.get(key, 0)
+            occurrences[key] = occurrence + 1
+            for delay, period, phase, group in schedules[key]:
+                if occurrence % period != phase:
+                    continue
+                due = tick + Fraction(delay) * division / 480
+                if due <= last_tick:
+                    if remaining is not None:
+                        remaining -= 8 + EVENT.size + 8
+                        if remaining < 0:
+                            raise ValueError("delayed venue tasks exceed gameplay arena")
+                    pending.append((due, index, group))
+    if pending:
+        return scheduled_chart(data, events, immediate, pending)
+    timeline = bytearray()
+    for index, group in immediate.items():
+        timeline.extend(pack("<II", index, group))
     header = HEADER.pack(b"GXC3", division, tracks, rate, count, size, len(timeline) // 8)
     return header + timeline + data[HEADER.size:]
+
+
+def scheduled_chart(data, events, immediate, pending):
+    """Merge tasks at their exact musical positions before rounding to samples."""
+    clock = BeatClock(data)
+    _, division, tracks, rate, count, _, _ = HEADER.unpack_from(data)
+    records, timeline = bytearray(), bytearray()
+    pool = bytearray(data[HEADER.size + len(events):])
+    # Earlier registrations win ties. Zero-delay sparse actions follow
+    # their own source event, before subsequent events at that tick.
+    pending.sort(key=lambda item: item[:2])
+    tasks = iter(pending)
+    task = next(tasks, None)
+    for index in range(count + 1):
+        tick = EVENT.unpack_from(events, index*EVENT.size)[1] if index < count else 1 << 32
+        while task and task[:2] < (tick, index):
+            due, _, group = task
+            timeline.extend(pack("<II", len(records) // EVENT.size, group))
+            # Sequencer-specific meta event. Keep fractional positions in
+            # GH1 frame units even when the song uses a different PPQ.
+            records.extend(EVENT.pack(clock.sample(due), int(due), 0, 255, 127, len(pool)))
+            pool.extend(pack("<If", 4, float(due * 480 / division)))
+            task = next(tasks, None)
+        if index == count:
+            break
+        if index in immediate:
+            timeline.extend(pack("<II", len(records) // EVENT.size, immediate[index]))
+        records.extend(events[index*EVENT.size:(index+1)*EVENT.size])
+    if task:
+        raise ValueError("unmerged venue task")
+    header = HEADER.pack(b"GXC3", division, tracks, rate, count + len(pending),
+                         len(pool), len(timeline) // 8)
+    return header + timeline + records + pool
 
 
 def bank(triggers, nodes, ids, drivers=None, tracks=0):

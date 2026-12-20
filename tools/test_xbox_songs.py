@@ -108,9 +108,16 @@ class SongTest(TestCase):
             self.assertEqual(fields[6::9], [2 * ALIGN, 4 * ALIGN, 5 * ALIGN])
             fallback = Song("gh2", "sample", "Sample", "", song.chart, song.solo)
             packs = Pack()
-            fields, _, _ = arrangements(fallback, packs, {})
+            fields, peak, placements = arrangements(fallback, packs, {})
             self.assertEqual(len(packs.items), 2)
             self.assertEqual(fields, fields[:9] * 3)
+            # One half-beat task, shared across the three arrangements.
+            delayed = {(b"PART GUITAR", 1, bytes([60]), 240, 1, 0): 0}
+            scheduled = Pack()
+            _, expanded, items = arrangements(fallback, scheduled, {}, delayed)
+            self.assertEqual((expanded, items), (peak + 32, placements))
+            self.assertEqual(len(scheduled.items), 2)
+            self.assertEqual(len(scheduled.items[0][1]), len(packs.items[0][1]) + 32)
             invalid = Song("gh2", "sample", "Sample", "", song.chart, song.solo, preview=(0, 2))
             with self.assertRaisesRegex(ValueError, "preview outside"):
                 arrangements(invalid, Pack(), {})

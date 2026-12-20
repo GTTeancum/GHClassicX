@@ -5,7 +5,7 @@ from types import SimpleNamespace
 from unittest import TestCase, main
 from zlib import crc32
 
-from xbox_charts import EVENT, compile_chart
+from xbox_charts import EVENT, HEADER, compile_chart
 from xbox_cues import (Change, Switch, Trigger, animation_switches, bank, combine_triggers,
                        cue_ids, index_chart, venue_triggers)
 from xbox_highway import CameraBox
@@ -50,6 +50,57 @@ class VenueTest(TestCase):
                          [24000, 24000, 36000])
         self.assertEqual(data[48:], src[24:])
         self.assertEqual(index_chart(src, {})[4:], src[4:])
+
+    def test_delayed_commands_across_tempo(self):
+        # Begin at tick zero. The tempo doubles after the first 480 GH1 frames.
+        chart = compile_chart(midi().replace(b"\x60\xff\x01", b"\0\xff\x01"))
+        move = (0x11, [(5, "animate_to"), (5, "arena"), (5, "m"), (0, 10), (0, 60)])
+        show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
+        nested = (0x11, [(5, "arena"), (5, "delay_task"), (1, 119.5), show])
+        delayed = (0x11, [(5, "arena"), (5, "delay_task"), (2, "wait"), move, nested])
+        script = [(0x11, [(5, "func"), (5, "later"), (0x10, [(2, "wait")]), delayed]),
+                  (0x11, [(5, "arena"), (5, "add_handlers"), (0x10, [(5, "verse"), show,
+                           (0x11, [(5, "later"), (1, 600.5)])])])]
+        triggers = venue_triggers(script, None, {b"m": (b"m",)}, nodes={b"sign": 0})
+        self.assertEqual([t.delay for t in triggers], [0, 600.5, 720])
+        ids = cue_ids([SimpleNamespace(triggers=triggers + (self.key,))])
+        indexed = index_chart(chart, ids)
+        _, _, _, _, count, size, cues = HEADER.unpack_from(indexed)
+        self.assertEqual((count, size, cues), (HEADER.unpack_from(chart)[4] + 2,
+                                               HEADER.unpack_from(chart)[5] + 16, 5))
+        start = HEADER.size + cues*8
+        pool = start + count*EVENT.size
+        records = list(EVENT.iter_unpack(indexed[start:pool]))
+        events = [records[unpack_from("<I", indexed, HEADER.size + i*8)[0]] for i in range(cues)]
+        self.assertEqual([e[:2] for e in events],
+                         [(0, 0), (24000, 96), (27013, 120), (30000, 144), (36000, 192)])
+        for e, frame in zip(events[2:4], (600.5, 720)):
+            self.assertEqual(e[2:5], (0, 255, 127))
+            self.assertEqual(unpack_from("<If", indexed, pool + e[5]), (4, frame))
+        self.assertEqual(b"".join(EVENT.pack(*e) for e in records if e[4] != 127)
+                         + indexed[pool:pool+size-16], chart[HEADER.size:])
+        delayed[1][2] = (0, -1)
+        with self.assertRaisesRegex(ValueError, "delay_task"):
+            venue_triggers(script, None, {b"m": (b"m",)}, nodes={b"sign": 0})
+
+    def test_delayed_cycle_and_ties(self):
+        show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
+        script = [(0x11, [(5, "func"), (5, "later"),
+                          (0x11, [(5, "arena"), (5, "delay_task"), (0, 480), show])]),
+                  (0x11, [(5, "func"), (5, "now"), show])]
+        triggers = venue_triggers(script, {("TRIGGERS", 48): ("later", "now")}, {},
+                                  nodes={b"sign": 0})
+        ids = cue_ids([SimpleNamespace(triggers=triggers + (self.key,))])
+        indexed = index_chart(compile_chart(midi()), ids)
+        self.assertEqual(HEADER.unpack_from(indexed)[6], 4)
+        entries = unpack_from("<8I", indexed, HEADER.size)
+        self.assertEqual(entries[1::2], tuple(ids[t.key()] for t in
+                         (self.key, triggers[0], self.key, triggers[1])))
+        self.assertEqual([EVENT.unpack_from(indexed, 56 + i*EVENT.size)[0]
+                          for i in entries[::2]], [24000, 36000, 36000, 36000])
+        self.assertEqual(index_chart(compile_chart(midi()), ids, extra_bytes=80), indexed)
+        with self.assertRaisesRegex(ValueError, "gameplay arena"):
+            index_chart(compile_chart(midi()), ids, extra_bytes=79)
 
     def test_automatic_gh1_cues(self):
         def track(name, events=b""):

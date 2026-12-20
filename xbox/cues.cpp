@@ -119,10 +119,18 @@ bool VenueCues::dispatch(const Chart& chart, const Event& event) {
     if (index < cue.event) return true;
     if (index != cue.event || cue.id >= groupCount) return false;
     ++cursor;
-    return apply(groups[2*cue.id], chart, event) && apply(groups[2*cue.id+1], chart, event);
+    float frame = float(double(event.tick)*480 / chart.division);
+    if (event.status == 0xff && event.meta == 0x7f) {
+        uint32_t length;
+        const auto* payload = chart.payload(event, length);
+        if (length != sizeof(frame)) return false;
+        memcpy(&frame, payload, sizeof(frame));
+        if (!__builtin_isfinite(frame) || frame < 0) return false;
+    }
+    return apply(groups[2*cue.id], frame, event) && apply(groups[2*cue.id+1], frame, event);
 }
 
-bool VenueCues::apply(GroupState& group, const Chart& chart, const Event& event) {
+bool VenueCues::apply(GroupState& group, float frame, const Event& event) {
     if (!group.count) return true;
     const auto& step = steps[group.first + group.next];
     if (++group.next == group.count) group.next = 0;
@@ -139,7 +147,7 @@ bool VenueCues::apply(GroupState& group, const Chart& chart, const Event& event)
     for (unsigned i = 0; i < step.actions; ++i) {
         const auto& item = actions[step.action + i];
         auto& driver = drivers[item.slot];
-        if (!driver.start(item.command, event.sample, float(double(event.tick)*480 / chart.division)))
+        if (!driver.start(item.command, event.sample, frame))
             return false;
     }
     return true;

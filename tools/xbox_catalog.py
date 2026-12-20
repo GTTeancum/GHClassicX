@@ -234,7 +234,7 @@ def arrangements(song, packs, audio_tails, triggers=None):
         if chart not in charts:
             data = private(chart).read_bytes()
             lanes, end, peak, items = chart_info(data)
-            indexed = index_chart(data, triggers or {})
+            indexed = index_chart(data, triggers or {}, extra_bytes=(2 << 20) - peak)
             charts[chart] = (lanes, end, peak + len(indexed) - len(data), items,
                              packs.add("GXC3", BytesIO(indexed)))
         lanes, end, _, _, source = charts[chart]
