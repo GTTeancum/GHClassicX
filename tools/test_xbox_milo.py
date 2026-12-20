@@ -12,6 +12,8 @@ from xbox_motion import (MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY
                          UV_CENTER, UV_ROTATE_CENTER, UV_ROTATE_ORIGIN,
                          FILTER, CLOCK, FrameFilter, BeatClock, PATH, HEADER as MOTION_HEADER)
 from xbox_charts import HEADER as CHART, EVENT, RATE
+from xbox_highway import CameraBox, TrackLayout, roles
+from xbox_scenes import Scene, Scenes
 
 
 def word(n):
@@ -235,6 +237,40 @@ class SceneTests(unittest.TestCase):
                 animated_uv(1, basis, b"", b"", invalid)
         with self.assertRaisesRegex(ValueError, "texture axes"):
             animated_uv(4, (0.,)*12, b"", bytes(16), b"")
+
+    def test_scripted_gameplay_scenes(self):
+        trans = word(4) + bytes(12) + word(1) + b"\1" + bytes(20)
+        rig = Rig(directory(raw(10, [
+            (b"View", b"stage", view([b"model"], [b"model"], drivers=[b"move"])),
+            (b"TransAnim", b"move", trans + string(b"model") + word(0) + word(1)
+             + pack("<4f", 1, 2, 3, 4) + string(b"move")),
+            (b"Mesh", b"model", mesh(legacy=True)),
+        ])), section=b"stage")
+        script = [(0x11, [(5, "arena"), (5, "add_handlers"),
+                          (0x10, [(5, "verse"), (0x11, [(5, "arena"), (5, "switch_anim"),
+                                  (5, "prop"), (0x10, [(5, "loop"), (0, 0), (0, 480)])])])])]
+        camera = CameraBox(b"stage", .5, 300, 1, (0, 1), (0, 0, 1, 1))
+        layout = TrackLayout(camera, camera, tuple(range(5)), 4, 1, 1, 48,
+                             dict.fromkeys(("score", "streak", "multiplier"), (0, 0, 0, 1)),
+                             dict.fromkeys(roles(), "piece"))
+        scenes = [Scene.gameplay(n, rig, 0, camera, ((0, 0, 0, 1),)*8, (layout,)*n,
+                                 {"piece": [b"model"]}, script=script,
+                                 bindings={("EVENTS", "[verse]"): "verse"},
+                                 targets={b"prop": (b"move",)}, overrides={b"base": (Material(),)})
+                  for n in (1, 2)]
+        class Packs:
+            def add(self, tag, stream):
+                data = stream.read()
+                payloads.setdefault(tag, []).append(data)
+                return 0, 0, len(data), 0
+
+        payloads = {}
+        packed = Scenes(Packs(), scenes, set(), 0, 20)
+        self.assertEqual(packed.kinds, {1: 1, 2: 2})
+        self.assertEqual(payloads[b"GXQ2"][0], payloads[b"GXQ2"][1])
+        self.assertEqual(unpack_from("<5I", payloads[b"GXQ2"][0], 12), (1, 1, 0, 1, 1))
+        self.assertEqual(unpack_from("<2I", payloads[b"GXM3"][0], 16), (1, 0))
+        self.assertEqual([len(blob) for blob in payloads[b"GXH1"]], [1124, 2232])
 
     def test_section_clocks_and_shared_keys(self):
         chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +

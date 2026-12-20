@@ -11,6 +11,7 @@ import soundfile as sf
 from xbox_audio import ALIGN, FRAMES, Stem, write_song
 from xbox_catalog import Song, TRACK, arrangements, identifier
 from xbox_charts import compile_chart
+from xbox_cues import Switch, venue_script, venue_triggers
 from xbox_dtb import Config, field
 from xbox_songs import preview_range, recording, routes
 
@@ -24,6 +25,8 @@ def binary(nodes):
         if isinstance(node, float):
             return pack("<If", 1, node)
         kind, text = node if isinstance(node, tuple) else (5, node)
+        if kind == 0x11:
+            return pack("<I", kind) + body(text)
         if kind in (8, 9):
             return pack("<II", kind, 0)
         return pack("<II", kind, len(text)) + text.encode("ascii")
@@ -35,6 +38,19 @@ def binary(nodes):
 
 
 class SongTest(TestCase):
+    def test_typed_venue_include(self):
+        files = {
+            "venues/test/gen/values.dtb": binary([(0x20, "END_FRAME"), [480]]),
+            "venues/test/gen/test.dtb": binary([
+                (0x21, "values.dta"),
+                (0x11, ["arena", "add_handlers", ["verse",
+                        (0x11, ["arena", "switch_anim", "beam", ["loop", 0, "END_FRAME"]])]])])
+        }
+        script = venue_script(files.__getitem__, "test")
+        trigger, = venue_triggers(script, {("EVENTS", "[verse]"): "verse"},
+                                  {b"beam": (b"light",)})
+        self.assertEqual(trigger.steps[0].animations, (Switch(b"light", 0, 480, loop=True),))
+
     def test_preview(self):
         self.assertEqual(preview_range([]), (0, 0))
         self.assertEqual(preview_range([["preview", 101, 201]]), (4848, 9648))

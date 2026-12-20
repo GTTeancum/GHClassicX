@@ -6,7 +6,8 @@ from unittest import TestCase, main
 from zlib import crc32
 
 from xbox_charts import EVENT, compile_chart
-from xbox_cues import Change, Switch, Trigger, animation_switches, bank, cue_ids, index_chart
+from xbox_cues import (Change, Switch, Trigger, animation_switches, bank, cue_ids, index_chart,
+                       venue_triggers)
 from xbox_highway import CameraBox
 
 
@@ -76,6 +77,26 @@ class VenueTest(TestCase):
         args[3] = (0x10, [(5, "range"), (2, "variable"), (0, 10)])
         with self.assertRaisesRegex(ValueError, "unsupported"):
             animation_switches((0x11, args), targets)
+
+    def test_handler_expansion(self):
+        script = [
+            (0x11, [(5, "arena"), (5, "add_handlers"),
+                    (0x10, [(5, "kick"), (0x11, [(5, "flash"), (5, "bulb"), (0, 12)]),
+                            (0x11, [(5, "arena"), (5, "dim")])])]),
+            (0x11, [(5, "func"), (5, "dim"), (0x11, [(5, "flash"), (5, "bulb"), (0, 0)])]),
+            (0x11, [(5, "func"), (5, "flash"), (0x10, [(2, "object"), (2, "end")]),
+                    (0x11, [(5, "game"), (5, "switch_anim"), (2, "object"),
+                            (0x10, [(5, "range"), (0, 1), (2, "end")])])])]
+        targets = {b"bulb": (b"lamp",)}
+        bindings = {("TRIGGERS", 48): ("kick", "dim")}
+        trigger, = venue_triggers(script, bindings, targets)
+        bright, dim = Switch(b"lamp", 1, 12), Switch(b"lamp", 1, 0)
+        self.assertEqual(trigger.steps, (Change(animations=(bright, dim)), Change(animations=(dim,))))
+        with self.assertRaisesRegex(ValueError, "arguments"):
+            venue_triggers(script, {("TRIGGERS", 48): "flash"}, targets)
+        script[1][1][2] = (0x11, [(5, "kick")])
+        with self.assertRaisesRegex(ValueError, "recursive"):
+            venue_triggers(script, bindings, targets)
 
     def test_animation_only(self):
         change = Change(animations=(Switch(b"move", 480, 0, True, True, -2, .5),

@@ -88,8 +88,14 @@ def highway(meshes, order, nodes, materials, skins, templates, layouts):
     if len(layouts) not in (1, 2) or not templates:
         raise ValueError("expected track templates and one or two seat layouts")
     scene, groups = geometry(meshes, order, nodes, materials, skins, templates)
+    return scene, layout_bank(nodes, groups, layouts)
+
+
+def layout_bank(nodes, groups, layouts):
+    if len(layouts) not in (1, 2):
+        raise ValueError("expected one or two seat layouts")
     bank = bytearray(pack("<4sIII", b"GXH1", len(layouts), 1108, 0))
     for layout in layouts:
         bank.extend(layout.encode(nodes, groups))
     pack_into("<I", bank, 12, crc32(bank))
-    return scene, bytes(bank)
+    return bytes(bank)

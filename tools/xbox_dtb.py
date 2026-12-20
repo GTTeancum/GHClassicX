@@ -6,8 +6,9 @@ from inventory import decode_dtb
 
 
 class Config:
-    def __init__(self, read, defines=()):
+    def __init__(self, read, defines=(), *, typed=False):
         self.read = read
+        self.typed = typed
         self.macros = {name: [] for name in defines}
         self.conditions = []
         self.stack = []
@@ -60,6 +61,11 @@ class Config:
                 result.extend(self._file(posixpath.join(directory, value)))
             elif kind == 5 and value in self.macros:
                 result.extend(self.macros[value])
+            elif self.typed and kind not in (0x22, 0x24):
+                # Keep atom and container types for static venue compilation.
+                if kind in (0x10, 0x11, 0x13):
+                    value = self._expand(value, directory)
+                result.append((kind, value))
             elif kind == 0x10:
                 result.append(self._expand(value, directory))
             elif kind in (0, 1, 5, 0x12):

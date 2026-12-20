@@ -6,8 +6,8 @@ from math import isfinite
 from struct import pack, pack_into, unpack_from
 from zlib import crc32
 
-from xbox_highway import CameraBox
-from xbox_cues import bank, cue_ids
+from xbox_highway import CameraBox, layout_bank
+from xbox_cues import bank, cue_ids, venue_triggers
 
 
 @dataclass(frozen=True)
@@ -25,6 +25,19 @@ class Scene:
     fonts: tuple = ()
     triggers: tuple = ()
     drivers: dict | None = None
+
+    @classmethod
+    def gameplay(cls, scene_id, rig, clear, camera, lights, layouts, templates, *,
+                 script=(), bindings=None, targets=None, triggers=(), **options):
+        """Build the stage, highway and animation slots from a single rig."""
+        triggers = tuple(triggers) + venue_triggers(script, bindings or {}, targets or {})
+        switched = dict.fromkeys(action.target for trigger in triggers
+                                 for step in trigger.steps for action in step.animations)
+        banks = rig.banks(templates=templates, switched=switched, **options)
+        layout = layout_bank(rig.nodes, banks.groups, layouts)
+        return cls(scene_id, len(layouts), clear, camera, rig.nodes, lights,
+                   banks.geometry, banks.textures, banks.motion, layout,
+                   triggers=triggers, drivers=banks.drivers)
 
 
 def word(data, at):

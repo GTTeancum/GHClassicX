@@ -6,6 +6,7 @@ from struct import pack, pack_into, unpack_from
 from zlib import crc32
 
 from xbox_charts import HEADER, EVENT
+from xbox_dtb import Config
 from xbox_highway import CameraBox
 
 
@@ -32,7 +33,7 @@ class Switch:
 def animation_switches(command, targets, *, hold=False):
     """Compile a literal GH1 arena command from the installer's typed DTB nodes."""
     kind, args = command
-    if (kind != 0x11 or len(args) < 4 or args[0] != (5, "arena") or
+    if (kind != 0x11 or len(args) < 4 or args[0] not in ((5, "arena"), (5, "game")) or
             args[1] not in ((5, "switch_anim"), (5, "switch_anim_rt")) or args[2][0] != 5):
         raise ValueError("expected literal arena animation switch")
     names = targets.get(args[2][1].encode("latin-1"))
@@ -79,6 +80,92 @@ class Trigger:
         if isinstance(self.event, str) and self.event:
             return self.track.encode("ascii"), 0, self.event.encode("ascii")
         raise ValueError("expected MIDI text or note pitch")
+
+
+def venue_script(read, name, defines=()):
+    if not name or name in (".", "..") or any(c in name for c in "/\\:"):
+        raise ValueError("invalid venue name")
+    return Config(read, defines, typed=True).load(f"venues/{name}/{name}.dta")
+
+
+def venue_triggers(script, bindings, targets):
+    """Bind (track, MIDI event) to a sequence of GH1 handler names.
+
+    Expand only reachable static calls. Dynamic commands must be handled
+    explicitly before the installer can publish the venue.
+    """
+    functions, handlers = {}, {}
+    for kind, args in script:
+        if kind != 0x11 or len(args) < 2:
+            continue
+        if args[0] == (5, "func"):
+            if args[1][0] != 5 or args[1][1] in functions:
+                raise ValueError("invalid or duplicate venue function")
+            functions[args[1][1]] = args[2:]
+        elif args[0] == (5, "arena") and args[1] == (5, "add_handlers"):
+            for tag, body in args[2:]:
+                if tag != 0x10 or not body or body[0][0] != 5 or body[0][1] in handlers:
+                    raise ValueError("invalid or duplicate venue handler")
+                handlers[body[0][1]] = body[1:]
+
+    def resolve(node, variables):
+        kind, value = node
+        if kind == 2:
+            if value not in variables:
+                raise ValueError(f"unbound venue variable {value}")
+            return variables[value]
+        if kind == 0x10:
+            return kind, [resolve(child, variables) for child in value]
+        return node
+
+    def expand(name, values, stack):
+        if name in stack or len(stack) >= 64:
+            raise ValueError(f"recursive venue call {name}")
+        variables = {}
+        if name in functions:
+            body = functions[name]
+            params = ()
+            if body and body[0][0] == 0x10:
+                params, body = body[0][1], body[1:]
+            if len(params) != len(values):
+                raise ValueError(f"invalid venue arguments for {name}")
+            for (kind, key), value in zip(params, values):
+                if kind != 2 or key in variables or value[0] not in (0, 1, 5, 0x12):
+                    raise ValueError(f"unsupported venue argument for {name}")
+                variables[key] = value
+        elif name in handlers and not values:
+            body = handlers[name]
+        else:
+            raise ValueError(f"unresolved venue call {name}")
+        for tag, cmd in body:
+            if tag != 0x11 or not cmd or cmd[0][0] != 5:
+                raise ValueError(f"unsupported venue statement in {name}")
+            args = [resolve(node, variables) for node in cmd]
+            if args[0] in ((5, "arena"), (5, "game")):
+                if len(args) < 2 or args[1][0] != 5:
+                    raise ValueError(f"invalid venue command in {name}")
+                if args[1][1] in ("switch_anim", "switch_anim_rt"):
+                    yield from animation_switches((tag, args), targets)
+                    continue
+                if args[0] == (5, "game"):
+                    raise ValueError(f"unsupported game command in {name}")
+                args = args[1:]
+            yield from expand(args[0][1], args[1:], stack + (name,))
+
+    triggers = []
+    for (track, event), sequence in bindings.items():
+        if isinstance(sequence, str):
+            sequence = (sequence,)
+        steps = []
+        for name in sequence:
+            actions = tuple(expand(name, (), ()))
+            if not actions:
+                raise ValueError(f"empty animation handler {name}")
+            steps.append(Change(animations=actions))
+        trigger = Trigger(track, event, tuple(steps))
+        trigger.key()
+        triggers.append(trigger)
+    return tuple(triggers)
 
 
 def cue_ids(scenes):
