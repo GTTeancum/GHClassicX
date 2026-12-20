@@ -1,6 +1,6 @@
-"""Compile resolved screen links, player rules and stage choices into GXU1."""
+"""Compile resolved screen links, player rules and stage choices into GXU2."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from math import isfinite
 from struct import pack, pack_into
 from zlib import crc32
@@ -169,19 +169,51 @@ class Flow:
     presets: dict[str, Preset]
     routes: dict[tuple[str, int], int]  # (preset, song ID or zero for default) -> scene
     overlays: dict[tuple[int, int], Overlay]  # (panel ID, venue scene) -> template
+    venues: dict[tuple[str, str], dict[str, int]] = field(default_factory=dict)
+
+    def song_routes(self, campaigns):
+        """Resolve (preset, release) venue maps using original, untranslated symbols."""
+        result = {key: (scene, 0, 0) for key, scene in self.routes.items()}
+        games = {c.game: c for c in campaigns}
+        for (preset, game), scenes in self.venues.items():
+            if preset not in self.presets or game not in games:
+                raise ValueError("unknown preset or release in venue map")
+            mode = self.presets[preset].mode
+            campaign = games[game]
+            tiers = {t.venue: i for i, t in enumerate(campaign.tiers)}
+            if not tiers or "" in tiers or len(tiers) != len(campaign.tiers):
+                raise ValueError(f"missing or ambiguous venue in {game}")
+            groups = [(t.venue, t.songs) for t in campaign.tiers]
+            if mode != "career":
+                groups.append((campaign.tiers[0].venue, campaign.store + campaign.extras))
+            for home, entries in groups:
+                for song in entries:
+                    key = preset, song.id
+                    if key in self.routes:
+                        continue
+                    wanted = (song.quickplay_venue if mode == "quickplay" else "") or home
+                    if wanted not in tiers or not scenes.get(wanted) or not scenes.get(home):
+                        raise ValueError(f"unresolved venue for {game}/{song.symbol}: {wanted} or {home}")
+                    # One-based tier so zero still denotes an unconditional route.
+                    gated = wanted != home and tiers[wanted] >= 2
+                    result[key] = (scenes[wanted], scenes[home] if gated else 0,
+                                   tiers[wanted] + 1 if gated else 0)
+        return result
 
     def compile(self, directory, campaigns, songs, catalog_crc):
         games = [c.game for c in campaigns]
         pages = {name: i for i, name in enumerate(self.pages)}
         setups = {name: i for i, name in enumerate(self.presets)}
-        if self.pages[self.boot].kind != "menu" or not setups or not self.routes:
+        choices = self.song_routes(campaigns)
+        if self.pages[self.boot].kind != "menu" or not setups or not choices:
             raise ValueError("missing startup menu or song configuration")
         nodes, edges, routes, layers = (bytearray() for _ in range(4))
-        for (name, song), scene in self.routes.items():
-            if ((song and song not in songs) or
-                    directory.kinds.get(scene) != len(self.presets[name].players)):
+        for (name, song), (scene, fallback, tier) in choices.items():
+            seats = len(self.presets[name].players)
+            if ((song and song not in songs) or not scene or directory.kinds.get(scene) != seats or
+                    (fallback and directory.kinds.get(fallback) != seats)):
                 raise ValueError(f"unresolved song or incompatible venue for {name}")
-            routes.extend(pack("<QII", song, setups[name], scene))
+            routes.extend(pack("<Q4I", song, setups[name], scene, fallback, tier))
         for (panel, scene), overlay in self.overlays.items():
             first, count = overlay.group
             if (not panel or directory.kinds.get(scene) not in (1, 2) or count <= 0 or
@@ -201,7 +233,7 @@ class Flow:
             if kind == "shop":
                 preset = ENGINES.index(page.preset)
             if kind == "play":
-                if not any(p == page.preset for p, _ in self.routes):
+                if not any(p == page.preset for p, _ in choices):
                     raise ValueError(f"no venue for {name}")
                 mode = self.presets[page.preset].mode
                 required = {"paused", "controller_lost", "practice_end" if mode == "practice" else "results"}
@@ -252,13 +284,14 @@ class Flow:
                 raise ValueError(f"unresolved panel {name} for venue {scene}")
             targets = [scene] if page.kind == "overlay" else [0]
             if page.kind == "play":
-                targets = [v for (p, _), v in self.routes.items() if p == page.preset]
+                targets = {v for (p, _), route in choices.items() if p == page.preset
+                           for v in route[:2] if v}
             pending.extend((link.target, v) for link in page.links for v in targets)
         if not {"list", "play", "quit"} <= {self.pages[n].kind for n, _ in reached}:
             raise ValueError("incomplete startup navigation")
-        raw = bytearray(pack("<4s10I", b"GXU1", 0, 0, catalog_crc, pages[self.boot],
+        raw = bytearray(pack("<4s10I", b"GXU2", 0, 0, catalog_crc, pages[self.boot],
                              games.index(self.campaign), len(pages), len(edges) // 24,
-                             len(setups), len(self.routes), len(self.overlays)))
+                             len(setups), len(choices), len(self.overlays)))
         raw.extend(nodes)
         raw.extend(edges)
         for preset in self.presets.values():

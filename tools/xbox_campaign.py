@@ -116,7 +116,7 @@ def campaign(library, title, destination):
     if len(seen) > 65535:
         raise ValueError("campaign exceeds the native setlist limit")
     tiers = tuple(Tier(label, tuple(library.compile(name, destination) for name in names),
-                       needs, awards[i]) for i, (label, names, needs) in enumerate(plan))
+                       needs, awards[i], symbol(order[i])) for i, (label, names, needs) in enumerate(plan))
     songs = tuple(library.compile(name, destination, price) for name, price in store)
     return Campaign(library.game, title, tiers, (count - 1, count, count, count),
                     library.game != "gh1", starting, stars, songs)

@@ -36,6 +36,7 @@ class CampaignTest(TestCase):
             ids.add(result.tiers[0].songs[0].id)
             self.assertEqual(lib.converted, list("abcdef"))
             self.assertEqual([t.title for t in result.tiers], ["Opening", "Finale"])
+            self.assertEqual([t.venue for t in result.tiers], ["first", "last"])
             self.assertEqual(result.playable, (1, 2, 2, 2))
             self.assertEqual(result.encores, game != "gh1")
             self.assertEqual(result.tiers[0].required, (2,) * 4)

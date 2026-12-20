@@ -48,6 +48,7 @@ class Song:
     versus: Path | None = None
     versus_chart: Path | None = None
     preview: tuple[int, int] = (0, 0)  # 48 kHz source frames, exclusive end
+    quickplay_venue: str = ""
 
     @property
     def id(self):
@@ -60,6 +61,7 @@ class Tier:
     songs: tuple[Song, ...]
     required: tuple
     awards: tuple
+    venue: str = ""
 
 
 @dataclass(frozen=True)

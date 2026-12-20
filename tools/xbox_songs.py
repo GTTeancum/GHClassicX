@@ -62,6 +62,14 @@ def recording(read, game, audio, song_id, out, delay=0):
     return check_audio(out, song_id)
 
 
+def quickplay_venue(entry):
+    quickplay = field(entry, "quickplay", False)
+    venue = value(quickplay, "venue", "") if quickplay else ""
+    if not isinstance(venue, str):
+        raise ValueError("invalid quickplay venue")
+    return venue
+
+
 def preview_range(entry):
     preview = field(entry, "preview", False)
     if not preview:
@@ -111,7 +119,7 @@ class SongLibrary:
                     base.with_suffix(".coop.gxc") if coop_midi != midi else None,
                     base.with_suffix(".vs.gxa") if versus else None,
                     base.with_suffix(".vs.gxc") if versus_midi != midi else None,
-                    preview_range(entry))
+                    preview_range(entry), quickplay_venue(entry))
         pending = []
         def staged(path):
             out = NamedTemporaryFile(dir=folder, delete=False)

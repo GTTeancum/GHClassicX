@@ -49,7 +49,7 @@ private:
         float minimum, maximum, initial, lose;
         Player players[2];
     };
-    struct Route { uint32_t low, high, preset, scene; };
+    struct Route { uint32_t low, high, preset, scene, fallback, tier; };
     struct Layer { uint32_t id, scene; track::Overlay overlay; };
     const Header* h = nullptr;
     const Node* nodes = nullptr;

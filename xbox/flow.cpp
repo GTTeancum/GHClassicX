@@ -8,13 +8,13 @@
 namespace ghx {
 unsigned Flow::load(void* storage, unsigned capacity, const Catalog& library) {
     static_assert(sizeof(Header) == 44 && sizeof(Node) == 36 && sizeof(Edge) == 24);
-    static_assert(sizeof(Preset) == 184 && sizeof(Route) == 16 && sizeof(Layer) == 56);
+    static_assert(sizeof(Preset) == 184 && sizeof(Route) == 24 && sizeof(Layer) == 56);
     if (!storage || (uintptr_t(storage) & 3) || capacity < sizeof(Header)) return 0;
     FILE* f = fopen("D:\\00000000.GXU", "rb");
     if (!f) return 0;
     auto& header = *static_cast<Header*>(storage);
     const bool ok = fread(storage, 1, sizeof(Header), f) == sizeof(Header) &&
-        !memcmp(header.tag, "GXU1", 4) && header.bytes >= sizeof(Header) && header.bytes <= capacity &&
+        !memcmp(header.tag, "GXU2", 4) && header.bytes >= sizeof(Header) && header.bytes <= capacity &&
         fread(&header + 1, 1, header.bytes - sizeof(Header), f) == header.bytes - sizeof(Header) &&
         fgetc(f) == EOF && !ferror(f);
     fclose(f);
@@ -66,8 +66,12 @@ unsigned Flow::load(void* storage, unsigned capacity, const Catalog& library) {
         Setup setup{};
         if (!configure(i, setup)) return 0;
     }
-    for (unsigned i = 0; i < h->routes; ++i)
-        if (!routes[i].scene || routes[i].preset >= h->setups) return 0;
+    for (unsigned i = 0; i < h->routes; ++i) {
+        const auto& route = routes[i];
+        if (!route.scene || route.preset >= h->setups || bool(route.tier) != bool(route.fallback) ||
+            (route.tier && ((!route.low && !route.high) ||
+                            presets[route.preset].mode != unsigned(Mode::Quickplay)))) return 0;
+    }
     return h->bytes;
 }
 
@@ -126,7 +130,18 @@ unsigned Flow::destination(Runtime& r, unsigned preset, Setup& setup) const {
         if (route.preset != preset) continue;
         const uint64_t song = (uint64_t(route.high) << 32) | route.low;
         if (!song) fallback = route.scene;
-        else if (song == info.id) return route.scene;
+        else if (song == info.id) {
+            if (route.tier) {
+                const auto& campaign = r.library().campaigns()[pick.game];
+                if (route.tier > campaign.venueCount) return 0;
+                // Use tier visibility across saved bands, independent of an
+                // individual encore lock or the current player's difficulty.
+                const auto first = campaign.venues[route.tier - 1].first;
+                if (r.storage().access(pick.game, first, pick.allAccess) == Access::Hidden)
+                    return route.fallback;
+            }
+            return route.scene;
+        }
     }
     return fallback;
 }

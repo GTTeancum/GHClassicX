@@ -13,7 +13,7 @@ from xbox_catalog import Song, TRACK, arrangements, identifier
 from xbox_charts import compile_chart
 from xbox_cues import Switch, venue_script, venue_triggers
 from xbox_dtb import Config, field
-from xbox_songs import preview_range, recording, routes
+from xbox_songs import preview_range, quickplay_venue, recording, routes
 
 
 def binary(nodes):
@@ -38,6 +38,12 @@ def binary(nodes):
 
 
 class SongTest(TestCase):
+    def test_quickplay_venue(self):
+        self.assertEqual(quickplay_venue([["quickplay", ["venue", "club"]]]), "club")
+        self.assertEqual(quickplay_venue([]), "")
+        with self.assertRaisesRegex(ValueError, "quickplay venue"):
+            quickplay_venue([["quickplay", ["venue", 1]]])
+
     def test_typed_venue_include(self):
         files = {
             "venues/test/gen/values.dtb": binary([(0x20, "END_FRAME"), [480]]),

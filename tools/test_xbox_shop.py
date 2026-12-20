@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from unittest import TestCase, main
 
 from xbox_flow import Flow, Link, Page, Player, Preset, song_shop
+from xbox_catalog import Campaign, Tier, Song
 from xbox_lettering import Caption, PRELIT, menu_fields
 
 
@@ -46,6 +47,40 @@ class ShopTest(TestCase):
             replace(base, players=(lead,)).encode()
         with self.assertRaisesRegex(ValueError, "separate instrument"):
             replace(coop, players=(lead, replace(second, part="guitar"))).encode()
+
+    def test_authored_venues(self):
+        def game(name):
+            def song(key, stage):
+                return Song(name, key, key, "", None, None, quickplay_venue=stage)
+            tiers = tuple(Tier("Translated", (song(key, stage),), (), (), key)
+                          for key, stage in (("a", "c"), ("b", ""), ("c", "b")))
+            return Campaign(name, name, tiers, (), True, 0, (), (song("bonus", "c"),))
+
+        games = [game("gh2"), game("gh2x")]
+        songs = [s for g in games for s in (*[t.songs[0] for t in g.tiers], *g.store)]
+        ids = {s.id for s in songs}
+        self.assertEqual(len(ids), 8)
+        self.directory.kinds.update({i: 1 for i in range(2, 8)})
+        flow = replace(self.flow, routes={}, venues={
+            ("p", "gh2"): dict(a=2, b=3, c=4), ("p", "gh2x"): dict(a=5, b=6, c=7)})
+        data = flow.compile(self.directory, games, ids, 123)
+        self.assertEqual(data[:4], b"GXU2")
+        nodes, edges, presets, count = unpack_from("<4I", data, 24)
+        offset = 44 + 36 * nodes + 24 * edges + 184 * presets
+        self.assertEqual(count, 8)
+        for i, song in enumerate(songs):
+            a = 2 if i < 4 else 5
+            expected = ((a+2, a, 3), (a+1, 0, 0), (a+1, 0, 0), (a+2, a, 3))[i % 4]
+            self.assertEqual(unpack_from("<Q4I", data, offset + 24*i), (song.id, 0, *expected))
+        career = replace(flow, presets={"p": replace(flow.presets["p"], mode="career")})
+        routes = career.song_routes(games)
+        self.assertEqual(len(routes), 6)
+        self.assertEqual(routes["p", songs[0].id], (2, 0, 0))
+        override = replace(flow, routes={("p", songs[0].id): 7})
+        self.assertEqual(override.song_routes(games)["p", songs[0].id], (7, 0, 0))
+        del flow.venues["p", "gh2"]["c"]
+        with self.assertRaisesRegex(ValueError, "unresolved venue"):
+            flow.compile(self.directory, games, ids, 123)
 
     def test_edges(self):
         data = self.compile()
