@@ -6,6 +6,24 @@
 namespace ghx {
 class Materials;
 namespace motion {
+// Track zero, in the same tick-microsecond units as the chart compiler.
+// Reset and replay before practice playback so seeking costs nothing per draw.
+struct VenueTempo {
+    uint64_t elapsed = 0;
+    uint32_t division = 0, tick = 0, micros = 500000, anchor = 0;
+    constexpr void change(uint32_t at, uint32_t sample, uint32_t value) {
+        elapsed += uint64_t(at - tick) * micros;
+        tick = at;
+        anchor = sample;
+        micros = value;
+    }
+    constexpr float frame(uint32_t sample) const {
+        // 48000 samples per 10^6 microseconds reduces to 6/125.
+        const double delta = sample == anchor ? 0. :
+            (double(sample) * division * 125. - double(elapsed) * 6.) / (6. * micros);
+        return float((tick + delta) * 480. / division);
+    }
+};
 struct SurfaceState {
     uint32_t image;
     float color[4], uv[6];
@@ -52,6 +70,7 @@ private:
     unsigned passCount = 0;
     uint32_t nodes = 0, skins = 0, playCount = 0, previous = 0;
     bool sampled = false;
+    motion::VenueTempo tempo{};
     StageEvents downstream{};
     void apply(const motion::Track& track, float frame, float weight);
 };

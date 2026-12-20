@@ -9,6 +9,16 @@
 namespace ghx {
 namespace {
 using namespace motion;
+constexpr bool tempoCheck() {
+    VenueTempo t{};
+    t.division = 960;
+    if (t.frame(12000) != 240) return false;
+    t.change(960, 24000, 250000);
+    if (t.frame(24000) != 480 || t.frame(36000) != 960) return false;
+    t.change(1920, 36000, 1000000);
+    return t.frame(60000) == 1200;
+}
+static_assert(tempoCheck());
 struct Header {
     char magic[4];
     uint32_t bytes, nodes, skins, tracks, plays, workspace, crc, passes, clocks;
@@ -16,8 +26,9 @@ struct Header {
 struct Point { uint32_t sample; float frame; };
 struct Filter { float scale, offset, low, high; uint32_t loop; };
 enum Kind : unsigned { Position, Scale, Quaternion, Packed, AxisX, AxisY, AxisZ, Path, Spline, Turn,
-                       TextureKey, Tint, UV };
-constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20, 8, 20, 28};
+                       TextureKey, Tint, UV, UVCenter, UVRotateCenter, UVRotateOrigin };
+constexpr unsigned widths[] = {12, 12, 16, 8, 4, 4, 4, 16, 16, 20, 8, 20, 28, 28, 32, 32};
+static_assert(sizeof(widths) / sizeof(widths[0]) == UVRotateOrigin + 1);
 static_assert(sizeof(Header) == 40 && sizeof(SurfaceState) == 44 && sizeof(Track) == 24 && sizeof(Play) == 36 &&
               sizeof(Clock) == 8 && sizeof(Filter) == 20 &&
               sizeof(Rotation) == 32 && sizeof(Skin) == 208 && sizeof(Palette) == 196);
@@ -34,7 +45,7 @@ bool validate(const Header& h, const uint8_t* data, const Track* tracks, const P
         if (ids[i] >= surfaces.count() || (i && ids[i] <= ids[i - 1])) return false;
     for (unsigned i = 0; i < h.tracks; ++i) {
         const auto& t = tracks[i];
-        if (t.node >= (t.kind >= TextureKey ? h.passes : h.nodes) || t.kind > UV || !t.count || t.offset != at ||
+        if (t.node >= (t.kind >= TextureKey ? h.passes : h.nodes) || t.kind > UVRotateOrigin || !t.count || t.offset != at ||
             t.count > (h.bytes - at) / widths[t.kind] || !__builtin_isfinite(t.begin) ||
             !__builtin_isfinite(t.end) || (t.kind < Path && t.count > 1 && t.begin >= t.end))
             return false;
@@ -68,10 +79,15 @@ bool validate(const Header& h, const uint8_t* data, const Track* tracks, const P
         const auto& p = plays[i];
         if (p.begin >= p.end || p.fadeIn > p.end - p.begin || p.fadeOut > p.end - p.begin - p.fadeIn ||
             p.first >= h.tracks || !p.count || p.count > h.tracks - p.first || p.offset != at ||
-            p.clock >= h.clocks || p.filters > (h.bytes - at) / sizeof(Filter)) return false;
-        const Clock& c = clocks[p.clock];
-        const auto* points = reinterpret_cast<const Point*>(data + c.offset);
-        if (points[0].sample != p.begin || points[c.points - 1].sample != p.end) return false;
+            p.filters > (h.bytes - at) / sizeof(Filter)) return false;
+        if (p.clock == UINT32_MAX) {
+            if (p.begin || p.end != UINT32_MAX || p.fadeIn || p.fadeOut) return false;
+        } else {
+            if (p.clock >= h.clocks) return false;
+            const Clock& c = clocks[p.clock];
+            const auto* points = reinterpret_cast<const Point*>(data + c.offset);
+            if (points[0].sample != p.begin || points[c.points - 1].sample != p.end) return false;
+        }
         const auto* filters = reinterpret_cast<const Filter*>(data + at);
         for (unsigned j = 0; j < p.filters; ++j) {
             const Filter& f = filters[j];
@@ -139,6 +155,40 @@ float tangent(const float* k, unsigned i, unsigned count) {
     if (!i) return 1.5f * (v(1) - v(0)) - .25f * (v(2) - v(0));
     if (i + 1 == count) return 1.5f * (v(i) - v(i - 1)) - .25f * (v(i) - v(i - 2));
     return .5f * (v(i + 1) - v(i - 1));
+}
+
+struct UVMatrix { float v[6]; };
+
+constexpr UVMatrix centered(UVMatrix m) {
+    // PsMat::Update uses the opposite sign for horizontal translation.
+    const float x = -m.v[4] - .5f, y = m.v[5] - .5f;
+    m.v[4] = x*m.v[0] + y*m.v[2] + .5f;
+    m.v[5] = x*m.v[1] + y*m.v[3] + .5f;
+    return m;
+}
+
+constexpr UVMatrix uvRotation(float x, float y, float u, float v,
+                              float sx, float cx, float sy, float cy, float sz, float cz) {
+    // Assume XYZ row-vector rotations in radians for MatAnim 5. Flip
+    // the two off-diagonals as in the installer's static UV conversion.
+    return {{u*cy*cz, -u*cy*sz, v*(cx*sz - sx*sy*cz), v*(sx*sy*sz + cx*cz), x, y}};
+}
+
+constexpr auto quarter = uvRotation(0, 0, 2, 1, 0, 1, 0, 1, 1, 0);
+static_assert(quarter.v[1] == -2 && quarter.v[2] == 1 &&
+              centered(quarter).v[4] == 0 && centered(quarter).v[5] == 1.5f);
+static_assert(centered({{1, 0, 0, 1, .25f, .5f}}).v[4] == -.25f);
+
+UVMatrix uvAt(unsigned kind, const float* a, const float* b, float t) {
+    auto key = [&](unsigned j) { return a[j] + (b[j] - a[j]) * t; };
+    if (kind == UVCenter)
+        return centered({{key(0), key(1), key(2), key(3), key(4), key(5)}});
+    const float x = key(4), y = key(5), z = key(6);
+    // Keep authored turns unwrapped. Interpolating the endpoint matrices
+    // would collapse a half turn and erase complete revolutions.
+    const UVMatrix m = uvRotation(key(0), key(1), key(2), key(3),
+        x ? sinf(x) : 0, x ? cosf(x) : 1, y ? sinf(y) : 0, y ? cosf(y) : 1, sinf(z), cosf(z));
+    return kind == UVRotateCenter ? centered(m) : m;
 }
 
 void normalize(float* q) {
@@ -214,6 +264,7 @@ void composeRotation(const Rotation& r, Transform& result) {
 bool Motion::load(const char* path, uint32_t offset, uint32_t bytes, void* arena, uint32_t capacity,
                   Materials& surfaces) {
     nodes = skins = playCount = 0;
+    tempo = {};
     sampled = false;
     if (!path || !arena || (uintptr_t(arena) & 3) || (bytes & 3) || bytes < sizeof(Header) ||
         bytes > capacity || bytes > 4 * 1024 * 1024 || offset > INT32_MAX - bytes) return false;
@@ -276,6 +327,10 @@ void Motion::apply(const Track& track, float frame, float weight) {
         auto& state = current[track.node];
         if (kind == TextureKey) {
             state.image = reinterpret_cast<const uint32_t*>(data + track.offset)[lo * stride];
+        } else if (kind >= UVCenter) {
+            const UVMatrix m = uvAt(kind, keys + lo * stride, keys + hi * stride, t);
+            for (unsigned j = 0; j < 6; ++j)
+                state.uv[j] += (m.v[j] - state.uv[j]) * weight;
         } else {
             float* dst = kind == Tint ? state.color : state.uv;
             for (unsigned j = 0; j < stride - 1; ++j) {
@@ -333,7 +388,8 @@ bool Motion::sample(uint32_t at) {
     memcpy(current, defaults, passCount * sizeof(SurfaceState));
     memcpy(local, rest, nodes * sizeof(Transform));
     for (unsigned i = 0; i < nodes; ++i) rotations[i].changed = 0;
-    unsigned lastClock = UINT32_MAX;
+    unsigned lastClock = 0;
+    bool clockReady = false;
     float sourceFrame = 0;
     for (unsigned i = 0; i < playCount; ++i) {
         const Play& play = plays[i];
@@ -342,10 +398,16 @@ bool Motion::sample(uint32_t at) {
         if (at - play.begin < play.fadeIn) weight = float(at - play.begin) / play.fadeIn;
         else if (play.end - at < play.fadeOut) weight = float(play.end - at) / play.fadeOut;
         if (!weight) continue;
-        if (lastClock != play.clock) {
-            const Clock& c = clocks[play.clock];
-            sourceFrame = frameAt(reinterpret_cast<const Point*>(data + c.offset), c.points, at);
+        if (!clockReady || lastClock != play.clock) {
+            if (play.clock == UINT32_MAX) {
+                if (!tempo.division || at < tempo.anchor) return false;
+                sourceFrame = tempo.frame(at);
+            } else {
+                const Clock& c = clocks[play.clock];
+                sourceFrame = frameAt(reinterpret_cast<const Point*>(data + c.offset), c.points, at);
+            }
             lastClock = play.clock;
+            clockReady = true;
         }
         float frame = sourceFrame;
         const auto* filters = reinterpret_cast<const Filter*>(data + play.offset);
@@ -371,11 +433,23 @@ StageEvents Motion::events(StageEvents cues) {
         [](void* context, const Chart& chart) {
             auto& m = *static_cast<Motion*>(context);
             m.sampled = false;
+            m.tempo = {};
+            m.tempo.division = chart.division;
             const auto& d = m.downstream;
             if (d.reset) d.reset(d.context, chart);
         },
         [](void* context, const Chart& chart, const Event& event, bool restoring) {
-            const auto& d = static_cast<Motion*>(context)->downstream;
+            auto& m = *static_cast<Motion*>(context);
+            if (!event.track && event.status == 255 && event.meta == 81) {
+                uint32_t size;
+                const auto* bytes = chart.payload(event, size);
+                if (size >= 3) {
+                    const unsigned value = (bytes[0] << 16) | (bytes[1] << 8) | bytes[2];
+                    if (value) m.tempo.change(event.tick, event.sample, value);
+                    m.sampled = false;
+                }
+            }
+            const auto& d = m.downstream;
             if (d.event) d.event(d.context, chart, event, restoring);
         },
         [](void* context, uint32_t at) {

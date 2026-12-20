@@ -19,8 +19,9 @@ FILTER = Struct("<4fI")
 NONE = 0xffffffff
 LIMIT = 4 * 1024 * 1024
 POSITION, SCALE, ROTATION, PACKED, X, Y, Z, PATH, SPLINE, TURN = range(10)
-TEXTURE, TINT, UV_KEYS = range(10, 13)
-FORMATS = ("3f", "3f", "4f", "4h", "f", "f", "f", "4f", "4f", "5f", "If", "5f", "7f")
+TEXTURE, TINT, UV_KEYS, UV_CENTER, UV_ROTATE_CENTER, UV_ROTATE_ORIGIN = range(10, 16)
+FORMATS = ("3f", "3f", "4f", "4h", "f", "f", "f", "4f", "4f", "5f",
+           "If", "5f", "7f", "7f", "8f", "8f")
 KINDS = {b"pos": POSITION, b"scale": SCALE, b"quat": ROTATION,
          b"rotx": X, b"roty": Y, b"rotz": Z}
 
@@ -40,6 +41,8 @@ class MaterialKeys:
 
     Each key ends with the source frame. Texture keys start with a Tex name,
     tint with RGBA and UV with the six coefficients in Material.uv order.
+    UV_CENTER keeps the untranslated pivot. Rotating stages carry X/Y
+    translation and scale followed by the three unwrapped Euler angles.
     """
     material: bytes
     stage: int
@@ -47,7 +50,7 @@ class MaterialKeys:
     keys: tuple
 
     def resolve(self, passes, textures, images):
-        if (self.kind not in (TEXTURE, TINT, UV_KEYS) or not self.keys or
+        if (not TEXTURE <= self.kind < len(FORMATS) or not self.keys or
                 self.material not in passes or not 0 <= self.stage < len(passes[self.material])):
             raise ValueError("invalid animated material stage")
         values = self.keys
@@ -89,7 +92,8 @@ class Play:
     # Piecewise mapping of absolute chart samples to source frames or beats.
     # Include tempo changes and both endpoints. The last sample is exclusive.
     clip: int
-    clock: tuple
+    # None selects the current chart's 480-frames-per-beat venue clock.
+    clock: tuple | None
     fade_in: int = 0
     fade_out: int = 0
     filters: tuple = ()
@@ -348,7 +352,7 @@ def motion(parents, rest, skins, clips, plays, pass_count=0, image_count=0):
         if not 0 <= target < pass_count:
             raise ValueError("missing animated pass")
         raw.extend(pack("<I", target))
-    clocks = dict.fromkeys(tuple(play.clock) for play in plays)
+    clocks = dict.fromkeys(tuple(play.clock) for play in plays if play.clock is not None)
     clock_ids = {clock: i for i, clock in enumerate(clocks)}
     at = len(raw)
     clock_at = at + TRACK.size * len(tracks) + PLAY.size * len(plays)
@@ -389,14 +393,20 @@ def motion(parents, rest, skins, clips, plays, pass_count=0, image_count=0):
             raw.extend(pack("<If", sample, frame))
             previous = sample
     for play in plays:
-        if not 0 <= play.clip < len(ranges) or len(play.clock) < 2:
+        if not 0 <= play.clip < len(ranges) or (play.clock is not None and len(play.clock) < 2):
             raise ValueError("invalid clip reference or clock")
         first, count = ranges[play.clip]
-        begin, end = play.clock[0][0], play.clock[-1][0]
+        if play.clock is None:
+            begin, end, clock_id = 0, NONE, NONE
+            if play.fade_in or play.fade_out:
+                raise ValueError("venue clock requires an unbounded play")
+        else:
+            begin, end = play.clock[0][0], play.clock[-1][0]
+            clock_id = clock_ids[tuple(play.clock)]
         if not count or min(play.fade_in, play.fade_out) < 0 or play.fade_in + play.fade_out > end - begin:
             raise ValueError("invalid clip envelope")
         PLAY.pack_into(raw, at, begin, end, play.fade_in, play.fade_out,
-                       first, count, clock_ids[tuple(play.clock)], len(raw), len(play.filters))
+                       first, count, clock_id, len(raw), len(play.filters))
         at += PLAY.size
         for f in play.filters:
             raw.extend(f.encode())

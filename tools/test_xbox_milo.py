@@ -1,13 +1,15 @@
 """Synthetic directory, object linking and native bank checks."""
 
+from math import tau
 from struct import pack, unpack_from
 import unittest
 import zlib
 
-from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node
+from xbox_milo import MARK, STORED, DEFLATED, SIZED, Rig, directory, light_node, animated_uv
 from xbox_geometry import DRAW, HEADER as GEOMETRY_HEADER, RANGE, SPAN, ENVIRONMENT, Light, Lighting
 from xbox_textures import INTENSIFY, PASS, Material, ENVIRON, PROJECTED, REFLECTED
 from xbox_motion import (MaterialKeys, Play, TEXTURE, TINT, UV_KEYS, TRACK, PLAY, NONE,
+                         UV_CENTER, UV_ROTATE_CENTER, UV_ROTATE_ORIGIN,
                          FILTER, CLOCK, FrameFilter, BeatClock, PATH, HEADER as MOTION_HEADER)
 from xbox_charts import HEADER as CHART, EVENT, RATE
 
@@ -189,6 +191,51 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(PLAY.unpack_from(data, at), (0, 48000, 0, 0, 0, 3, 0, len(data), 0))
         self.assertEqual(CLOCK.unpack_from(data, at + PLAY.size), (len(data)-16, 2))
 
+    def test_rotating_stage_clock(self):
+        positions = pack("<8f", 0, 0, 0, 0, 1, 2, 0, 20)
+        scales = pack("<8f", 1, 2, 1, 5, 3, 4, 1, 15)
+        rotations = pack("<12f", 0, 0, 0, 0, 0, 0, tau, 10, 0, 0, 2*tau, 20)
+        body = (word(5) + bytes(12) + string(b"base") + word(1) + word(2) + positions +
+                word(2) + scales + word(3) + rotations + bytes(16))
+        rig = Rig(directory(raw(10, [
+            (b"View", b"top", view([b"model"], [b"model"], drivers=[b"spin"])),
+            (b"Mesh", b"model", mesh(legacy=True)),
+            (b"MatAnim", b"spin", body),
+        ])), section=b"top")
+        for mode, kind in ((1, UV_ROTATE_CENTER), (4, UV_ROTATE_ORIGIN)):
+            data = rig.banks(section_clock=((0, 0), (96000, 20)),
+                             overrides={b"base": (Material(),)},
+                             bases={b"spin": {0: (mode, unpack_from("<12f", IDENTITY))}}).motion
+            node, channel, start, count, _, _ = TRACK.unpack_from(data, MOTION_HEADER.size + 2*52 + 4)
+            self.assertEqual((node, channel, count), (0, kind, 5))
+            keys = [unpack_from("<8f", data, start + i * 32) for i in range(count)]
+            self.assertEqual([k[-1] for k in keys], [0, 5, 10, 15, 20])
+            self.assertEqual(keys[0][:4], (0, 0, 1, 2))
+            self.assertEqual(keys[2][:4], (.5, 1, 2, 3))
+            self.assertEqual(keys[-1][:4], (1, 2, 3, 4))
+            for i, k in enumerate(keys):
+                self.assertAlmostEqual(k[6], tau * i / 2, places=5)
+
+    def test_scale_preserves_basis_and_step_keys(self):
+        matrix = (0, 2, 0, -3, 0, 0, 0, 0, 1, .25, .5, 0)
+        positions = pack("<8f", 0, 0, 0, 0, 1, 0, 0, 10)
+        scales = pack("<16f", 1, 1, 1, 0, 2, 3, 1, 5, 4, 5, 1, 5, 6, 7, 1, 10)
+        kind, keys = animated_uv(1, matrix, positions, scales, b"")
+        self.assertEqual(kind, UV_CENTER)
+        self.assertEqual(keys[1:3], ((0, -2, 3, 0, .5, 0, 5), (0, -4, 5, 0, .5, 0, 5)))
+        kind, keys = animated_uv(4, matrix, b"", scales, b"")
+        self.assertEqual(kind, UV_KEYS)
+        self.assertEqual(keys[-1], (0, -6, 7, 0, .25, .5, 10))
+
+    def test_invalid_uv_curve(self):
+        basis = unpack_from("<12f", IDENTITY)
+        for invalid in (pack("<4f", float("nan"), 0, 0, 1),
+                        pack("<8f", 1, 2, 3, 4, 0, 0, 0, 1)):
+            with self.assertRaisesRegex(ValueError, "vector curve"):
+                animated_uv(1, basis, b"", b"", invalid)
+        with self.assertRaisesRegex(ValueError, "texture axes"):
+            animated_uv(4, (0.,)*12, b"", bytes(16), b"")
+
     def test_section_clocks_and_shared_keys(self):
         chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +
                  EVENT.pack(24000, 960, 0, 255, 81, 0) + word(3) + (250000).to_bytes(3, "big"))
@@ -229,6 +276,17 @@ class SceneTests(unittest.TestCase):
         self.assertEqual(FILTER.unpack_from(data, first[7]), (.5, 7, 0, 0, 0))
         self.assertEqual(FILTER.unpack_from(data, first[7] + FILTER.size), (1, 0, 0, 480, 1))
         self.assertEqual(FILTER.unpack_from(data, second[7]), (.5, 7, 0, 0, 0))
+
+        # A reusable venue follows the selected arrangement. No tempo table
+        # from a particular song should be stored with the stage.
+        shared = rig.banks(scripted=[b"skip"], overrides={b"base": (Material(),)}).motion
+        self.assertEqual(MOTION_HEADER.unpack_from(shared)[9], 0)
+        self.assertEqual(len(data) - len(shared), CLOCK.size + 3*8)
+        for i in range(2):
+            play = PLAY.unpack_from(shared, at + i*PLAY.size)
+            self.assertEqual(play[:4], (0, NONE, 0, 0))
+            self.assertEqual(play[6], NONE)
+            self.assertEqual(play[8], 2 - i)
 
     def test_driver_cycles_and_bad_ranges(self):
         source = directory(raw(10, [

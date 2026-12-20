@@ -1,12 +1,14 @@
 """Resolve Milo objects into a shared Xbox scene allocation."""
 
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, replace
-from math import isfinite
+from math import hypot, isfinite
 from struct import iter_unpack, unpack_from
 import zlib
 
 from xbox_geometry import Light, Lighting, Reader, VERTEX, geometry, read_mesh
 from xbox_motion import (hierarchy, motion, transform, MaterialKeys, TEXTURE, UV_KEYS,
+                         UV_CENTER, UV_ROTATE_CENTER, UV_ROTATE_ORIGIN,
                          FrameFilter, Play, legacy_clock)
 from xbox_textures import bank, read_pass, read_tex, uv_transform, extent, INTENSIFY, WRAP
 
@@ -236,11 +238,76 @@ class Textures(dict):
         return self[name]
 
 
+class VectorKeys:
+    """Piecewise linear source curve, including coincident step keys."""
+
+    def __init__(self, data):
+        self.keys = tuple(iter_unpack("<4f", data))
+        self.times = tuple(k[3] for k in self.keys)
+        if (any(not all(map(isfinite, k)) for k in self.keys) or
+                any(a > b for a, b in zip(self.times, self.times[1:]))):
+            raise ValueError("invalid MatAnim vector curve")
+
+    def at(self, frame, occurrence, default):
+        if not self.keys:
+            return default
+        i = bisect_left(self.times, frame)
+        if i == len(self.keys):
+            return self.keys[-1][:3]
+        if self.times[i] == frame:
+            end = bisect_right(self.times, frame, i)
+            return self.keys[min(i + occurrence, end - 1)][:3]
+        if not i:
+            return self.keys[0][:3]
+        a, b = self.keys[i-1], self.keys[i]
+        t = (frame - a[3]) / (b[3] - a[3])
+        return tuple(x + (y - x) * t for x, y in zip(a[:3], b[:3]))
+
+
+def animated_uv(mode, matrix, positions, scales, rotations):
+    """Merge the three timelines at authored knots, before composing the UVs."""
+    if mode not in (1, 4) or len(matrix) != 12 or not all(map(isfinite, matrix)):
+        raise ValueError("unsupported animated texture basis")
+    pos, size, turn = (VectorKeys(data) for data in (positions, scales, rotations))
+    times = {}
+    for curve in (pos, size, turn):
+        for frame in curve.times:
+            times[frame] = max(times.get(frame, 0),
+                               bisect_right(curve.times, frame) - bisect_left(curve.times, frame))
+    lengths = tuple(hypot(*matrix[i:i+3]) for i in (0, 3, 6))
+    if scales and not rotations and not all(lengths[:2]):
+        raise ValueError("cannot recover texture axes for animated scale")
+    if rotations:
+        kind = UV_ROTATE_CENTER if mode == 1 else UV_ROTATE_ORIGIN
+    elif mode == 1 and positions and scales:
+        kind = UV_CENTER
+    else:
+        kind = UV_KEYS
+    keys = []
+    for frame in sorted(times):
+        for repeat in range(times[frame]):
+            p = pos.at(frame, repeat, matrix[9:])
+            s = size.at(frame, repeat, lengths)
+            if rotations:
+                angles = turn.at(frame, repeat, ())
+                keys.append((*p[:2], *s[:2], *angles, frame))
+                continue
+            basis = list(matrix[:9])
+            if scales:
+                for row in range(2):
+                    for axis in range(2):
+                        basis[row*3 + axis] *= s[row] / lengths[row]
+            # Centering multiplies the translation by the basis. Delay that
+            # product until sampling when both vary across the same interval.
+            affine = uv_transform(4 if kind == UV_CENTER else mode, tuple(basis) + tuple(p))
+            keys.append((*affine, frame))
+    return kind, tuple(keys)
+
+
 def legacy_material_keys(body, bases=None, name=b"", owners=None, driven=False):
-    """Resolve GH1 MatAnim 5 texture and translation keys by stage.
+    """Resolve GH1 MatAnim 5 texture and transform keys by stage.
 
     bases maps stage numbers to the material's (texgen, texture matrix).
-    A translation is affine in UV space while that basis stays fixed.
     """
     seen = set()
     while True:
@@ -271,17 +338,12 @@ def legacy_material_keys(body, bases=None, name=b"", owners=None, driven=False):
         name, body = owner, owners[b"MatAnim", owner]
     channels = []
     for stage, (positions, scales, rotations, images) in enumerate(stages):
-        if scales or rotations:
-            raise ValueError("MatAnim needs animated scale or rotation")
-        if positions:
+        if positions or scales or rotations:
             if not bases or stage not in bases:
                 raise ValueError("missing animated texture basis")
             mode, matrix = bases[stage]
-            if mode not in (1, 4) or len(matrix) != 12:
-                raise ValueError("unsupported animated texture basis")
-            keys = tuple((*uv_transform(mode, tuple(matrix[:9]) + p[:3]), p[3])
-                         for p in iter_unpack("<4f", positions))
-            channels.append(MaterialKeys(target, stage, UV_KEYS, keys))
+            kind, keys = animated_uv(mode, matrix, positions, scales, rotations)
+            channels.append(MaterialKeys(target, stage, kind, keys))
         if images:
             channels.append(MaterialKeys(target, stage, TEXTURE, images))
     return tuple(channels)
@@ -483,7 +545,10 @@ class Rig:
 
     def banks(self, order=None, clips=(), plays=(), overrides=None, external=None, tables=None,
               templates=None, animated=(), lighting=None, section_clock=None, scripted=(), bases=None):
-        """Expand selected roots in order, or all ungrouped GH2 drawables."""
+        """Expand selected roots in order, or all ungrouped GH2 drawables.
+
+        GH1 sections follow the active chart unless supplied a fixed clock.
+        """
         textures = Textures(self.source, external, tables)
         passes, ids, chains = [], {}, {}
         order, spans = self.draw_list(order)
@@ -542,8 +607,8 @@ class Rig:
         # Secondary passes may be referenced directly by their authored name.
         clips = [tuple(clip) for clip in clips]
         plays = list(plays)
-        if section_clock is not None:
-            clock = tuple(section_clock)
+        if self.section is not None or section_clock is not None:
+            clock = tuple(section_clock) if section_clock is not None else None
             drivers = []
             for filters, channels in self.section_tracks(self.section, scripted, bases):
                 drivers.append(Play(len(clips), clock, filters=filters))
