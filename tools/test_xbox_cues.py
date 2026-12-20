@@ -192,6 +192,35 @@ class VenueTest(TestCase):
         self.assertEqual([unpack_from("<I", raw, 88 + 24*(10+i))[0] for i in range(3)],
                          [2, 1, 0])
 
+    def test_crowd_lighting(self):
+        show = (0x11, [(5, "sign"), (5, "set_showing"), (0, 1)])
+        delay = (0x11, [(5, "arena"), (5, "delay_task"), (0, 1920), show])
+        names = ["set_lights_bad", "set_lights_okay_verse", "set_lights_okay_solo",
+                 "set_lights_great_chorus"]
+        script = [(0x11, [(5, "func"), (5, name), show]) for name in names]
+        script[-1][1].append(delay)
+        triggers = venue_triggers(script, None, {}, players=2, nodes={b"sign": 0})
+        self.assertEqual([t.event for t in triggers], [10, 11, 13, 15, 15])
+        ids = cue_ids([SimpleNamespace(triggers=triggers)])
+        self.assertEqual(len(ids), 4)
+        chart = index_chart(compile_chart(midi()), ids)
+        self.assertEqual(HEADER.unpack_from(chart)[6], 1)
+        self.assertEqual(unpack_from("<I", chart, 28)[0], ids[self.verse.key()])
+        for bad in (None, (1, 1), (2, 1), (0, float("inf")), (1, 1 + 1e-10)):
+            with self.assertRaisesRegex(ValueError, "thresholds"):
+                bank(triggers, {b"sign": 0}, ids, excitement=bad)
+        raw = bank(triggers, {b"sign": 0}, ids, excitement=(15, 70), players=2)
+        self.assertEqual(raw[:4], b"GXQ7")
+        self.assertEqual(unpack_from("<II", raw, 32), (1, 5))
+        controls = [ids[b"EVENTS", 0, name] for name in
+                    (b"[music_start]", b"[verse]", b"[chorus]", b"[solo]")]
+        self.assertEqual(unpack_from("<4I2fI", raw, 40), (*controls, 15, 70, 2))
+        self.assertEqual(unpack_from("<IfII", raw, 68), (15, 1920, 1, 0))
+        for step, channel in enumerate((10, 11, 13, 15, 17)):
+            self.assertEqual(unpack_from("<III", raw, 84 + (4+channel)*24), (step, 1, 0))
+        simple = bank(triggers[:-1], {b"sign": 0}, ids, excitement=(15, 70))
+        self.assertEqual(unpack_from("<II", simple, 32), (0, 0))
+
     def test_multiplayer_visibility(self):
         multiplayer = (0x11, [(5, "game"), (5, "multiplayer")])
         show = (0x11, [(5, "arena::sign"), (5, "set_showing"), (0, 1)])

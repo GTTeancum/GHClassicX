@@ -32,6 +32,26 @@ constexpr bool queueCheck() {
     return clock.sampleAt(clock.frame(28799999)) == 28799999;
 }
 static_assert(queueCheck());
+constexpr bool lightingCheck() {
+    LightRules r{{1, 2, 3, 4}, 25, 75, 1};
+    LightState s{};
+    s.crowd(r, 0, 120);
+    if (s.due || !s.event(r, 1, 3840) || s.event(r, 1, 3850)) return false;
+    s.event(r, 3, 3840);
+    s.crowd(r, 75, 5000);
+    if (s.due != 5760 || s.commit(r) != 15) return false;
+    s.event(r, 4, 5800);
+    s.event(r, 3, 6000);
+    if (s.commit(r) != 0) return false;
+    s.crowd(r, 25, 7680);
+    if (s.due != 9600 || s.commit(r) != 12) return false;
+    s.crowd(r, 24, 9700);
+    if (s.commit(r) != 10) return false;
+    r.players = 2;
+    s.event(r, 4, 12000);
+    return s.commit(r) == 16;
+}
+static_assert(lightingCheck());
 }
 unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned nodes,
                          const VideoInfo& video) {
@@ -50,16 +70,32 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
     fclose(f);
     auto& h = *static_cast<Header*>(storage);
     if (!ok) return 0;
+    const bool lights = !memcmp(h.magic, "GXQ7", 4);
     const bool delayed = !memcmp(h.magic, "GXQ6", 4);
-    liveGroups = delayed || !memcmp(h.magic, "GXQ5", 4) ? 10 : 0;
+    channels = lights ? 17 : (delayed || !memcmp(h.magic, "GXQ5", 4) ? 10 : 0);
+    liveGroups = channels;
     const auto* extra = reinterpret_cast<const uint32_t*>(&h + 1);
     unsigned queueSize = 0, routes = 0;
     uint64_t prefix = sizeof(h);
-    if (delayed) {
+    if (delayed || lights) {
         if (file.bytes < sizeof(h) + 8) return 0;
         routes = extra[0];
         queueSize = extra[1];
-        if (!routes || !queueSize || routes > file.bytes / sizeof(HitRoute)) return 0;
+        if ((!routes && delayed) || bool(routes) != bool(queueSize) ||
+            routes > file.bytes / sizeof(HitRoute)) return 0;
+        if (lights) {
+            if (file.bytes < sizeof(h) + 8 + sizeof(LightRules)) return 0;
+            rules = reinterpret_cast<const LightRules*>(extra + 2);
+            if (!__builtin_isfinite(rules->okay) || !__builtin_isfinite(rules->great) ||
+                !(rules->okay < rules->great) || !rules->players || rules->players > 2) return 0;
+            for (unsigned i = 0; i < 4; ++i) {
+                if (rules->events[i] >= h.groups) return 0;
+                for (unsigned j = 0; j < i; ++j)
+                    if (rules->events[i] == rules->events[j]) return 0;
+            }
+            extra += sizeof(LightRules)/4;
+            prefix += sizeof(LightRules);
+        }
         liveGroups += routes;
         prefix += 8 + uint64_t(routes)*sizeof(HitRoute);
     }
@@ -80,14 +116,17 @@ unsigned VenueCues::load(Extent file, void* storage, unsigned capacity, unsigned
                                                h.bytes - h.drivers * sizeof(motion::Driver));
     visibility = static_cast<int8_t*>(storage) + h.bytes;
     unsigned used = (h.bytes + nodes + 3) & ~3u;
-    if (delayed) {
+    if (routes) {
         if (uintptr_t(storage) & 7) return 0;
         used = (used + 7) & ~7u;
     }
     if (used > capacity || queueSize > (capacity-used)/sizeof(PendingHit)) return 0;
-    if (delayed && !pending.bind(reinterpret_cast<const HitRoute*>(extra+2), routes,
-                                 reinterpret_cast<PendingHit*>(static_cast<uint8_t*>(storage)+used),
-                                 queueSize)) return 0;
+    if (routes) {
+        const auto* table = reinterpret_cast<const HitRoute*>(extra+2);
+        auto* heap = reinterpret_cast<PendingHit*>(static_cast<uint8_t*>(storage)+used);
+        if (!pending.bind(table, routes, heap, queueSize) || table[routes-1].fret >= channels)
+            return 0;
+    }
     for (unsigned i = 0; i < 2*(groupCount + liveGroups); ++i) {
         const auto& g = groups[i];
         if (g.first > h.steps || g.count > h.steps - g.first || g.next) return 0;
@@ -137,7 +176,8 @@ Lighting VenueCues::lightAt(uint32_t sample) const {
     return out;
 }
 
-bool VenueCues::attach(Stage& stage, const Lighting& initial) {
+bool VenueCues::attach(Stage& stage, const Lighting& initial, unsigned players) {
+    if (rules && rules->players != players) return false;
     base = initial;
     clock = &stage.venueTempo();
     return stage.attach({this,
@@ -150,7 +190,9 @@ bool VenueCues::attach(Stage& stage, const Lighting& initial) {
             auto& cues = *static_cast<VenueCues*>(context);
             return cues.valid && cues.drain(sample);
         },
-        liveGroups ? hit : nullptr
+        liveGroups ? hit : nullptr,
+        rules ? crowd : nullptr,
+        rules ? won : nullptr
     }, drivers, driverCount);
 }
 
@@ -166,7 +208,8 @@ void VenueCues::reset() {
     start = base;
     target = nullptr;
     cursor = 0;
-    valid = true;
+    lighting = {};
+    valid = !rules || live(10, 0, 0);
 }
 
 bool VenueCues::dispatch(const Chart& chart, const Event& event) {
@@ -184,17 +227,38 @@ bool VenueCues::dispatch(const Chart& chart, const Event& event) {
         memcpy(&frame, payload, sizeof(frame));
         if (!__builtin_isfinite(frame) || frame < 0) return false;
     }
-    return trigger(cue.id, frame, event.sample);
+    if (!trigger(cue.id, frame, event.sample)) return false;
+    return !rules || !lighting.event(*rules, cue.id, frame) || live(11, frame, event.sample);
 }
 
 bool VenueCues::drain(uint32_t sample) {
-    while (!pending.empty()) {
-        const double frame = pending.next();
+    while (!pending.empty() || lighting.due) {
+        const bool change = lighting.due && (pending.empty() || lighting.due < pending.next());
+        const double frame = change ? lighting.due : pending.next();
         const uint32_t at = clock->sampleAt(frame);
         if (at > sample) break;
-        if (!trigger(groupCount + 10 + pending.pop(), float(frame), at)) return false;
+        if (change) {
+            const unsigned id = lighting.commit(*rules);
+            if (id && !live(id, frame, at)) return false;
+        } else if (!trigger(groupCount + channels + pending.pop(), float(frame), at)) return false;
     }
     return true;
+}
+
+void VenueCues::crowd(void* context, uint32_t sample, float value) {
+    auto& cues = *static_cast<VenueCues*>(context);
+    cues.valid = cues.valid && cues.drain(sample);
+    if (cues.valid) cues.lighting.crowd(*cues.rules, value, cues.clock->frame(sample));
+}
+
+bool VenueCues::won(void* context, uint32_t sample) {
+    auto& cues = *static_cast<VenueCues*>(context);
+    return cues.valid && cues.live(14, cues.clock->frame(sample), sample);
+}
+
+bool VenueCues::live(unsigned channel, double frame, uint32_t sample) {
+    return trigger(groupCount + channel, float(frame), sample) &&
+           (liveGroups == channels || pending.schedule(channel, frame));
 }
 
 void VenueCues::hit(void* context, StageHit hit) {
@@ -207,9 +271,7 @@ void VenueCues::hit(void* context, StageHit hit) {
     while (mask && cues.valid) {
         const unsigned fret = __builtin_ctz(mask);
         mask &= mask - 1;
-        cues.valid = cues.trigger(cues.groupCount + fret, hit.beatFrame, hit.sample);
-        if (cues.valid && cues.liveGroups > 10)
-            cues.valid = cues.pending.schedule(fret, cues.clock->frame(hit.sample));
+        cues.valid = cues.live(fret, cues.clock->frame(hit.sample), hit.sample);
     }
 }
 

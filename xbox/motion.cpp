@@ -562,6 +562,19 @@ StageEvents Motion::events(StageEvents cues) {
                 m.venue.hit(m.venue.context, hit);
             }
             if (m.downstream.hit) m.downstream.hit(m.downstream.context, hit);
+        },
+        [](void* context, uint32_t at, float value) {
+            auto& m = *static_cast<Motion*>(context);
+            if (m.venue.crowd) m.venue.crowd(m.venue.context, at, value);
+            if (m.downstream.crowd) m.downstream.crowd(m.downstream.context, at, value);
+        },
+        [](void* context, uint32_t at) {
+            auto& m = *static_cast<Motion*>(context);
+            if (m.venue.won) {
+                m.sampled = false;
+                if (!m.venue.won(m.venue.context, at) || !m.sample(at)) return false;
+            }
+            return !m.downstream.won || m.downstream.won(m.downstream.context, at);
         }};
 }
 } // namespace ghx

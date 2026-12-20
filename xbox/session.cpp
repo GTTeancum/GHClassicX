@@ -37,6 +37,10 @@ void Session::judge(uint8_t seat, const Decision& decision) {
         }
         if (meter.value > rules.maximum) meter.value = rules.maximum;
         if (meter.value < rules.minimum) meter.value = rules.minimum;
+        if (stage.crowd && playback.position() < until) {
+            dispatchChart();
+            stage.crowd(stage.context, playback.position(), meter.value);
+        }
         if (meter.value < rules.lose) {
             meter.failed = true;
             const int64_t at = decision.sample - setup.player[seat].syncSamples;
@@ -126,6 +130,7 @@ bool Session::restart() {
     if (!playback.begin(set->chart(), players, setup.count(), 0, rate))
         return fail(Phase::ChartError);
     if (stage.reset) stage.reset(stage.context, set->chart());
+    if (setup.hasMeter() && stage.crowd) stage.crowd(stage.context, 0, meter.value);
     if (from) {
         playback.seek(0, from);
         if (stage.event) {
@@ -238,6 +243,10 @@ Phase Session::update() {
             return state;
         }
         results[i].failed = meter.failed;
+    }
+    if (!meter.failed && stage.won && !stage.won(stage.context, until)) {
+        finish(Phase::StageError);
+        return state;
     }
     const Setup& setup = set->config();
     if (!bests.fits(setup)) {

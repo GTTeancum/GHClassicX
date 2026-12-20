@@ -102,7 +102,7 @@ class Change:
 
 @dataclass(frozen=True)
 class Trigger:
-    track: str | None  # None selects a live hit, indexed by seat * 5 + fret
+    track: str | None  # None selects a live hit (0..9) or lighting function (10..16)
     event: str | int  # exact MIDI text or note-on pitch
     steps: tuple[Change, ...]  # successive triggers cycle through these steps
     parallel: tuple[Change, ...] = ()  # independently cycling script on the same event
@@ -115,7 +115,7 @@ class Trigger:
             raise ValueError("invalid venue schedule")
         schedule = (self.delay, self.period, self.phase) if self.delay or self.period != 1 else ()
         if self.track is None:
-            if type(self.event) != int or not 0 <= self.event < 10 or not self.steps:
+            if type(self.event) != int or not 0 <= self.event < 17 or not self.steps:
                 raise ValueError("invalid live hit trigger")
             return (None, self.event) + schedule
         if not self.track or not self.steps:
@@ -145,6 +145,13 @@ GH1_EVENTS = {
     ("EVENTS", "[chorus]"): "chorus",
     ("EVENTS", "[solo]"): "solo",
 }
+
+# Order shared with the Xbox lighting state machine in venue_tasks.h.
+LIGHT_FUNCTIONS = ("set_lights_bad",) + tuple(
+    f"set_lights_{level}_{section}" for level in ("okay", "great")
+    for section in ("verse", "chorus", "solo"))
+LIGHT_EVENTS = tuple((b"EVENTS", 0, text) for text in
+                     (b"[music_start]", b"[verse]", b"[chorus]", b"[solo]"))
 
 
 def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
@@ -289,6 +296,9 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
     automatic = bindings is None
     if automatic:
         bindings = {key: name for key, name in GH1_EVENTS.items() if name in handlers}
+        for i, name in enumerate(LIGHT_FUNCTIONS):
+            if name in functions or name in handlers:
+                bindings[None, 10+i] = name
         if "hit_gem" in handlers or "hit_gem" in functions:
             # src/gh1/scripts.dta routes hit_p0_fret1..5 only.
             for i in range(5):
@@ -302,7 +312,8 @@ def venue_triggers(script, bindings, targets, *, players=None, nodes=None):
         schedules = {}
         for phase, name in enumerate(sequence):
             batches = {}
-            if track is None and (type(event) != int or not 0 <= event < 5*(players or 2)):
+            if track is None and (type(event) != int or not
+                                  (0 <= event < 5*(players or 2) or 10 <= event < 17)):
                 raise ValueError("invalid live hit binding")
             values = ((0, event % 5),) if track is None and name == "hit_gem" else ()
             if values and name in functions and (not functions[name] or functions[name][0][0] != 0x10
@@ -350,7 +361,13 @@ def combine_triggers(authored, scripted):
 
 
 def cue_ids(scenes):
-    keys = {trigger.key() for scene in scenes for trigger in scene.triggers if trigger.track is not None}
+    keys = set()
+    for scene in scenes:
+        for trigger in scene.triggers:
+            if trigger.track is not None:
+                keys.add(trigger.key())
+            elif trigger.event >= 10:
+                keys.update(LIGHT_EVENTS)
     return {key: i for i, key in enumerate(sorted(keys))}
 
 
@@ -451,17 +468,33 @@ def scheduled_chart(data, events, immediate, pending):
     return header + timeline + records + pool
 
 
-def bank(triggers, nodes, ids, drivers=None, tracks=0, *, hit_capacity=0):
+def bank(triggers, nodes, ids, drivers=None, tracks=0, *, hit_capacity=0,
+         excitement=None, players=1):
     drivers = drivers or {}
     slots = {name: i for i, name in enumerate(drivers)}
     switches = bytearray()
     triggers = tuple(triggers)
     live = any(t.track is None for t in triggers)
+    lighting = any(t.track is None and t.event >= 10 for t in triggers)
+    channels = 17 if lighting else 10 if live else 0
     routes = sorted({t.key() for t in triggers if t.track is None and (t.delay or t.period != 1)})
-    route_ids = {key: len(ids) + 10 + i for i, key in enumerate(routes)}
+    route_ids = {key: len(ids) + channels + i for i, key in enumerate(routes)}
+    if lighting:
+        if (not excitement or len(excitement) != 2 or not all(map(isfinite, excitement))
+                or not excitement[0] < excitement[1] or players not in (1, 2)):
+            raise ValueError("expected authored okay and great crowd thresholds")
+        okay, great = unpack_from("<2f", pack("<2f", *excitement))
+        if not okay < great:
+            raise ValueError("indistinguishable Xbox crowd thresholds")
+        if not any(key[1] < 10 for key in routes):
+            hit_capacity = 0
+        # At most one change per four beats, plus intro, music start and win.
+        delays = [key[2] for key in routes if key[1] >= 10]
+        if delays:
+            hit_capacity += 4 + int(max(delays) // 1920)
     if routes and (not 0 < hit_capacity <= 65535 or len(routes) > 65535):
         raise ValueError("invalid live hit queue capacity")
-    groups = [(0, 0)] * (2 * (len(ids) + (10 if live else 0) + len(routes)))
+    groups = [(0, 0)] * (2 * (len(ids) + channels + len(routes)))
     steps, overrides = bytearray(), bytearray()
     for trigger in triggers:
         key = trigger.key()
@@ -496,11 +529,13 @@ def bank(triggers, nodes, ids, drivers=None, tracks=0, *, hit_capacity=0):
                 if node not in nodes or showing not in (-1, 0, 1):
                     raise ValueError("invalid visibility target")
                 overrides.extend(pack("<Ii", nodes[node], showing))
-    tag = b"GXQ6" if routes else b"GXQ5" if live else b"GXQ4"
+    tag = b"GXQ7" if lighting else b"GXQ6" if routes else b"GXQ5" if live else b"GXQ4"
     raw = bytearray(pack("<4s7I", tag, 0, 0, len(ids), len(steps) // 192,
                          len(overrides) // 8, len(switches) // 24, len(slots)))
-    if routes:
+    if routes or lighting:
         raw.extend(pack("<II", len(routes), hit_capacity))
+        if lighting:
+            raw.extend(pack("<4I2fI", *(ids[key] for key in LIGHT_EVENTS), *excitement, players))
         for _, fret, delay, period, phase in routes:
             raw.extend(pack("<IfII", fret, delay, period, phase))
     for first, count in groups:

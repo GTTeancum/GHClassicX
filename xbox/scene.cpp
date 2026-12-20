@@ -87,7 +87,7 @@ SceneError Scene::load(const Catalog& catalog, Residency& memory, const VideoInf
         auto* scratch = static_cast<uint8_t*>(memory.scratch());
         const unsigned used = highway.cues.load(extent(d.parts[4], path), scratch, limit.scratch,
                                                 stage.nodeCount(), video);
-        if (!used || used >= limit.scratch || !highway.cues.attach(stage, frame.lights))
+        if (!used || used >= limit.scratch || !highway.cues.attach(stage, frame.lights, players))
             return SceneError::Layout;
         auto* items = reinterpret_cast<Placement*>(scratch + used);
         if (!highway.load(ui, items, (limit.scratch - used) / sizeof(Placement)) ||

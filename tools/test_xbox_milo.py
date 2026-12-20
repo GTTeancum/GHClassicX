@@ -297,6 +297,16 @@ class SceneTests(unittest.TestCase):
         scheduled, = payloads[b"GXQ6"]
         self.assertEqual(unpack_from("<II", scheduled, 32), (5, 20))
         self.assertEqual(queued.peak[3], 20*(36+16) + ((len(scheduled)+len(rig.nodes)+7) & ~7))
+        script[0][1][2][1][0] = (5, "set_lights_great_verse")
+        lit = Scene.gameplay(2, rig, 0, camera, scenes[0].lights, (layout, layout),
+                             {"piece": [b"model"]}, script=script, excitement=(20, 60),
+                             overrides={b"base": (Material(),)})
+        venue = Scenes(Packs(), [scenes[0], lit], set(), 0, 20)
+        lighting, = payloads[b"GXQ7"]
+        self.assertEqual(unpack_from("<5I", lighting, 12), (4, 1, 0, 1, 1))
+        self.assertEqual(unpack_from("<2fI", lighting, 56), (20, 60, 2))
+        self.assertEqual(unpack_from("<IfII", lighting, 68), (14, 200, 1, 0))
+        self.assertEqual(venue.peak[3], 20*36 + 4*16 + ((len(lighting)+len(rig.nodes)+7) & ~7))
 
     def test_section_clocks_and_shared_keys(self):
         chart = (CHART.pack(b"GXC1", 960, 1, RATE, 1, 7, 0) +

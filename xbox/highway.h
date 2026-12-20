@@ -15,7 +15,7 @@ struct Overlay { Group group; CameraBox camera; };
 class VenueCues {
 public:
     unsigned load(Extent file, void* storage, unsigned capacity, unsigned nodes, const VideoInfo& video);
-    bool attach(Stage& stage, const Lighting& initial);
+    bool attach(Stage& stage, const Lighting& initial, unsigned players);
     bool prepare(uint32_t sample, const VideoInfo& video, SceneFrame& frame) const;
 private:
     struct GroupState { uint32_t first, count, next; };
@@ -36,6 +36,12 @@ private:
     int8_t* visibility = nullptr;
     unsigned groupCount = 0, nodeCount = 0, cursor = 0;
     unsigned liveGroups = 0;
+    unsigned channels = 0;
+    const LightRules* rules = nullptr;
+    LightState lighting{};
+    bool live(unsigned channel, double frame, uint32_t sample);
+    static void crowd(void* context, uint32_t sample, float value);
+    static bool won(void* context, uint32_t sample);
     HitQueue pending{};
     const motion::VenueTempo* clock = nullptr;
     bool drain(uint32_t sample);

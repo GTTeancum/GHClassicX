@@ -25,17 +25,18 @@ class Scene:
     fonts: tuple = ()
     triggers: tuple = ()
     drivers: dict | None = None
+    excitement: tuple | None = None
 
     @classmethod
     def gameplay(cls, scene_id, rig, clear, camera, lights, layouts, templates, *,
-                 script=(), bindings=None, targets=None, triggers=(), **options):
+                 script=(), bindings=None, targets=None, triggers=(), excitement=None, **options):
         """Build the stage, highway and animation slots from a single rig."""
         drivers = {name: (name,) for kind, name in rig.source.objects
                    if kind in (b"TransAnim", b"MatAnim")}
         drivers.update(targets or {})
         scripted = venue_triggers(script, bindings, drivers, players=len(layouts), nodes=rig.nodes)
         triggers = combine_triggers(triggers, scripted)
-        if any(t.track is None and t.event >= 5*len(layouts) for t in triggers):
+        if any(t.track is None and 5*len(layouts) <= t.event < 10 for t in triggers):
             raise ValueError("live hit trigger references missing player")
         actions = [action for trigger in triggers for step in trigger.steps + trigger.parallel
                    for action in step.animations]
@@ -46,7 +47,7 @@ class Scene:
         layout = layout_bank(rig.nodes, banks.groups, layouts)
         return cls(scene_id, len(layouts), clear, camera, rig.nodes, lights,
                    banks.geometry, banks.textures, banks.motion, layout,
-                   triggers=triggers, drivers=banks.drivers)
+                   triggers=triggers, drivers=banks.drivers, excitement=excitement)
 
 
 def word(data, at):
@@ -99,11 +100,11 @@ class Scenes:
                 # placements already bounds every note head on both lanes.
                 # Each head has at most one pending chain, regardless of delays.
                 cues = bank(s.triggers, s.nodes, ids, s.drivers, word(s.motion, 16),
-                            hit_capacity=placements)
+                            hit_capacity=placements, excitement=s.excitement, players=s.players)
                 raw.extend(add_bank(packs, cues[:4], cues, 8))
                 seats.add(s.players)
                 used = len(cues) + len(s.nodes)
-                if cues[:4] == b"GXQ6":
+                if cues[:4] in (b"GXQ6", b"GXQ7") and word(cues, 36):
                     used = ((used + 7) & ~7) + word(cues, 36) * 16
                 scratch = placements * 36 + ((used + 3) & ~3)
             elif not s.layout and not s.fonts:

@@ -38,6 +38,8 @@ struct StageEvents {
     // Called once after dispatch, including at the initial practice seek.
     bool (*advance)(void*, uint32_t sample) = nullptr;
     void (*hit)(void*, StageHit) = nullptr;
+    void (*crowd)(void*, uint32_t sample, float value) = nullptr;
+    bool (*won)(void*, uint32_t sample) = nullptr;
 };
 
 enum class Phase : uint8_t {

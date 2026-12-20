@@ -3,6 +3,51 @@
 #include <stdint.h>
 
 namespace ghx::track {
+struct LightRules {
+    uint32_t events[4]; // music start, verse, chorus, solo
+    float okay, great;
+    uint32_t players;
+};
+static_assert(sizeof(LightRules) == 28);
+
+// src/gh1/scripts.dta coalesces section and excitement changes until the
+// next multiple of four beats. Pre-music changes only set the baseline.
+struct LightState {
+    unsigned level = 1, section = 0, litLevel = 1, litSection = 0;
+    bool music = false;
+    double due = 0;
+    constexpr void changed(double frame) {
+        if (music && !due) due = (uint64_t(frame / 1920.) + 1) * 1920.;
+    }
+    constexpr void crowd(const LightRules& rules, float value, double frame) {
+        unsigned next = value < rules.okay ? 0 : value < rules.great ? 1 : 2;
+        if (next == level) return;
+        level = next;
+        changed(frame);
+    }
+    constexpr bool event(const LightRules& rules, unsigned id, double frame) {
+        if (id == rules.events[0] && !music) {
+            music = true;
+            litLevel = level;
+            litSection = section;
+            return true;
+        }
+        for (unsigned i = 0; i < 3; ++i)
+            if (id == rules.events[i+1] && section != i) {
+                section = i;
+                changed(frame);
+            }
+        return false;
+    }
+    constexpr unsigned commit(const LightRules& rules) {
+        due = 0;
+        if (litLevel == level && litSection == section) return 0;
+        litLevel = level;
+        litSection = section;
+        if (rules.players == 2 || level == 2) return 14 + section;
+        return level == 0 ? 10 : 11 + section;
+    }
+};
 struct HitRoute {
     uint32_t fret;
     float delay;
@@ -20,7 +65,7 @@ static_assert(sizeof(HitRoute) == 16 && sizeof(PendingHit) == 16);
 class HitQueue {
     const HitRoute* routes = nullptr;
     PendingHit* heap = nullptr;
-    unsigned first[11]{}, occurrences[10]{};
+    unsigned first[18]{}, occurrences[17]{};
     unsigned capacity = 0, count = 0, serial = 0;
 
     constexpr double due(PendingHit h) const {
@@ -59,7 +104,7 @@ public:
         capacity = limit;
         clear();
         unsigned i = 0;
-        for (unsigned fret = 0; fret < 10; ++fret) {
+        for (unsigned fret = 0; fret < 17; ++fret) {
             first[fret] = i;
             while (i < length && table[i].fret == fret) {
                 const auto& r = table[i];
@@ -68,11 +113,11 @@ public:
                 ++i;
             }
         }
-        first[10] = i;
+        first[17] = i;
         return i == length;
     }
     constexpr bool schedule(unsigned fret, double frame) {
-        if (fret >= 10 || occurrences[fret] > UINT16_MAX) return false;
+        if (fret >= 17 || occurrences[fret] > UINT16_MAX) return false;
         return insert({frame, serial++, uint16_t(occurrences[fret]++), uint16_t(first[fret])},
                       first[fret+1]);
     }
