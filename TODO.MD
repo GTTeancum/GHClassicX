@@ -12,7 +12,7 @@ The user had finished many of these in an earlier version of this setup, since d
      Checked on the discs, 2026-12-22: Rocks the 80s has no guitar, bass or finish GH2 lacks. Every body on GH1's list is also in GH2, and the installer already files GH1's extra finishes under GH2's guitars. Still to check: that the guitar picker shows them all.
    - All of this preparation happens in an installer on the PC, before the player copies the game to their Xbox.
    - Found on the discs, 2026-12-22: GH2's own scene loader still has paths for GH1's file version and object versions, and renames GH1's old menu types to GH2's. Not yet tried with a real GH1 file. Rocks the 80s uses only object versions GH2 already uses.
-2. Costume select for characters: choose from any available, including the GH1 and GH2 variants of the same character.
+2. Costume select for characters: choose from any available, including the GH1, GH2 and Rocks the 80s variants of the same character. Later, DLC characters and outfits too. Each character and outfit is added to every menu where one is picked.
 3. Import custom songs and songs from other games (Guitar Hero, Rock Band) as a DLC playlist.
 4. Custom campaign playlists, including venues.
 5. Import custom characters. Neversoft Guitar Hero characters bring their own animations, possibly Rock Band 2 Wii characters too. Others are handled by animation retargeting: pick a donor character.
