@@ -58,6 +58,7 @@ void gpu_let_go(struct Faces* faces);
 void gpu_free(struct Block* block); // once the chip is done with it
 u32 gpu_finished(void); // the last picture that reached the screen
 u64 gpu_shown_at(u32 picture); // when, by KeQueryPerformanceCounter; kept for 16
+enum { FILM_WIDTH = 512, FILM_HEIGHT = 384 }; // as many dots as the disk takes 60 times a second
 void gpu_recording(u32 physical, u32 size); // where it may copy pictures
 u32 record_picture(u32 frame);
 void* gpu_memory(struct Block* block);

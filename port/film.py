@@ -10,7 +10,7 @@ from pathlib import Path
 from xbox import Console
 
 FOLDER = Path(__file__).resolve().parent.parent / "build/port/film"
-SIZE = 640 * 480 * 2
+SIZE = 512 * 384 * 2
 
 
 def main(out):
@@ -26,9 +26,9 @@ def main(out):
     print(f"{length:.1f} s, {len(times)} pictures, {len(times) / ((end - times[0]) / rate):.1f} a second; refreshes each stood for:",
           {n: gaps.count(n) for n in sorted(set(gaps))})
     ffmpeg = subprocess.Popen(
-        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb565le", "-s", "640x480", "-r", "60000/1001", "-i", "-",
+        ["ffmpeg", "-v", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb565le", "-s", "512x384", "-r", "60000/1001", "-i", "-",
          "-ss", f"{(start - sound) / rate:.4f}", "-f", "s16le", "-ar", "48000", "-ac", "2", "-i", str(FOLDER / "sound.raw"),
-         "-t", f"{length:.3f}", "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", out],
+         "-t", f"{length:.3f}", "-vf", "scale=960:720:flags=lanczos", "-c:v", "libx264", "-crf", "16", "-preset", "fast", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "256k", out],
         stdin=subprocess.PIPE)
     with open(FOLDER / "video.raw", "rb") as f:
         at, held = -1, b""

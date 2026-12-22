@@ -9,7 +9,7 @@
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 
-enum { BUFFERS = 4, PICTURE = 640 * 480 * 2, SOUND = 1 << 18, PIECE_BYTES = 1920 };
+enum { BUFFERS = 6, PICTURE = FILM_WIDTH * FILM_HEIGHT * 2, SOUND = 1 << 18, PIECE_BYTES = 1920 };
 volatile u32 recorder; // set from outside: 1 starts, 3 stops; 2 while it runs
 static u8* pictures;
 static u32 physical;
@@ -70,7 +70,7 @@ static DWORD WINAPI writer(LPVOID unused) {
             WriteFile(audio, sound + sound_out % SOUND, SOUND / 4, &n, 0);
             sound_out += SOUND / 4;
         }
-        if (recorder == 3 && !slot[0].state && !slot[1].state && !slot[2].state && !slot[3].state) {
+        if (recorder == 3 && oldest == next_slot && !slot[oldest].state) {
             CloseHandle(video);
             CloseHandle(audio);
             video = 0;

@@ -505,18 +505,18 @@ static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
                                  .palette = MmGetPhysicalAddress(pb_back_buffer())};
     uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
     p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, RECORD_DMA, DEPTH_DMA);
-    p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16, 0x123, width * 4 << 16 | width * 2);
+    p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, FILM_WIDTH << 16, FILM_HEIGHT << 16, 0x123, width * 4 << 16 | FILM_WIDTH * 2);
     p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, to - record_at, 0);
     p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, 0);
     p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, 0);
     pb_end(push1(p, NV097_SET_DITHER_ENABLE, 1));
     now.valid = 0;
-    window(0, 0, width, height);
+    static struct Image film = {.width = FILM_WIDTH, .height = FILM_HEIGHT};
+    target = &film; // so that the screen is set again afterwards
+    window(0, 0, FILM_WIDTH, FILM_HEIGHT);
     cover(&screen, 0, 0, width, height);
     pb_end(push1(pb_begin(), NV097_SET_DITHER_ENABLE, 0));
     now.valid = 0;
-    static struct Image other;
-    target = &other; // so that the screen is set again
     gpu_target(0);
 }
 
