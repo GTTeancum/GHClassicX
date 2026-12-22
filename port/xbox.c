@@ -152,7 +152,7 @@ static void memory_left(const char* when) {
     say("%s: %u KB free\n", when, (unsigned)m.AvailablePages * 4);
 }
 // --- Where the time goes: 1000 times a second, what was the game doing? ---
-enum { SAMPLES = 16384, DEEP = 4 };
+enum { SAMPLES = 8192, DEEP = 24 };
 volatile u32 profiler; // set from outside to the number of samples wanted
 u32 (*samples)[DEEP]; // the interrupted code, then its callers
 static PKTHREAD game_thread;
@@ -172,7 +172,7 @@ static DWORD WINAPI profile(LPVOID unused) {
             unsigned k = 0;
             to[k++] = at[0];
             at += 3;
-            for (end = at + 200; at < end && k < DEEP; ++at)
+            for (end = at + 700; at < end && k < DEEP; ++at)
                 if (*at >= low + 8 && *at < high && ((u8*)*at)[-5] == 0xe8) to[k++] = *at;
         }
         if (++n >= profiler || n == SAMPLES) { say("profiled %u\n", n); n = 0; profiler = 0; }

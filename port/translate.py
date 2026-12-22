@@ -849,8 +849,32 @@ class Emitter:
             return both(f"~({g(rs)} | {g(rt)})", f"~({h(rs)} | {h(rt)})")
         raise Unsupported(f"multimedia operation {fn}.{sa}")
 
+    def whole_copies(self, out):
+        """Where 16 bytes are only carried from one place to another, carry them as one."""
+        taken, q = {}, set()  # register: the line that loaded it
+        out = list(out)
+        for i, line in enumerate(out):
+            if m := COPY_IN.fullmatch(line):
+                taken[m[2]] = i
+                continue
+            if (m := COPY_OUT.fullmatch(line)) and m[2] in taken:
+                r = m[2]
+                j = taken[r]
+                if r not in q or f"q{r} = " not in out[j]:
+                    out[j] = out[j][:-2] + f" q{r} = VEC(a); }}"
+                    q.add(r)
+                out[i] = f"{{ u32 a = ({m[1]}) & ~15u; VEC(a) = q{r}; }}"
+                continue
+            if re.match(r"L\w+:", line) or "ARGS" in line or "f_" in line or "ps2_call" in line or "n_" in line:
+                taken.clear()
+            for r in [r for r in taken if re.search(rf"\b[rh]{r} = ", line)]:
+                del taken[r]
+        self.wide = q
+        return out
+
     def wrap(self, out):
         f = self.f
+        out = self.whole_copies(out)
         args = [r for r in ARGS if r in self.lo]
         fargs = [r for r in FARGS if r in self.fr]
         decl = []
@@ -866,6 +890,7 @@ class Emitter:
             decl.append(f"float f{r} = {'R.f[%d]' % r if r in FARGS or r + 32 in self.inherits else '0'};")
         for r in sorted(self.vf):
             decl.append(f"vec v{r} = {{0, 0, 0, {1 if r == 0 else 0}}};")
+        decl += [f"vec q{r} = {{0}};" for r in sorted(self.wide)]
         for name, text in (("hl", "s64 lo = 0, hi = 0;"), ("hl1", "s64 lo1 = 0, hi1 = 0;"), ("fc", "int fc = 0;"), ("acc", "float acc = 0;"),
                            ("va", "vec va = {0, 0, 0, 0};"), ("q", "float q = 0;"), ("vi", "float vi = 0;")):
             if name in self.flags:
@@ -881,6 +906,10 @@ class Emitter:
                          for line in out if line != ";")
         # A tail call leaves with this function's frame already released.
         return f"void f_{f.start:08x}(void) {{\n{' '.join(decl)}\n{body}\n}}\n"
+
+
+COPY_IN = re.compile(r"\{ u32 a = \((.*)\) & ~15u; r(\d+) = S64\(a\); h\2 = S64\(a \+ 8\); \}")
+COPY_OUT = re.compile(r"\{ u32 a = \((.*)\) & ~15u; S64\(a\) = r(\d+); S64\(a \+ 8\) = h\2; \}")
 
 
 def reads(w):

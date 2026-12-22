@@ -8,9 +8,12 @@ struct Vertex { // 32 bytes, read directly by the chip
     s16 color[4]; // or the four bone weights
     float uv[2];
 };
+// Corners, three to a triangle, on a 16-byte boundary so that sending them is quick.
+struct Faces { u16* corners; u32 count, most, users; };
 struct Mesh {
     struct Block* block; // vertices
-    u16* indices;
+    struct Faces* faces;
+    const u16* indices; // without faces: sent with the drawing
     u32 vertices, count; // count: indices, three to a triangle
     u32 users;
 };
@@ -46,6 +49,8 @@ void gpu_target(struct Image* image); // null: the screen
 void gpu_copy_screen(struct Image* to, int x, int y);
 void gpu_draw(const struct Mesh* mesh, const struct Constants* c, const struct State* s);
 struct Block* gpu_allocate(u32 bytes);
+struct Faces* gpu_faces(const u16* corners, u32 count);
+void gpu_let_go(struct Faces* faces);
 void gpu_free(struct Block* block); // once the chip is done with it
 u32 gpu_finished(void); // the last picture that reached the screen
 u64 gpu_shown_at(u32 picture); // when, by KeQueryPerformanceCounter; kept for 16

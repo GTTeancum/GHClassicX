@@ -26,21 +26,24 @@ def main(seconds, about=None):
 
     def name(a):
         return code[bisect.bisect_right(starts, a) - 1][1] if a else "(waiting)"
-    count = min(int(seconds * 1000), 16000)
+    count = min(int(seconds * 1000), 8000)
     with Console() as x:
         flag = symbol("profiler")
         x.ask(f"setmem addr=0x{flag:x} data={struct.pack('<I', count).hex()}")
         while any(x.memory(flag, 4)):
             time.sleep(.2)
         at, = struct.unpack("<I", x.memory(symbol("samples"), 4))
-        data = x.memory(at, count * 16)
-    rows = [[name(a) for a in struct.unpack_from("<4I", data, i * 16)] for i in range(count)]
+        data = x.memory(at, count * 96)
+    rows = [[name(a) for a in struct.unpack_from("<24I", data, i * 96)] for i in range(count)]
     own, under = collections.Counter(r[0] for r in rows), collections.Counter(n for r in rows for n in set(r))
     for n, c in own.most_common(45):
         print(f"{c * 100 / count:5.1f}%  {under[n] * 100 / count:5.1f}% near  {n[:90]}")
+    print("\nWith everything they call:")
+    for n, c in under.most_common(75):
+        print(f"{c * 100 / count:5.1f}%  {n[:90]}")
     if about:
         print()
-        for n, c in collections.Counter(tuple(r[1:]) for r in rows if about in r[0]).most_common(12):
+        for n, c in collections.Counter(tuple(r[1:5]) for r in rows if about in r[0]).most_common(12):
             print(f"{c * 100 / count:5.1f}%  {' < '.join(v[:40] for v in n)}")
 
 

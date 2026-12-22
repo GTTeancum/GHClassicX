@@ -42,12 +42,12 @@ static void ghx_tell(void)
 {
     if (ghx_told != pb_Put) { pb_start(); ghx_told = pb_Put; }
 }
-uint32_t *pb_begin(void)
+uint32_t *ghx_reserve(unsigned words) // of the ring, all in one piece
 {
-    if (pb_Put && pb_Tail && pb_Put + 136 > ghx_free) {
+    if (pb_Put && pb_Tail && pb_Put + words > ghx_free) {
         const DWORD since = KeTickCount;
         uint32_t *at;
-        if (pb_Tail - pb_Put <= 136) {
+        if (pb_Tail - pb_Put <= words) {
             ghx_tell();
             while ((at = ghx_reading(since)) > pb_Put || at == pb_Head) {}
             *pb_Put = 1 + ((DWORD)pb_Head & 0x0fffffff);
@@ -55,9 +55,14 @@ uint32_t *pb_begin(void)
             ghx_tell();
             ++ghx_wraps;
         }
-        while ((at = ghx_reading(since)) > pb_Put && at - pb_Put <= 144) {}
+        while ((at = ghx_reading(since)) > pb_Put && at - pb_Put <= words + 8) {}
         ghx_free = at > pb_Put ? at - 8 : pb_Tail;
     }
+    return pb_Put;
+}
+uint32_t *pb_begin(void)
+{
+    ghx_reserve(136);
 '@
 # Waking the chip costs several slow register accesses: do it every 4 KB, and
 # whenever something waits for it.

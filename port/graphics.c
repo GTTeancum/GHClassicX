@@ -40,7 +40,7 @@ static void drop(struct Things** t) { struct Things* gone = *t; if (gone) { *t =
 static void let_go(struct Mesh* m) {
     if (!m || --m->users) return;
     gpu_free(m->block);
-    free(m->indices);
+    gpu_let_go(m->faces);
     free(m);
 }
 static s16 whole(float f) { return f >= 1 ? 32767 : f <= -1 ? -32768 : (s16)(f * 32767.f + (f < 0 ? -.5f : .5f)); }
@@ -52,14 +52,12 @@ static u32 pack_normal(const float* n) {
     }
     return (v[0] & 2047) | (v[1] & 2047) << 11 | (u32)(v[2] & 1023) << 22;
 }
-static struct Mesh* new_mesh(u32 vertices, u32 count) {
+static struct Mesh* new_mesh(u32 vertices) {
     struct Mesh* m = calloc(1, sizeof *m);
     if (!m) fail("no memory for a model");
     m->users = 1;
     m->vertices = vertices;
-    m->count = count;
     if (vertices) m->block = gpu_allocate(vertices * sizeof(struct Vertex));
-    if (count && !(m->indices = malloc(count * 2))) fail("no memory for %u corners", count);
     return m;
 }
 static void write_vertices(struct Mesh* m, u32 at) {
@@ -81,7 +79,7 @@ void n_Sync__6PsMeshi(void) {
         const u32 begin = U32(mesh + FACES), end = U32(mesh + FACES_END), from = U32(mesh + VERTS);
         const s32 n = S32(mesh + VERT_COUNT);
         const int verts = flags & 0x1f || !old, faces = flags & 0x20 || !old;
-        struct Mesh* m = new_mesh(verts ? n > 0 && from ? n : 0 : 0, faces ? end > begin ? (end - begin) / 6 * 3 : 0 : old->count);
+        struct Mesh* m = new_mesh(verts && n > 0 && from ? n : 0);
         if (verts) write_vertices(m, from);
         else { // only the faces are new
             m->vertices = old->vertices;
@@ -89,8 +87,9 @@ void n_Sync__6PsMeshi(void) {
             else if (old->block && (m->block = gpu_allocate(old->vertices * sizeof(struct Vertex))))
                 memcpy(gpu_memory(m->block), gpu_memory(old->block), old->vertices * sizeof(struct Vertex));
         }
-        if (m->count) memcpy(m->indices, faces ? (void*)AT(begin) : old->indices, m->count * 2);
-        for (u32 i = 0; i < m->count; ++i) if (m->indices[i] >= m->vertices) { m->count = 0; break; }
+        if (!faces) { if ((m->faces = old->faces)) ++m->faces->users; }
+        else if (end > begin) m->faces = gpu_faces((const u16*)AT(begin), (end - begin) / 6 * 3);
+        if (m->faces && m->faces->most < m->vertices) m->count = m->faces->count;
         put(at, mesh, m);
         let_go(old);
         R.r[4] = (s32)mesh;

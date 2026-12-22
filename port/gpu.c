@@ -9,8 +9,14 @@
 #include "programs.h"
 #include "../xbox/scanout.h"
 
-#define push1 pb_push1
-enum { SPARE_MEMORY = 3712 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21 };
+// The toolkit has these as calls that call others.
+#define HEAD(method, count) ((count) << 18 | (method))
+static inline uint32_t* push1(uint32_t* p, u32 m, u32 a) { p[0] = HEAD(m, 1); p[1] = a; return p + 2; }
+static inline uint32_t* push2(uint32_t* p, u32 m, u32 a, u32 b) { p[0] = HEAD(m, 2); p[1] = a; p[2] = b; return p + 3; }
+static inline uint32_t* push3(uint32_t* p, u32 m, u32 a, u32 b, u32 c) { p[0] = HEAD(m, 3); p[1] = a; p[2] = b; p[3] = c; return p + 4; }
+static inline uint32_t* push4(uint32_t* p, u32 m, u32 a, u32 b, u32 c, u32 d) { p[0] = HEAD(m, 4); p[1] = a; p[2] = b; p[3] = c; p[4] = d; return p + 5; }
+static inline void push(uint32_t* p, u32 m, u32 count) { *p = HEAD(m, count); }
+enum { SPARE_MEMORY = 3328 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21 };
 
 // --- State the chip already holds ---
 static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
@@ -126,7 +132,7 @@ static void constants(unsigned first, const float (*v)[4], unsigned rows) {
         uint32_t* p = push1(pb_begin(), NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + first);
         for (unsigned i = 0; i < n; i += 4) {
             const unsigned m = n - i < 4 ? n - i : 4;
-            pb_push(p++, NV097_SET_TRANSFORM_CONSTANT, m * 4);
+            push(p++, NV097_SET_TRANSFORM_CONSTANT, m * 4);
             memcpy(p, v + i, m * 16);
             p += m * 4;
         }
@@ -147,7 +153,7 @@ static void use_program(int want) {
         for (unsigned i = 0; i < n;) {
             uint32_t* p = push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_LOAD, at + i);
             for (unsigned j = 0; j < 20 && i < n; ++j, ++i) {
-                pb_push(p++, NV097_SET_TRANSFORM_PROGRAM, 4);
+                push(p++, NV097_SET_TRANSFORM_PROGRAM, 4);
                 memcpy(p, programs[want].words + i * 4, 16);
                 p += 4;
             }
@@ -168,13 +174,13 @@ static uint32_t* texture(uint32_t* p, const struct Image* t, int wrap) {
     p = push1(p, NV097_SET_SHADER_STAGE_PROGRAM, NV097_SET_SHADER_STAGE_PROGRAM_STAGE0_2D_PROJECTIVE);
     const u32 at = t->block ? arena_physical + t->block->at : t->palette;
     if (t->linear) {
-        p = pb_push4(p, NV097_SET_TEXTURE_OFFSET, at, 0x1002a | t->format << 8, 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE);
+        p = push4(p, NV097_SET_TEXTURE_OFFSET, at, 0x1002a | t->format << 8, 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE);
         p = push1(p, NV097_SET_TEXTURE_CONTROL1, t->width * 4 << 16);
         p = push1(p, NV097_SET_TEXTURE_IMAGE_RECT, t->width << 16 | t->height);
         return push1(p, NV097_SET_TEXTURE_FILTER, 0x02022000);
     }
     const u32 format = 0x2a | t->format << 8 | t->levels << 16 | __builtin_ctz(t->width) << 20 | __builtin_ctz(t->height) << 24;
-    p = pb_push4(p, NV097_SET_TEXTURE_OFFSET, at, format, wrap ? 0x10101 : 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE | (t->levels - 1) << 14);
+    p = push4(p, NV097_SET_TEXTURE_OFFSET, at, format, wrap ? 0x10101 : 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE | (t->levels - 1) << 14);
     if (t->palette) p = push1(p, NV097_SET_TEXTURE_PALETTE, (at + t->palette) | 1);
     return push1(p, NV097_SET_TEXTURE_FILTER, t->levels > 1 ? 0x02062000 : 0x02022000);
 }
@@ -202,20 +208,48 @@ static uint32_t* raster(uint32_t* p, const struct State* s) {
     p = push1(p, NV097_SET_DEPTH_MASK, write);
     const int cut = s->cut || (s->blend == 3 && !write);
     p = push1(p, NV097_SET_ALPHA_TEST_ENABLE, cut);
-    if (cut) p = pb_push2(p, NV097_SET_ALPHA_FUNC, GEQUAL, 2);
+    if (cut) p = push2(p, NV097_SET_ALPHA_FUNC, GEQUAL, 2);
     // One stencil bit keeps what the PS2 kept in its picture's alpha bit.
-    p = pb_push3(p, NV097_SET_STENCIL_FUNC, s->test_alpha ? NV097_SET_DEPTH_FUNC_V_EQUAL : ALWAYS, !s->test_alpha, 1);
+    p = push3(p, NV097_SET_STENCIL_FUNC, s->test_alpha ? NV097_SET_DEPTH_FUNC_V_EQUAL : ALWAYS, !s->test_alpha, 1);
     p = push1(p, NV097_SET_STENCIL_OP_ZPASS, s->write_alpha ? NV097_SET_STENCIL_OP_V_ZERO :
               s->test_alpha ? NV097_SET_STENCIL_OP_V_INCRSAT : NV097_SET_STENCIL_OP_V_REPLACE);
     p = push1(p, NV097_SET_COLOR_MASK, s->blend ? 0x01010101 : 0);
     p = push1(p, NV097_SET_BLEND_ENABLE, s->blend >= 2);
     if (s->blend < 2) return p;
-    p = pb_push2(p, NV097_SET_BLEND_FUNC_SFACTOR,
+    p = push2(p, NV097_SET_BLEND_FUNC_SFACTOR,
                  s->blend == 3 || s->blend == 4 ? NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA : NV097_SET_BLEND_FUNC_SFACTOR_V_ONE,
                  s->blend == 3 ? NV097_SET_BLEND_FUNC_DFACTOR_V_ONE_MINUS_SRC_ALPHA : NV097_SET_BLEND_FUNC_DFACTOR_V_ONE);
     return push1(p, NV097_SET_BLEND_EQUATION, s->blend == 5 ? NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT : NV097_SET_BLEND_EQUATION_V_FUNC_ADD);
 }
 
+enum { MOST = 2047 };
+struct Faces* gpu_faces(const u16* corner, u32 count) {
+    struct Faces* f = malloc(sizeof *f + count * 2 + 32); // copied 16 bytes at a time
+    if (!f) fail("no memory for %u corners", count);
+    *f = (struct Faces){.corners = (u16*)(((u32)(f + 1) + 15) & ~15u), .count = count, .users = 1};
+    memcpy(f->corners, corner, count * 2);
+    for (u32 i = 0; i < count; ++i) if (corner[i] > f->most) f->most = corner[i];
+    return f;
+}
+// Both on 16-byte boundaries. Past the caches, which have better uses.
+static void stream(uint32_t* to, const void* from, u32 words) {
+    typedef float four __attribute__((vector_size(16), may_alias));
+    four* d = (four*)to;
+    const four* s = from;
+    for (s32 n = words; n > 0; n -= 16, d += 4, s += 4) {
+        __builtin_prefetch(s + 12, 0, 0);
+        const four a = s[0], b = s[1], c = s[2], e = s[3];
+        __asm__("movntps %1, %0" : "=m"(d[0]) : "x"(a));
+        __asm__("movntps %1, %0" : "=m"(d[1]) : "x"(b));
+        __asm__("movntps %1, %0" : "=m"(d[2]) : "x"(c));
+        __asm__("movntps %1, %0" : "=m"(d[3]) : "x"(e));
+    }
+}
+extern uint32_t* ghx_reserve(unsigned words);
+void gpu_let_go(struct Faces* f) {
+    if (!f || --f->users) return;
+    free(f);
+}
 void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
     if (!m || !m->block || !m->count) return;
     const float (*k)[4] = (const float (*)[4])c;
@@ -236,16 +270,36 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
     if (now.vertices != at) {
         enum { ARRAY = NV097_SET_VERTEX_DATA_ARRAY_OFFSET };
         p = push1(p, ARRAY, at);
-        p = pb_push2(p, ARRAY + 8, at + 12, at + 16);
+        p = push2(p, ARRAY + 8, at + 12, at + 16);
         p = push1(p, ARRAY + 36, at + 24);
         now.vertices = at;
     }
     p = push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+    if (m->faces) {
+        pb_end(p);
+        const u16* from = m->faces->corners;
+        for (u32 pairs = m->count / 2; pairs;) {
+            const u32 n = pairs > MOST - 15 ? MOST - 15 : pairs; // a multiple of 16
+            p = ghx_reserve(n + 32);
+            while (((u32)p & 15) != 12) *p++ = 0; // nothing, until the corners start on a boundary
+            push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
+            stream(p, from, n);
+            pb_end(p + n);
+            from += n * 2;
+            pairs -= n;
+        }
+        p = pb_begin();
+        if (m->count & 1) p = push1(p, NV097_ARRAY_ELEMENT32, *from);
+        pb_end(push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END));
+        ++tally.draws;
+        tally.triangles += m->count / 3;
+        return;
+    }
     const u16* index = m->indices;
     unsigned pairs = m->count / 2, room = 108;
     while (pairs) {
         const unsigned n = pairs > room ? room : pairs;
-        pb_push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
+        push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
         memcpy(p, index, n * 4);
         p += n;
         index += n * 2;
@@ -263,7 +317,7 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
 
 static void window(u32 x, u32 y, u32 w, u32 h) {
     uint32_t* p = pb_begin();
-    pb_push(p++, NV097_SET_WINDOW_CLIP_HORIZONTAL, 16);
+    push(p++, NV097_SET_WINDOW_CLIP_HORIZONTAL, 16);
     for (int i = 0; i < 8; ++i) *p++ = x | (x + w - 1) << 16;
     for (int i = 0; i < 8; ++i) *p++ = y | (y + h - 1) << 16;
     pb_end(p);
@@ -278,8 +332,8 @@ void gpu_window(float x, float y, float w, float h) {
 }
 static void clear(u32 color, u32 what) {
     uint32_t* p = pb_begin();
-    p = pb_push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL, target_width() - 1 << 16, target_height() - 1 << 16);
-    pb_end(pb_push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what)); // 0 is farthest
+    p = push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL, target_width() - 1 << 16, target_height() - 1 << 16);
+    pb_end(push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what)); // 0 is farthest
 }
 void gpu_clear_depth(void) { if (!target || target->depth) clear(0, 3); }
 void gpu_target(struct Image* t) {
@@ -289,9 +343,9 @@ void gpu_target(struct Image* t) {
     // Each of these three is one block of memory the chip cannot write outside.
     // An image without depth has the screen's bound, and nothing that writes it.
     const int depth = !t || t->depth;
-    p = pb_push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ARENA_DMA : SCREEN_DMA, t && depth ? ARENA_DMA : DEPTH_DMA);
-    p = pb_push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, 0x128, w * 4 << 16 | w * 4);
-    p = pb_push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? t->block->at : 0, t && depth ? t->depth->at : 0);
+    p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ARENA_DMA : SCREEN_DMA, t && depth ? ARENA_DMA : DEPTH_DMA);
+    p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, 0x128, w * 4 << 16 | w * 4);
+    p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? t->block->at : 0, t && depth ? t->depth->at : 0);
     p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, depth);
     p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, depth);
     pb_end(p);
@@ -354,9 +408,9 @@ static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
     const struct Image screen = {.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
                                  .palette = MmGetPhysicalAddress(pb_back_buffer())};
     uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
-    p = pb_push2(p, NV097_SET_CONTEXT_DMA_COLOR, RECORD_DMA, DEPTH_DMA);
-    p = pb_push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16, 0x123, width * 4 << 16 | width * 2);
-    p = pb_push2(p, NV097_SET_SURFACE_COLOR_OFFSET, to - record_at, 0);
+    p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, RECORD_DMA, DEPTH_DMA);
+    p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16, 0x123, width * 4 << 16 | width * 2);
+    p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, to - record_at, 0);
     p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, 0);
     p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, 0);
     pb_end(push1(p, NV097_SET_DITHER_ENABLE, 1));
@@ -390,15 +444,15 @@ void gpu_begin(const float color[4]) {
     p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, 1);
     p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, 1);
     p = push1(p, NV097_SET_STENCIL_MASK, 1);
-    p = pb_push2(p, NV097_SET_STENCIL_OP_FAIL, NV097_SET_STENCIL_OP_V_KEEP, NV097_SET_STENCIL_OP_V_KEEP);
+    p = push2(p, NV097_SET_STENCIL_OP_FAIL, NV097_SET_STENCIL_OP_V_KEEP, NV097_SET_STENCIL_OP_V_KEEP);
     p = push1(p, NV097_SET_SHADER_OTHER_STAGE_INPUT, 0);
     for (int i = 1; i < 4; ++i) p = push1(p, NV097_SET_TEXTURE_CONTROL0 + i * 64, 0);
     p = push1(p, NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + LITERAL);
-    pb_push(p++, NV097_SET_TRANSFORM_CONSTANT, 4 * LITERALS);
+    push(p++, NV097_SET_TRANSFORM_CONSTANT, 4 * LITERALS);
     memcpy(p, literals, sizeof literals);
     pb_end(p + 4 * LITERALS);
     p = pb_begin();
-    pb_push(p++, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16);
+    push(p++, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16);
     for (int i = 0; i < 16; ++i) // position, normal, colour, texture place
         *p++ = i == 0 ? 0x2032 : i == 2 ? 0x2016 : i == 3 ? 0x2041 : i == 9 ? 0x2022 : 2;
     pb_end(p);

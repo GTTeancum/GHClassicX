@@ -214,8 +214,21 @@ def main(args):
                     if x.memory(hold, 4)[0] == 2:
                         break
                     time.sleep(.05)
-                else:
-                    sys.exit("the game does not answer; not launching over it")
+                else:  # it has stopped: is the chip idle at least?
+                    # Starting over a chip that stopped half way hangs the console.
+                    x.ask("magicboot")
+                    print("restarting the console first")
+                    for _ in range(40):
+                        time.sleep(1.5)
+                        try:
+                            with Console(5) as y:
+                                if any("XShell" in m for m in y.rows("modules")):
+                                    break
+                        except (OSError, EOFError, ValueError):
+                            pass
+                    else:
+                        sys.exit("the console did not come back")
+                    time.sleep(3)
         elif verb == "launch":
             print(x.ask(f'magicboot title="{inside(args[1] if len(args) > 1 else "default.xbe")}" debug'))
         elif verb == "get":
