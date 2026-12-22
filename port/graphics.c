@@ -257,6 +257,10 @@ static struct Image* read_picture(u32 at) {
                 colors[i] = color32(level, AT(level->palette + from * 4));
             }
             memcpy(to + palette, colors, sizeof colors);
+            u8 used[256] = {0};
+            for (u32 i = 0; i < bytes; ++i) used[work[i]] = 1;
+            t->solid = 1;
+            for (u32 i = 0; i < 256; ++i) if (used[i] && colors[i] >> 24 != 255) t->solid = 0;
         }
     }
     free(work);

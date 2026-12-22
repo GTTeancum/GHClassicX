@@ -25,6 +25,7 @@ static unsigned program_room;
 static struct Image* target;
 static u32 width = 640, height = 480;
 static u64 frame_began;
+static u32 drawn_before; // by the pictures before this one
 static struct { u32 frames, late, draws, triangles, disorder, behind; u64 busy, worst; } tally;
 volatile u32 gpu_shown, gpu_hold; // for taking a picture from outside: 1 asks, 2 means it stands still, 0 goes on
 
@@ -34,6 +35,7 @@ static u8* arena;
 static u32 arena_size, arena_physical, arena_used, arena_peak, refused;
 static struct Block *free_lists[32], *spare, *waiting[LAG];
 static u32 frame;
+volatile u32 gpu_trial; // set from outside, to find what the chip spends its time on: 1 draws a corner only; from bit 16, how many draws to stop after
 
 static struct Block* new_block(void) {
     if (!spare) {
@@ -305,8 +307,24 @@ void gpu_let_go(struct Faces* f) {
     if (!f || --f->users) return;
     free(f);
 }
+struct Note { u32 size, shown, count, vertices, format, on; struct State state; float tint[4]; } gpu_notes[1024];
 void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
     if (!m || !m->block || !m->count) return;
+    struct State solid;
+    if (!(gpu_trial & 4) && (s->blend == 3 || s->cut) && !s->highlight && c->mode[0] == 0 && c->tint[3] >= 1 && (!s->image || s->image->solid)) {
+        // Nothing shows through: the same picture without reading the screen back.
+        solid = *s;
+        solid.cut = 0;
+        if (solid.blend == 3) solid.blend = 1;
+        s = &solid;
+    }
+    if (gpu_trial >> 16 && tally.draws - drawn_before >= gpu_trial >> 16) return;
+    if (gpu_trial & 512) {
+        struct Note* n = &gpu_notes[(tally.draws - drawn_before) & 1023];
+        *n = (struct Note){.size = s->image ? s->image->width << 16 | s->image->height : 0, .count = m->count, .vertices = m->vertices,
+            .format = s->image ? s->image->format | s->image->levels << 8 | s->image->linear << 16 : 0, .state = *s, .tint = {c->tint[0], c->tint[1], c->tint[2], c->tint[3]},
+            .on = target != 0, .shown = s->image ? s->image->shown_width << 16 | s->image->shown_height : 0};
+    }
     const float (*k)[4] = (const float (*)[4])c;
     if (s->bones) constants(0, k, 12);
     constants(12, k + 12, 15);
@@ -316,7 +334,13 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
         uint32_t* p = pb_begin();
         p = texture(p, s->image, s->wrap);
         p = combine(p, s);
-        pb_end(raster(p, s));
+        p = raster(p, s);
+        if (gpu_trial & 16) p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, 0);
+        if (gpu_trial & 32) { p = texture(p, 0, 0); struct State u = *s; u.image = 0; p = combine(p, &u); }
+        if (gpu_trial & 64) p = push1(p, NV097_SET_BLEND_ENABLE, 0);
+        if (gpu_trial & 128) p = push1(p, NV097_SET_ALPHA_TEST_ENABLE, 0);
+        if (gpu_trial & 256) p = push1(p, NV097_SET_TEXTURE_FILTER, 0x01012000);
+        pb_end(p);
         now.state = *s;
         now.valid = 1;
     }
@@ -373,6 +397,7 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
 }
 
 static void window(u32 x, u32 y, u32 w, u32 h) {
+    if (gpu_trial & 1) { x = y = 0; w = h = 16; }
     uint32_t* p = pb_begin();
     push(p++, NV097_SET_WINDOW_CLIP_HORIZONTAL, 16);
     for (int i = 0; i < 8; ++i) *p++ = x | (x + w - 1) << 16;
@@ -450,11 +475,17 @@ static u64 shown_at[16], polled_at[16];
 static u64 picture_lag; static u32 lag_count;
 u32 gpu_finished(void) { return last_shown; }
 u64 gpu_shown_at(u32 picture) { return shown_at[picture % 16]; }
+static u64 began_at[16];
+struct Times { u32 frame, game, wait, draw, draws, triangles, chip, place; } gpu_times[256]; // each of the last pictures, in us; port/times.py reads them
 static void watch_screen(void) { // which picture each refresh of the screen began with
     for (GhxBlank b; ghx_next_blank(&b) > 0;) if (!b.selected) ++tally.late;
     else {
         if (last_shown && b.frame != last_shown + 1) ++tally.disorder;
         shown_at[b.frame % 16] = b.tick;
+        static u64 done; // the chip is busy from its first command, or the end of the picture before
+        const u64 from = began_at[b.frame % 16] > done ? began_at[b.frame % 16] : done;
+        done = b.completed;
+        gpu_times[b.frame % 256].chip = (u32)(done - from) * 8 / 27; // from 3.375 MHz
         if (polled_at[b.frame % 16]) { picture_lag += (machine_ticks() - (KeQueryPerformanceCounter() - b.tick) * 294912 / 3375) - polled_at[b.frame % 16]; ++lag_count; }
         last_shown = b.frame;
     }
@@ -486,7 +517,6 @@ static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
 }
 
 static u64 frame_queued;
-struct Times { u32 frame, game, wait, draw, draws, triangles; } gpu_times[256]; // each of the last pictures, in us; port/times.py reads them
 static struct { u64 game, game_worst, queue; } spent;
 static void stuck(void);
 // Of three pictures, the one to draw next is on the screen until the one after
@@ -514,7 +544,9 @@ void gpu_begin(const float color[4]) {
     tally.behind += pb_busy() != 0;
     ++frame;
     wait_for_room();
+    drawn_before = tally.draws;
     frame_began = machine_ticks();
+    began_at[frame % 16] = KeQueryPerformanceCounter();
     release_waiting(frame % LAG);
     memset(&now, 0, sizeof now);
     now.program = -1;
@@ -522,6 +554,7 @@ void gpu_begin(const float color[4]) {
     program_room = 0;
     target = 0;
     uint32_t* p = pb_begin();
+    p = push2(p, NV097_SET_COMPRESS_ZBUFFER_EN, !(gpu_trial & 2), 0); // the second, leaving hidden dots out early, costs more than it saves
     p = push1(p, NV097_SET_TRANSFORM_EXECUTION_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_MODE_PROGRAM |
               NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV << 2);
     p = push1(p, NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN, 0);
@@ -557,6 +590,7 @@ void gpu_end(void) {
     static u32 draws, triangles;
     struct Times* now_took = &gpu_times[frame % 256];
     now_took->frame = frame;
+    now_took->place = MmGetPhysicalAddress(pb_back_buffer());
     now_took->draw = (u32)took * 10 / 2949;
     now_took->draws = tally.draws - (tally.frames ? draws : 0);
     now_took->triangles = tally.triangles - (tally.frames ? triangles : 0);

@@ -25,6 +25,7 @@ struct Image {
     u32 asked_width, asked_height; // of one drawn into: the size the game gave it
     u32 palette; // offset of the palette in the block, 0 without one
     u8 linear, target;
+    u8 solid; // no dot of it can be seen through
     struct Block* depth; // for an image that is drawn into
 };
 enum { IMAGE_A1R5G5B5 = 2, IMAGE_A8R8G8B8 = 6, IMAGE_I8 = 11, IMAGE_SCREEN = 0x12 };
