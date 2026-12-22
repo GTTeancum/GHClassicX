@@ -34,7 +34,6 @@ void fail(const char* format, ...) {
 }
 
 // --- Finding functions by address ---
-enum { CODE = 0x100000, CODE_END = 0x3d9000 };
 static uint16_t* where; // one slot per 8 bytes of code
 void functions_start(void) {
     where = calloc((CODE_END - CODE) >> 3, 2);

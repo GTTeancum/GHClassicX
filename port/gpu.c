@@ -9,7 +9,7 @@
 #include "programs.h"
 
 #define push1 pb_push1
-enum { SPARE_MEMORY = 5632 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ALL_DMA = 3 };
+enum { SPARE_MEMORY = 3712 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20 };
 
 // --- State the chip already holds ---
 static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
@@ -271,19 +271,24 @@ static void clear(u32 color, u32 what) {
     p = pb_push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL, target_width() - 1 << 16, target_height() - 1 << 16);
     pb_end(pb_push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what)); // 0 is farthest
 }
-void gpu_clear_depth(void) { clear(0, 3); }
+void gpu_clear_depth(void) { if (!target || target->depth) clear(0, 3); }
 void gpu_target(struct Image* t) {
     if (t == target || (t && !t->block)) return;
     uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
     const u32 w = t ? t->width : width, h = t ? t->height : height;
-    p = pb_push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ALL_DMA : SCREEN_DMA, t ? ALL_DMA : DEPTH_DMA);
+    // Each of these three is one block of memory the chip cannot write outside.
+    // An image without depth has the screen's bound, and nothing that writes it.
+    const int depth = !t || t->depth;
+    p = pb_push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ARENA_DMA : SCREEN_DMA, t && depth ? ARENA_DMA : DEPTH_DMA);
     p = pb_push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, 0x128, w * 4 << 16 | w * 4);
-    p = pb_push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? arena_physical + t->block->at : 0, t && t->depth ? arena_physical + t->depth->at : 0);
+    p = pb_push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? t->block->at : 0, t && depth ? t->depth->at : 0);
+    p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, depth);
+    p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, depth);
     pb_end(p);
     target = t;
     now.valid = 0; // an image just drawn must be read again
     window(0, 0, w, h);
-    if (t) clear(0, 0xf3);
+    if (t) clear(0, depth ? 0xf3 : 0xf0);
 }
 // Draw one rectangle of an image over all of the current target.
 static void cover(const struct Image* from, float x, float y, float w, float h) {
@@ -393,6 +398,9 @@ void gpu_start(void) {
         if (arena) break;
     }
     arena_physical = MmGetPhysicalAddress(arena);
+    struct s_CtxDma only_arena;
+    pb_create_dma_ctx(ARENA_DMA, DMA_CLASS_3D, arena_physical, arena_size - 1, &only_arena);
+    pb_bind_channel(&only_arena);
     struct Block* all = new_block();
     all->size = arena_size;
     put_free(all);

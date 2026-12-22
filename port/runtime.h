@@ -5,6 +5,7 @@
 // The PS2 kernel owns everything below 1 MB and the game never touches it.
 // This is the only place that hands any of it out.
 enum {
+    CODE = 0x100000, CODE_END = 0x3d9000, // the PS2's own machine code, not kept on the Xbox
     KERNEL_ARGUMENT = 0x80000, // the program's own name, 64 bytes
     MEMORY_SIZE = 32 << 20,
     STACK_SIZE = 0x80000,      // what the original start-up code asks for

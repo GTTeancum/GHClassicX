@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-enum { HANDLES = 32, HOST_STACK = 512 << 10 };
+enum { HANDLES = 32, HOST_STACK = 128 << 10 };
 static HANDLE handles[HANDLES], journal;
 
 const char* function_name(u32 a) {
@@ -137,10 +137,10 @@ static void sound_begin(void) {
     XAudioPlay();
 }
 
-static void reserve(u32 at, u32 size) {
+static void reserve(u32 at, u32 size, u32 how) {
     PVOID base = (PVOID)at;
     SIZE_T n = size;
-    const NTSTATUS s = NtAllocateVirtualMemory(&base, 0, &n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    const NTSTATUS s = NtAllocateVirtualMemory(&base, 0, &n, how, PAGE_READWRITE);
     if (!NT_SUCCESS(s) || (u32)base != at || n < size) fail("memory block %08x refused, %08x", at, (u32)s);
 }
 static void memory_left(const char* when) {
@@ -158,15 +158,22 @@ int main(void) {
     memory_left("program loaded");
     gpu_start();
     memory_left("graphics started");
-    reserve(PS2_BASE, MEMORY_SIZE);
-    reserve(PS2_BASE + 0x70000000u, 0x4000);
+    // The PS2's own machine code stays out, and the system area it never uses:
+    // the translated code does not read them, and touching them stops the game.
+    reserve(PS2_BASE, MEMORY_SIZE, MEM_RESERVE);
+    reserve(PS2_BASE, 0x10000, MEM_COMMIT);
+    reserve(PS2_BASE + KERNEL_ARGUMENT, 0x1000, MEM_COMMIT);
+    const u32 data = 0x3d0000; // small tables stand among the last functions, and in the first page
+    reserve(PS2_BASE + CODE, 0x1000, MEM_COMMIT);
+    reserve(PS2_BASE + data, MEMORY_SIZE - data, MEM_COMMIT);
+    reserve(PS2_BASE + 0x70000000u, 0x4000, MEM_RESERVE | MEM_COMMIT);
     memory_left("game memory set aside");
     sound_begin();
     memory_left("sound started");
     u64 size;
     const int f = machine_open("program.bin", &size);
     if (f < 0 || size > HEAP_START - 0x100000) fail("program.bin is missing or too big");
-    if (machine_read(f, 0, AT(0x100000), (unsigned)size) != (int)size) fail("program.bin could not be read");
+    if (machine_read(f, 0, AT(CODE), 0x1000) != 0x1000 || machine_read(f, data - 0x100000, AT(data), (unsigned)size - (data - 0x100000)) != (int)(size - (data - 0x100000))) fail("program.bin could not be read");
     machine_close(f);
     machine_switch(machine_thread(begin));
     return 0;
