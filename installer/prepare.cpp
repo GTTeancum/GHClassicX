@@ -7,8 +7,7 @@
 //   GEN\ADDED_<n>.ARK  the added files, one after another from the start of a sector
 //
 // Nothing added takes the place of a file of GH2's but its lists of songs,
-// characters, guitars and words, which keep all they had. Venues go by their
-// slots in GH2, so another game's are under "gh1/" and "gh80s/".
+// characters, guitars, venues and words, which keep all they had.
 //
 // ADDED.HDR, little-endian: "GHCA", version 1, how many parts, how many files,
 // each part's size, then the files in the order of `hash`: u64 hash of the
@@ -31,6 +30,7 @@
 #include "gh1/install.h"
 #include "gh1/venues.h"
 #include "gh80s/install.h"
+#include "milo/milo.h"
 #include "ps2_runtime.h"
 #include "runtime/ps2_disc_image.h"
 
@@ -262,6 +262,8 @@ namespace prepare
         }
 
         // GH2's lists with everything added after what they had.
+        std::vector<std::string> s_venues; // added, by name
+
         void addLists(std::vector<library::File> &out)
         {
             const library::Added &added = library::added();
@@ -300,6 +302,20 @@ namespace prepare
                 character->nodes.push_back(dtb::array({dtb::symbol(o.name), dtb::array({dtb::symbol("name"), dtb::string(o.label)})}));
                 order->nodes.insert(beside + 1, dtb::symbol(o.name));
             }
+            dtb::Node *venues = child(config, "venues");
+            // Each venue's script joins the types of world as GH2's do.
+            dtb::Node worlds = lists("world/gen/world_objects.dtb");
+            const auto last = std::find_if(worlds.nodes.rbegin(), worlds.nodes.rend(), [](const dtb::Node &n) { return n.type == dtb::kMerge; });
+            if (!venues || last == worlds.nodes.rend())
+                throw Failure(L"Guitar Hero II's list of venues could not be read.");
+            const dtb::Node merge = *last;
+            for (const std::string &name : s_venues)
+            {
+                venues->nodes.push_back(dtb::symbol(name));
+                worlds.nodes.push_back(merge);
+                worlds.nodes.back().text = name + "/" + name + ".dta";
+            }
+            put("world/gen/world_objects.dtb", worlds);
             put("config/gen/gh2.dtb", config);
             put("ui/gen/ui.dtb", menus);
 
@@ -332,13 +348,132 @@ namespace prepare
             put("ghc/gen/library.dtb", all);
         }
 
-        void prefix(std::vector<library::File> &to, const std::string &with, std::vector<library::File> files)
+        std::vector<uint8_t> whole(const library::File &file)
         {
-            for (library::File &file : files)
+            std::vector<uint8_t> out(file.size);
+            if (file.read(0u, out.data(), out.size()) != out.size())
+                throw Failure(L"Could not read " + wide(file.name) + L" from its disc image. It may be a bad copy.");
+            return out;
+        }
+
+        // Every length-prefixed `from` in a scene as `to`; how many.
+        size_t swap(milo::Bytes &raw, const std::string &from, const std::string &to)
+        {
+            milo::Bytes old, now;
+            milo::putStr(old, from);
+            milo::putStr(now, to);
+            size_t n = 0u;
+            for (auto at = raw.begin(); (at = std::search(at, raw.end(), old.begin(), old.end())) != raw.end(); ++n)
             {
-                file.name = with + file.name;
-                to.push_back(std::move(file));
+                const auto where = at - raw.begin();
+                raw.erase(at, at + static_cast<std::ptrdiff_t>(old.size()));
+                raw.insert(raw.begin() + where, now.begin(), now.end());
+                at = raw.begin() + where + static_cast<std::ptrdiff_t>(now.size());
             }
+            return n;
+        }
+
+        // A scene's bytes as a file, unpacked, in blocks that end where
+        // objects do (as milo::write, for one that is not taken apart).
+        milo::Bytes stored(const milo::Bytes &raw)
+        {
+            static const uint8_t kMark[4] = {0xad, 0xde, 0xad, 0xde};
+            constexpr size_t kBlock = 0x10000u;
+            std::vector<uint32_t> blocks;
+            uint32_t largest = 0u;
+            for (size_t from = 0u; from < raw.size();)
+            {
+                auto end = raw.size();
+                if (from + kBlock < raw.size())
+                    if (const auto at = std::search(raw.begin() + static_cast<std::ptrdiff_t>(from + kBlock - 4u), raw.end(), kMark, kMark + 4); at != raw.end())
+                        end = static_cast<size_t>(at - raw.begin()) + 4u;
+                blocks.push_back(static_cast<uint32_t>(end - from));
+                largest = std::max(largest, blocks.back());
+                from = end;
+            }
+            milo::Bytes file;
+            const uint32_t first = std::max<uint32_t>(0x210u, 16u + 4u * static_cast<uint32_t>(blocks.size()));
+            for (const uint32_t v : {0xCABEDEAFu, first, static_cast<uint32_t>(blocks.size()), largest})
+                milo::putU32(file, v);
+            for (const uint32_t size : blocks)
+                milo::putU32(file, size);
+            file.resize(first, 0u);
+            file.insert(file.end(), raw.begin(), raw.end());
+            return file;
+        }
+
+        // Another game's venue as one of its own, `name`, from its files for
+        // GH2's `slot`. What a venue's files say of each other goes by their
+        // folder, so only its name changes: the files the game asks for by
+        // it (gen/<slot>*), the type its scenes have and its sound bank.
+        void addVenue(std::vector<library::File> &to, const std::vector<library::File> &theirs, const std::string &slot,
+                      const std::string &name)
+        {
+            const std::string from = "world/" + slot + "/", gen = from + "gen/";
+            const auto renamed = [&](const std::string &path)
+            {
+                std::string rest = path.substr(from.size());
+                for (const char *kind : {".milo_ps2", "_mp.milo_ps2", "_coop.milo_ps2", "_bank.milo_ps2", ".dtb"})
+                    if (path == gen + slot + kind)
+                        rest = "gen/" + name + kind;
+                return "world/" + name + "/" + rest;
+            };
+            std::string all; // what they hold, for the names in it
+            std::set<std::string> have;
+            const auto add = [&](const library::File &file)
+            {
+                have.insert(file.name);
+                library::File out = file;
+                out.name = renamed(file.name);
+                if (file.name.ends_with(".milo_ps2"))
+                {
+                    auto raw = milo::inflate(whole(file));
+                    if (!raw)
+                        throw Failure(L"Could not read the venue file " + wide(file.name) + L".");
+                    const bool top = out.name.find("/gen/" + name + ".") != std::string::npos ||
+                                     out.name.find("/gen/" + name + "_mp.") != std::string::npos ||
+                                     out.name.find("/gen/" + name + "_coop.") != std::string::npos;
+                    if (top && swap(*raw, slot, name) != 1u)
+                        throw Failure(L"The venue file " + wide(file.name) + L" is not as expected.");
+                    swap(*raw, "../../" + slot + "_bank.milo", "../../" + name + "_bank.milo");
+                    all.append(raw->begin(), raw->end());
+                    const auto made = ark::held(stored(*raw));
+                    out.size = made.size, out.unpacked = 0u, out.read = made.read;
+                }
+                else if (file.name == gen + slot + ".dtb")
+                {
+                    auto root = dtb::raw(whole(file));
+                    dtb::Node *world = root ? child(*root, "WorldDir") : nullptr, *types = world ? child(*world, "types") : nullptr;
+                    dtb::Node *type = types ? child(*types, slot) : nullptr, *sound = type ? child(*type, "sound") : nullptr;
+                    dtb::Node *bank = sound ? child(*sound, "bank") : nullptr;
+                    if (!bank || bank->nodes.size() < 2u)
+                        throw Failure(L"The venue script " + wide(file.name) + L" is not as expected.");
+                    type->nodes[0].text = name;
+                    bank->nodes[1].text = name + "_bank";
+                    all += dtb::text(*root);
+                    const auto made = ark::held(dtb::write(*root));
+                    out.size = made.size, out.unpacked = 0u, out.read = made.read;
+                }
+                to.push_back(std::move(out));
+            };
+            for (const library::File &file : theirs)
+                if (file.name.rfind(from, 0u) == 0u)
+                    add(file);
+            if (have.count(gen + slot + ".milo_ps2") == 0u)
+                throw Failure(L"A venue is missing from its disc: " + wide(name) + L".");
+            // Those of GH2's that they use and do not replace.
+            const auto ours = library::disc(0u, from);
+            for (size_t before = 0u; before != have.size();)
+            {
+                before = have.size();
+                for (const library::File &file : ours)
+                {
+                    const std::string base = file.name.substr(file.name.rfind('/') + 1u), stem = base.substr(0u, base.find('.'));
+                    if (have.count(file.name) == 0u && (file.name.rfind(gen + slot, 0u) == 0u || all.find(stem) != std::string::npos))
+                        add(file);
+                }
+            }
+            s_venues.push_back(name);
         }
 
         std::vector<library::File> convert(Job &job, const std::optional<size_t> (&at)[kDiscs])
@@ -353,14 +488,35 @@ namespace prepare
                 step.say(L"Converting Guitar Hero: venues");
                 const size_t layer = ark::addLayer(at[kGh1]);
                 gh1::addVenues(layer, *at[kGh1]);
-                prefix(venues, "gh1/", library::layer(layer));
+                static const std::pair<const char *, const char *> kVenues[] = {
+                    {"basement", "battle"}, {"small_club", "small1"}, {"big_club", "big"}, {"theatre", "theatre"},
+                    {"fest", "fest"}, {"arena", "arena"}, {"small_club_multi", "small2"}};
+                dtb::Macros none;
+                const auto words = dtb::read("ghui/eng/locale.dta", none, [&](const std::string &path) { return ark::readFile(*at[kGh1], path); });
+                const auto theirs = library::layer(layer);
+                for (const auto &[name, slot] : kVenues)
+                {
+                    addVenue(venues, theirs, slot, std::string("gh1_") + name);
+                    const dtb::Node *line = words ? dtb::find(*words, std::string(name) == "small_club_multi" ? "small_club" : name) : nullptr;
+                    if (line && line->nodes.size() > 1u)
+                        locale::add(std::string("gh1_") + name, line->nodes[1].text);
+                }
                 addGuitarList(*at[kGh1], listed);
             }
             if (at[kGh80s])
             {
                 Step step(job, 420, 440, L"Adding Rocks the 80s");
                 installEighties();
-                prefix(venues, "gh80s/", library::disc(*at[kGh80s], "world/"));
+                dtb::Macros none;
+                const auto words = dtb::read("ui/eng/locale.dta", none, [&](const std::string &path) { return ark::readFile(*at[kGh80s], path); });
+                const auto theirs = library::disc(*at[kGh80s], "world/");
+                for (const char *slot : {"battle", "small1", "small2", "theatre", "fest", "arena"})
+                {
+                    addVenue(venues, theirs, slot, std::string("gh80s_") + slot);
+                    for (const char *kind : {"", "_address"})
+                        if (const dtb::Node *line = words ? dtb::find(*words, std::string(slot) + kind) : nullptr; line && line->nodes.size() > 1u)
+                            locale::add(std::string("gh80s_") + slot + kind, line->nodes[1].text);
+                }
             }
             if (at[kGh2x])
             {
@@ -371,7 +527,11 @@ namespace prepare
             addLists(listed);
             files = library::made();
             if (at[kGh1])
-                prefix(venues, "gh1/", library::whenIn(*at[kGh1]));
+                for (library::File &file : library::whenIn(*at[kGh1]))
+                {
+                    file.name = "gh1/" + file.name;
+                    venues.push_back(std::move(file));
+                }
             // GH1's unused Stratocaster (gh1::kExtra): Rock Band 2's will do better.
             const std::string unused = std::string("/") + gh1::kExtra.finish.outfit + ".";
             for (auto *from : {&files, &venues})
@@ -418,6 +578,9 @@ namespace prepare
                 out.reset();
             };
             std::vector<uint8_t> buffer(kChunk);
+            // Songs first, in parts of their own: the rest is small and changes more.
+            std::stable_partition(files.begin(), files.end(), [](const library::File &f) { return f.name.rfind("songs/", 0u) == 0u; });
+            bool songs = false; // what the open part holds
             for (library::File &file : files)
             {
                 std::optional<ark::Made> made;
@@ -438,10 +601,12 @@ namespace prepare
                     step.say(L"Writing " + wide(file.name));
                 else
                     step.say(L"Writing the added songs, characters and venues");
-                if (out && out->size() + file.size > kMostInPart)
+                const bool song = file.name.rfind("songs/", 0u) == 0u;
+                if (out && (out->size() + file.size > kMostInPart || (!song && songs)))
                     close();
                 if (!out)
                     out.emplace(gen / ("ADDED_" + std::to_string(parts.size()) + ".ARK"));
+                songs = song;
                 out->pad();
                 places.push_back({hash(file.name), static_cast<uint32_t>(parts.size()), static_cast<uint32_t>(out->size()), file.size, file.unpacked});
                 const uint64_t weight = made ? 30u << 20 : file.size;
