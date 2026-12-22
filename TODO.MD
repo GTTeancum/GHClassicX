@@ -20,3 +20,4 @@ The user had finished many of these in an earlier version of this setup, since d
 7. A settings file (JSON) made for each Clone Hero song the first time it's played. It takes over from the song's own song.ini and can set more: guitarist, guitar, venue and so on. It starts out with the automatic picks.
 8. Rock Band 3 and Guitar Hero World Tour custom songs, likely the better route: they should come with animation of some sort that can be planned for and translated.
 9. Quickplay setup, as the user's earlier version had: choose the band, your character, your instrument and the venue before a song. Each character can wear their GH1 or GH2 outfit, and the song plays with exactly those picks. Further down the road. Builds on item 2 (costume select).
+10. Rebrand the UI as "Guitar Hero Classic". Further down the road.
