@@ -13,6 +13,10 @@ namespace gh2
 {
     namespace gh1
     {
+        // Every clip whole from GH1, none of GH2's motion under GH1's arms: a
+        // GH2 moment GH1 has no clip for gets GH1's nearest (the installer's).
+        inline bool ownMotionOnly = false;
+
         // The clip set the picker plays, as GH2's base has it (its bones and
         // filter, its enter clip opening the door) with GH1's own picker
         // idle in every clip, leading into ui_loop where GH1's graph loops.

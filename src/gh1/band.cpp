@@ -3,6 +3,7 @@
 #include "content/band.h"
 #include "disc/ark.h"
 #include "gh1/clip_set.h"
+#include "gh1/clips.h"
 #include "gh1/face.h"
 #include "gh1/rig.h"
 #include "milo/milo.h"
@@ -58,6 +59,8 @@ namespace gh2::gh1
                  {"kBandWin", "kBandLose", "kBandIdle", "kBandActive", "kBandHalf", "kBandDouble", "kBandAllbeat"})
                 if (const int32_t f = macroInt(macros, flag); f > 0 && (flags & static_cast<uint32_t>(f)))
                     situation = f;
+            if (ownMotionOnly && situation == INT32_MIN)
+                situation = active;
             std::optional<size_t> any;
             for (size_t i = 0; i < anims.anims.size(); ++i)
             {

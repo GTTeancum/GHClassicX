@@ -102,6 +102,8 @@ namespace gh2
         // its holds after a win or loss: GH2's body, GH1's arms.
         bool spliced(const std::string &gh2)
         {
+            if (gh1::ownMotionOnly)
+                return false;
             for (const char *p : {"band_", "multi_", "interactive_", "win_idle", "lose_idle"})
                 if (gh2.rfind(p, 0) == 0)
                     return true;
@@ -119,6 +121,7 @@ namespace gh2
                 {"idle_", "kGuitarIdle"},       {"intro_", "kGuitarIntro"},  {"win_final", "kGuitarWinFinal"},
                 {"win_", "kGuitarWin"},         {"lose_", "kGuitarLose"},    {"special_", "kGuitarSpecial"},
                 {"walk_", "kWalkWalk"},         {"turn_", "kWalkTurn"},      {"stop_", "kWalkStop"},
+                {"band_", "kGuitarExtreme"},    {"multi_", "kGuitarNormal"}, {"interactive_", "kGuitarNormal"},
             };
             for (const auto &[p, flag] : kSituations)
                 if (gh2.rfind(p, 0) == 0)
