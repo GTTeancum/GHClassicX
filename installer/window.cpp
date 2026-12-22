@@ -7,8 +7,10 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <shobjidl.h>
+#include <uxtheme.h>
 
 #include <cstdio>
 #include <fstream>
@@ -21,6 +23,10 @@ namespace
     using namespace prepare;
     enum { kFolder = 0, kRows = 1 + kDiscs, kPath = 100, kBrowse = 200, kGo = 300, kTimer = 1 };
     enum { kFinished = WM_APP };
+
+    constexpr COLORREF kBack = RGB(30, 30, 32), kField = RGB(45, 45, 48), kEdge = RGB(82, 82, 88), kInk = RGB(236, 236, 238),
+                       kDim = RGB(128, 128, 134), kAccent = RGB(214, 92, 40), kPressed = RGB(62, 62, 67);
+    HBRUSH s_back, s_field;
 
     HWND s_window, s_path[kRows], s_browse[kRows], s_go, s_bar, s_status;
     Job *s_job;
@@ -50,7 +56,7 @@ namespace
     {
         for (int i = 0; i < kRows; ++i)
         {
-            EnableWindow(s_path[i], !s_working);
+            SendMessageW(s_path[i], EM_SETREADONLY, s_working, 0); // disabled, its text could not be light
             EnableWindow(s_browse[i], !s_working);
         }
         SetWindowTextW(s_go, s_working ? L"Stop" : L"Install");
@@ -161,6 +167,34 @@ namespace
         return c;
     }
 
+    void frames(HDC dc) // the edge round each path
+    {
+        const HBRUSH edge = CreateSolidBrush(kEdge);
+        for (int i = 0; i < kRows; ++i)
+        {
+            const int y = 80 + i * 44;
+            RECT box{px(194), px(y), px(524), px(y + 24)};
+            FillRect(dc, &box, s_field);
+            FrameRect(dc, &box, edge);
+        }
+        DeleteObject(edge);
+    }
+
+    void button(const DRAWITEMSTRUCT &d)
+    {
+        const bool off = d.itemState & ODS_DISABLED, down = d.itemState & ODS_SELECTED, main = d.CtlID == kGo && !off && !s_working;
+        const HBRUSH fill = CreateSolidBrush(main ? (down ? RGB(176, 72, 28) : kAccent) : down ? kPressed : kField);
+        const HBRUSH edge = CreateSolidBrush(d.itemState & ODS_FOCUS ? kInk : main ? kAccent : kEdge);
+        RECT box = d.rcItem;
+        FillRect(d.hDC, &box, fill);
+        FrameRect(d.hDC, &box, edge);
+        DeleteObject(fill);
+        DeleteObject(edge);
+        SetBkMode(d.hDC, TRANSPARENT);
+        SetTextColor(d.hDC, off ? kDim : kInk);
+        DrawTextW(d.hDC, textOf(d.hwndItem).c_str(), -1, &box, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+    }
+
     constexpr int kWide = 640, kTall = 424;
     void build()
     {
@@ -178,13 +212,18 @@ namespace
             const int y = 80 + i * 44;
             const std::wstring label = i == kFolder ? L"Guitar Hero Classic X folder" : kNames[i - 1];
             make(L"STATIC", label.c_str(), 0, 0, 20, y + 4, 170, 18, 0, font);
-            s_path[i] = make(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 194, y, 330, 24, kPath + i, font);
-            s_browse[i] = make(L"BUTTON", L"Browse...", WS_TABSTOP, 0, 532, y - 1, 88, 26, kBrowse + i, font);
+            s_path[i] = make(L"EDIT", L"", WS_TABSTOP | ES_AUTOHSCROLL, 0, 200, y + 4, 318, 17, kPath + i, font); // in frames()
+            s_browse[i] = make(L"BUTTON", L"Browse...", WS_TABSTOP | BS_OWNERDRAW, 0, 532, y - 1, 88, 26, kBrowse + i, font);
         }
         s_bar = make(PROGRESS_CLASSW, L"", 0, 0, 20, 312, 600, 18, 0, font);
+        SetWindowTheme(s_bar, L"", L""); // the themed one has no colours of ours
+        SetWindowLongPtrW(s_bar, GWL_EXSTYLE, GetWindowLongPtrW(s_bar, GWL_EXSTYLE) & ~WS_EX_STATICEDGE);
+        SetWindowPos(s_bar, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        SendMessageW(s_bar, PBM_SETBARCOLOR, 0, kAccent);
+        SendMessageW(s_bar, PBM_SETBKCOLOR, 0, kField);
         SendMessageW(s_bar, PBM_SETRANGE32, 0, 1000);
         s_status = make(L"STATIC", L"Pick a folder and your discs. You can also drop the disc images on this window.", SS_ENDELLIPSIS | SS_NOPREFIX, 0, 20, 340, 600, 18, 0, font);
-        s_go = make(L"BUTTON", L"Install", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, 516, 374, 104, 32, kGo, font);
+        s_go = make(L"BUTTON", L"Install", WS_TABSTOP | BS_OWNERDRAW, 0, 516, 374, 104, 32, kGo, font);
         DragAcceptFiles(s_window, TRUE);
         enable();
     }
@@ -244,9 +283,25 @@ namespace
         case kFinished:
             finished();
             return 0;
+        case WM_CTLCOLOREDIT:
         case WM_CTLCOLORSTATIC:
-            SetBkMode(reinterpret_cast<HDC>(w), TRANSPARENT);
-            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        {
+            const int id = GetDlgCtrlID(reinterpret_cast<HWND>(l));
+            const bool path = id >= kPath && id < kPath + kRows; // one that is read-only asks as a static
+            SetTextColor(reinterpret_cast<HDC>(w), kInk);
+            SetBkColor(reinterpret_cast<HDC>(w), path ? kField : kBack);
+            return reinterpret_cast<LRESULT>(path ? s_field : s_back);
+        }
+        case WM_DRAWITEM:
+            button(*reinterpret_cast<const DRAWITEMSTRUCT *>(l));
+            return TRUE;
+        case WM_PAINT:
+        {
+            PAINTSTRUCT p;
+            frames(BeginPaint(h, &p));
+            EndPaint(h, &p);
+            return 0;
+        }
         case WM_CLOSE:
             if (!s_working)
                 DestroyWindow(h);
@@ -334,22 +389,26 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE, PWSTR, int)
     const INITCOMMONCONTROLSEX controls{sizeof controls, ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
     InitCommonControlsEx(&controls);
     s_dpi = GetDpiForSystem();
+    s_back = CreateSolidBrush(kBack);
+    s_field = CreateSolidBrush(kField);
     WNDCLASSEXW c{};
     c.cbSize = sizeof c;
     c.lpfnWndProc = proc;
     c.hInstance = self;
     c.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     c.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    c.hbrBackground = GetSysColorBrush(COLOR_WINDOW);
+    c.hbrBackground = s_back;
     c.lpszClassName = L"GHClassicXInstaller";
     RegisterClassExW(&c);
-    constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX;
+    constexpr DWORD kStyle = WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
     RECT r{0, 0, px(kWide), px(kTall)};
     AdjustWindowRectExForDpi(&r, kStyle, FALSE, 0, s_dpi);
     CreateWindowExW(0, c.lpszClassName, L"Guitar Hero Classic X Installer", kStyle, CW_USEDEFAULT, CW_USEDEFAULT, r.right - r.left,
                     r.bottom - r.top, nullptr, nullptr, self, nullptr);
     if (!s_window)
         return 1;
+    const BOOL dark = TRUE;
+    DwmSetWindowAttribute(s_window, 20, &dark, sizeof dark); // DWMWA_USE_IMMERSIVE_DARK_MODE: the title bar
     const int from = verb == L"--picture" ? 3 : 2;
     if (verb == L"--again" || verb == L"--picture")
         for (int i = 0; i < kRows && from + i < count; ++i)
@@ -358,6 +417,13 @@ int WINAPI wWinMain(HINSTANCE self, HINSTANCE, PWSTR, int)
     {
         if (count < 3)
             return 1;
+        if (count > from + kRows) // as it looks that many thousandths of the way
+        {
+            s_working = true;
+            enable();
+            SendMessageW(s_bar, PBM_SETPOS, static_cast<WPARAM>(_wtoi(a[from + kRows])), 0);
+            SetWindowTextW(s_status, L"Converting Guitar Hero: venues");
+        }
         photograph(a[2]);
         return 0;
     }
