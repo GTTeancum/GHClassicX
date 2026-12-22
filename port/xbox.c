@@ -1,6 +1,8 @@
 // The Xbox underneath GH2's code.
 #include "runtime.h"
 #include "gpu.h"
+#include "sound.h"
+#include <hal/audio.h>
 #include <hal/debug.h>
 #include <hal/video.h>
 #include <windows.h>
@@ -97,6 +99,44 @@ void machine_float_mode(void) {
     _mm_setcsr(0x1f80 | 0x6000 | 0x8000);
 }
 
+// --- Sound: a thread of its own keeps a few short pieces ahead of the player ---
+enum { PIECES = 4, PIECE = 480 }; // 10 ms each
+static KSEMAPHORE wanted;
+static RTL_CRITICAL_SECTION sound_guard;
+static s16 (*pieces)[PIECE * 2];
+void machine_lock(void) { RtlEnterCriticalSection(&sound_guard); }
+void machine_unlock(void) { RtlLeaveCriticalSection(&sound_guard); }
+void* sound_memory(unsigned n) {
+    void* p = malloc(n);
+    if (!p) fail("no memory for sound, %u bytes", n);
+    return p;
+}
+static void piece_played(void* device, void* data) { (void)device; (void)data; KeReleaseSemaphore(&wanted, 1, 1, FALSE); }
+u32 sound_busy; // ticks spent making sound
+static DWORD WINAPI sound_thread(LPVOID unused) {
+    (void)unused;
+    machine_float_mode();
+    for (unsigned i = 0;; i = (i + 1) % PIECES) {
+        KeWaitForSingleObject(&wanted, Executive, KernelMode, FALSE, 0);
+        const u64 from = machine_ticks();
+        sound_render(pieces[i], PIECE);
+        XAudioProvideSamples((unsigned char*)pieces[i], sizeof pieces[i], 0);
+        sound_busy += (u32)(machine_ticks() - from);
+    }
+}
+static void sound_begin(void) {
+    RtlInitializeCriticalSection(&sound_guard);
+    sound_start();
+    pieces = MmAllocateContiguousMemoryEx(PIECES * sizeof *pieces, 0, 0x3ffffff, 4096, PAGE_READWRITE);
+    if (!pieces) fail("no memory for sound pieces");
+    KeInitializeSemaphore(&wanted, PIECES, 1000);
+    XAudioInit(16, 2, piece_played, 0);
+    const HANDLE t = CreateThread(0, 32 << 10, sound_thread, 0, 0, 0);
+    if (!t) fail("no sound thread");
+    SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
+    XAudioPlay();
+}
+
 static void reserve(u32 at, u32 size) {
     PVOID base = (PVOID)at;
     SIZE_T n = size;
@@ -121,6 +161,8 @@ int main(void) {
     reserve(PS2_BASE, MEMORY_SIZE);
     reserve(PS2_BASE + 0x70000000u, 0x4000);
     memory_left("game memory set aside");
+    sound_begin();
+    memory_left("sound started");
     u64 size;
     const int f = machine_open("program.bin", &size);
     if (f < 0 || size > HEAP_START - 0x100000) fail("program.bin is missing or too big");

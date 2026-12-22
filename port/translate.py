@@ -97,7 +97,11 @@ class Translator:
             _, _, _, va, off, n = program.sections[name][:6]
             for i in range(0, n - 3, 4):
                 t, = struct.unpack_from("<I", program.data, off + i)
-                if program.is_code(t) and t not in starts and t not in labels and self.opens(t):
+                # Class tables pair each function with a small offset, so what stands
+                # between two of those is a function whatever comes before it.
+                around = struct.unpack_from("<5I", program.data, off + i - 8) if 8 <= i <= n - 12 else (1 << 31,) * 5
+                paired = around[1] < 0x10000 and around[3] < 0x10000 and (around[0] in starts or around[4] in starts)
+                if program.is_code(t) and t not in starts and t not in labels and (paired or self.opens(t)):
                     extra.add(t)
         extra |= {t for t in self.materialized() if t not in starts and t not in labels and self.opens(t)}
         self.extra = extra

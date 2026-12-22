@@ -177,3 +177,6 @@ sceMpegInit
 sceIpuInit
 # Read a vector status flag.
 __gt__FRC6SphereRC7Frustum
+# Sound (kernel.c, sound.cpp).
++CtlClientPoll__Fv
+SPUStartSend__FPvii

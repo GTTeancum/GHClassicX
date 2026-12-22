@@ -9,7 +9,7 @@
 #include "programs.h"
 
 #define push1 pb_push1
-enum { SPARE_MEMORY = 3 << 20, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ALL_DMA = 3 };
+enum { SPARE_MEMORY = 5632 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ALL_DMA = 3 };
 
 // --- State the chip already holds ---
 static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
@@ -19,7 +19,7 @@ static struct Image* target;
 static u32 width = 640, height = 480;
 static u64 frame_began;
 static struct { u32 frames, late, draws, triangles, last_blank; u64 busy, worst; } tally;
-u32 gpu_pictures[3], gpu_shown; // read from outside to take a picture
+volatile u32 gpu_shown, gpu_hold; // for taking a picture from outside: 1 asks, 2 means it stands still, 0 goes on
 
 // --- Memory the chip reads: one physical block, handed out in pieces ---
 struct Block { u32 at, size; struct Block *before, *after, *next; u8 used; };
@@ -361,6 +361,12 @@ void gpu_end(void) {
     if (took > tally.worst) tally.worst = took;
     gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
     while (pb_finished()) pb_wait_for_vbl();
+    if (gpu_hold == 1) {
+        while (pb_busy()) {}
+        gpu_hold = 2;
+        for (int i = 0; gpu_hold == 2 && i < 500; ++i) Sleep(10);
+        gpu_hold = 0;
+    }
     const u32 blank = pb_get_vbl_counter();
     if (tally.last_blank && blank - tally.last_blank > 1) tally.late += blank - tally.last_blank - 1;
     tally.last_blank = blank;

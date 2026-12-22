@@ -1,5 +1,7 @@
 // The PS2 kernel, disc and peripheral calls GH2 makes, answered natively.
 #include "runtime.h"
+#include "sound.h"
+#include "functions.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -295,17 +297,45 @@ TODO(sceCdStInit) TODO(sceCdStStart) TODO(sceCdStRead) TODO(sceCdStStop)
 // --- The second processor, which this machine does not have ---
 #define ANSWER(name, v) void n_##name(void) { GIVE(v); }
 ANSWER(sceSifInitRpc, 0) ANSWER(sceSifInitIopHeap, 0) ANSWER(sceSifSyncIop, 1) ANSWER(sceSifRebootIop, 1)
-ANSWER(sceSifLoadModule, 1) ANSWER(sceSifFreeIopHeap, 0) ANSWER(sceSifCallRpc, 0) ANSWER(sceSifCheckStatRpc, 0)
+ANSWER(sceSifLoadModule, 1) ANSWER(sceSifFreeIopHeap, 0) ANSWER(sceSifCheckStatRpc, 0)
 ANSWER(sceSifSetRpcQueue, 0) ANSWER(sceSifRegisterRpc, 0) ANSWER(sceSifDmaStat, -1) ANSWER(sceSifSetDma, 1)
 TODO(sceSifAllocIopHeap)
-void n_sceSifBindRpc(void) { S32(A0 + 36) = 1; GIVE(0); }
+static u32 synth_client; // what the game talks to the sound program through
+void n_sceSifBindRpc(void) {
+    if ((u32)R.r[5] == 0x75433178) synth_client = A0;
+    S32(A0 + 36) = 1;
+    GIVE(0);
+}
+void n_sceSifCallRpc(void) {
+    if (A0 == synth_client) for (u32 at = (u32)R.r[7], end = at + (u32)R.r[8]; at + 8 <= end;) {
+        const u32 command = U32(at), n = U32(at + 4);
+        at += 8;
+        if (n > end - at) break;
+        sound_command(command, AT(at), n);
+        at = (at + n + 3) & ~3u;
+    }
+    GIVE(0);
+}
+// The answers go to the function the game set for them, through the buffer
+// its own server receives into.
+void n_CtlClientPoll__Fv(void) {
+    const u32 handler = U32(0x3de454);
+    u32 command;
+    u8 data[16];
+    for (int n; handler && (n = sound_answer(&command, data)) >= 0;) {
+        memcpy(AT(0x484340), data, n);
+        R.r[4] = (s32)command;
+        R.r[5] = n ? 0x484340 : 0;
+        R.r[6] = n;
+        ps2_call(handler);
+    }
+    o_CtlClientPoll__Fv();
+}
+void n_SPUStartSend__FPvii(void) { sound_upload((u32)R.r[6], AT(A0), (u32)R.r[5]); }
 void n_sceSifRpcLoop(void) { for (;;) n_SleepThread(); }
 ANSWER(sceSdRemote, 0) ANSWER(sceSdRemoteInit, 0)
 
-// --- Controllers, keyboard, memory cards: nothing plugged in yet ---
-ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadRead, 0) ANSWER(scePadGetState, 0)
-ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoMode, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)
-ANSWER(scePadEnterPressMode, 0) ANSWER(scePadSetMainMode, 0) ANSWER(scePadSetActAlign, 0) ANSWER(scePadSetActDirect, 0)
+// --- Controllers are in remote.c. Keyboard, memory cards: nothing plugged in yet ---
 ANSWER(sceMtapInit, 1) ANSWER(sceMtapPortOpen, 0) ANSWER(sceMtapPortClose, 0) ANSWER(sceMtapGetConnection, 0)
 ANSWER(sceUsbKbInit, -1) ANSWER(sceUsbKbEnd, 0) ANSWER(sceUsbKbGetInfo, -1) ANSWER(sceUsbKbRead, -1) ANSWER(sceUsbKbSync, 0)
 ANSWER(sceUsbKbSetLEDMode, 0) ANSWER(sceUsbKbSetRepeat, 0) ANSWER(sceUsbKbSetCodeType, 0)

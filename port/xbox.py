@@ -1,7 +1,7 @@
 """Copy builds to the test Xbox, start them and read back results over its debug monitor.
 
     port/xbox.py status | put <file> [name] | launch [name.xbe] | get <name> <out>
-                 | ls [folder] | shot <out.png> | picture <out.png> | reboot | where
+                 | ls [folder] | shot <out.png> | picture <out.png> | steer <button or {script}>... | reboot | where
 
 Writes only inside F:\\GHClassicX.
 """
@@ -154,10 +154,43 @@ def where(x):
 
 def picture(x, path):
     """Copy the picture the running game last handed over out of its memory."""
+    hold = symbol("gpu_hold")
+    x.ask(f"setmem addr=0x{hold:x} data=01000000")
+    for _ in range(100):
+        if x.memory(hold, 4)[0] == 2:
+            break
+        time.sleep(.02)
+    front, = struct.unpack("<I", x.memory(symbol("gpu_shown"), 4))
+    data = x.memory(front | 0x80000000, 640 * 480 * 4)
+    x.ask(f"setmem addr=0x{hold:x} data=00000000")
+    png(path, {"width": 640, "height": 480, "pitch": 2560}, data)
+
+
+def symbol(name):
     text = (Path(__file__).resolve().parent.parent / "build/port/xbox/gh2.map").read_text(errors="replace")
-    at = int(re.search(r"_gpu_shown +([0-9a-f]+) ", text)[1], 16)
-    front, = struct.unpack("<I", x.memory(at, 4))
-    png(path, {"width": 640, "height": 480, "pitch": 2560}, x.memory(front | 0x80000000, 640 * 480 * 4))
+    return int(re.search(rf"_{name} +([0-9a-f]+) ", text)[1], 16)
+
+
+BUTTONS = {"green": 2, "red": 0x20, "yellow": 0x10, "blue": 0x40, "orange": 0x80, "up": 0x1000, "down": 0x4000,
+           "start": 0x800, "select": 0x100, "cross": 0x40, "none": 0}
+
+
+def steer(x, what):
+    """Hold buttons for a moment, or give the game a line of its own script."""
+    at = symbol("remote")
+
+    def write(a, data):
+        for i in range(0, len(data), 64):
+            x.ask(f"setmem addr=0x{a + i:x} data={data[i:i + 64].hex()}")
+    for w in what:
+        if w[0] == "{":
+            write(at + 8, w.encode() + b"\0")
+            write(at + 4, struct.pack("<I", 1))
+        else:
+            write(at, struct.pack("<I", sum(BUTTONS[b] for b in w.split("+"))))
+            time.sleep(.12)
+            write(at, bytes(4))
+        time.sleep(.25)
 
 
 def main(args):
@@ -183,6 +216,8 @@ def main(args):
             info, data = x.shot()
             png(args[1], info, data)
             print(info)
+        elif verb == "steer":
+            steer(x, args[1:])
         elif verb == "picture":
             picture(x, args[1])
         elif verb == "where":

@@ -1,5 +1,6 @@
 // Runs GH2's code on this PC without a screen, to find faults quickly.
 #include "runtime.h"
+#include "sound.h"
 #include <windows.h>
 #include <dbghelp.h>
 #include <stdio.h>
@@ -61,11 +62,36 @@ static LONG CALLBACK fault(EXCEPTION_POINTERS* e) {
 u64 machine_ticks(void) {
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
-    const u64 now = (u64)((double)(t.QuadPart - began.QuadPart) * 294912000.0 / rate.QuadPart);
-    if (deadline && now > deadline) { deadline = 0; say("time limit reached\n"); machine_stop(3); }
+    const u64 real = (u64)((double)(t.QuadPart - began.QuadPart) * 294912000.0 / rate.QuadPart);
+    if (deadline && real > deadline) { deadline = 0; say("time limit reached\n"); machine_stop(3); }
+    // The game's clock follows the pictures, so runs repeat and go faster than life.
+    static u64 asked;
+    const u64 now = (u64)frames * 4915200 + ++asked * 40;
     return now;
 }
-void machine_wait_frame(void) { ++frames; }
+void pc_sound(void);
+// Lines of "<picture> <buttons in hex>" or "<picture> {script}", in order.
+extern volatile struct { u32 buttons, script; char line[504]; } remote;
+static FILE* steps;
+static void step(void) {
+    static char line[600];
+    static u32 at;
+    if (!steps) return;
+    for (;;) {
+        if (!at) {
+            if (!fgets(line, sizeof line, steps)) { steps = 0; return; }
+            at = (u32)atoi(line);
+            if (!at) continue;
+        }
+        if ((u32)frames < at || remote.script) return;
+        char* what = strchr(line, ' ');
+        if (what && what[1] == 'q') machine_stop(0);
+        else if (what && what[1] == '{') { snprintf((char*)remote.line, sizeof remote.line, "%s", what + 1); remote.script = 1; }
+        else if (what) remote.buttons = strtoul(what + 1, 0, 16);
+        at = 0;
+    }
+}
+void machine_wait_frame(void) { ++frames; step(); pc_sound(); }
 int machine_open(const char* name, u64* size) {
     char path[300];
     snprintf(path, sizeof path, "build/port/disc/%s", name);
@@ -101,6 +127,8 @@ int main(int argc, char** argv) {
     fread(ps2_base + 0x100000, 1, MEMORY_SIZE - 0x100000, f);
     fclose(f);
     AddVectoredExceptionHandler(1, fault);
+    if (argc > 2) steps = fopen(argv[2], "r");
+    sound_start();
     ConvertThreadToFiber(0);
     game_start();
     machine_stop(0);
@@ -135,4 +163,17 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
     ++shown.draws;
     shown.triangles += m->count / 3;
     for (int i = s->bones ? 0 : 48; i < 108; ++i) if (!isfinite(k[i])) { ++shown.bad; break; }
+}
+
+// --- Sound goes to a file, 1/60 s for each picture ---
+#include "sound.h"
+void machine_lock(void) {}
+void machine_unlock(void) {}
+void* sound_memory(unsigned n) { return calloc(1, n); }
+void pc_sound(void) {
+    static FILE* out;
+    static s16 piece[800 * 2];
+    if (!out && !(out = fopen("build/port/sound.raw", "wb"))) return;
+    sound_render(piece, 800);
+    fwrite(piece, 1, sizeof piece, out);
 }
