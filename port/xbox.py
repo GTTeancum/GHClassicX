@@ -230,7 +230,10 @@ def main(args):
                         sys.exit("the console did not come back")
                     time.sleep(3)
         elif verb == "launch":
-            print(x.ask(f'magicboot title="{inside(args[1] if len(args) > 1 else "default.xbe")}" debug'))
+            try:
+                print(x.ask(f'magicboot title="{inside(args[1] if len(args) > 1 else "default.xbe")}" debug'))
+            except (ConnectionResetError, EOFError):  # it may start before it answers
+                print("started")
         elif verb == "get":
             Path(args[2]).write_bytes(x.get(args[1]))
         elif verb == "ls":

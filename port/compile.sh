@@ -12,6 +12,6 @@ export -f one
 (ls build/port/gen/*.c; ls port/strings.c port/kernel.c port/graphics.c port/gpu.c port/remote.c port/record.c port/memory.c port/xbox.c) | xargs -P 14 -I{} bash -c 'one {}'
 for f in port/sound.cpp src/synth/spu.cpp src/synth/reverb.cpp; do
     o=build/port/obj/$(basename $f .cpp).obj
-    [ -f $o ] && [ $o -nt $f ] && [ $o -nt port/sound.h ] || /c/nxdk/bin/nxdk-cxx -DXBOX -std=c++20 $OPT -march=pentium3 -mfpmath=sse -fms-compatibility-version=19.29 \
+    [ -f $o ] && [ $o -nt $f ] && [ $o -nt port/sound.h ] && [ $o -nt src/synth/spu.h ] && [ $o -nt src/synth/reverb.h ] || /c/nxdk/bin/nxdk-cxx -DXBOX -std=c++20 $OPT -march=pentium3 -mfpmath=sse -fms-compatibility-version=19.29 \
         -w -Iport -Isrc -c $f -o $o || echo "FAILED $f"
 done

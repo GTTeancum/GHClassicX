@@ -328,7 +328,10 @@ void n_CtlClientPoll__Fv(void) {
     }
     o_CtlClientPoll__Fv();
 }
-// How far the game's song clock runs ahead of what is heard, once a second.
+// The game runs its song clock by itself and only sets it right when it is a
+// tenth of a second out. The sound here is heard a little after it is made, and
+// so are pictures seen: this far ahead of the sound, the notes arrive with it.
+enum { CLOCK_AHEAD = 33, CLOCK_SLACK = 8 };
 struct Clock song_clock;
 void n_Poll__8StreamEE(void) {
     const u32 self = A0, sp = R.sp;
@@ -353,7 +356,16 @@ void n_Poll__8StreamEE(void) {
     if (!c->n || ahead < c->low) c->low = ahead;
     if (!c->n || ahead > c->high) c->high = ahead;
     c->sum += ahead;
-    if (++c->n == 60) { say("stream %u: clock ahead of the sound by %d us, %d to %d\n", c->id, (int)(c->sum / 60 * 1000), (int)(c->low * 1000), (int)(c->high * 1000)); c->n = 0; c->sum = 0; }
+    if (++c->n == 60) { say("stream %u: clock ahead of the sound by %d us, %d to %d\n", c->id, (int)(c->sum / 60 * 1000), (int)(c->low * 1000), (int)(c->high * 1000)); 
+        const float out = c->sum / 60 - CLOCK_AHEAD;
+        if (c->high - c->low < CLOCK_SLACK && (out > CLOCK_SLACK || out < -CLOCK_SLACK)) {
+            R.r[4] = (s32)(self + 304);
+            R.f[12] = song_clock.ms - out;
+            f_002d3f58();
+            R.r[2] = kept;
+        }
+        c->n = 0; c->sum = 0;
+    }
 }
 void n_SPUStartSend__FPvii(void) { sound_upload((u32)R.r[6], AT(A0), (u32)R.r[5]); }
 void n_sceSifRpcLoop(void) { for (;;) n_SleepThread(); }

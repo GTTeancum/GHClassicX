@@ -29,10 +29,17 @@ namespace gh2::synth
         void process(const int32_t *send, int32_t *out, size_t frames);
 
     private:
+        // Where one side's step reads and writes, from the buffer address on
+        // and already within the work area.
+        struct Taps
+        {
+            uint32_t same, sameBefore, sameFrom, diff, diffBefore, diffFrom, comb[4], apf1, apf1From, apf2, apf2From;
+        };
         int32_t step(bool right, int32_t in);
-        int16_t &at(int32_t offset);
+        void findTaps();
 
         uint32_t m_mode = 0;
+        Taps m_taps[2] = {};
         std::array<uint16_t, 32> m_r{}; // the mode's registers, as setEcho leaves them
         int32_t m_depthL = 0;
         int32_t m_depthR = 0;

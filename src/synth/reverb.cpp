@@ -67,10 +67,38 @@ namespace gh2::synth
         // PCSX2's half-band filter (ReverbResample.cpp), for both directions;
         // upsampling doubles it, since every other input is zero.
         constexpr uint32_t kTaps = 39u;
-        constexpr int16_t kFilter[kTaps] = {
+        // One weight of nothing more, to make ten fours of them.
+        alignas(8) constexpr int16_t kFilter[kTaps + 1u] = {
             -1, 0, 2, 0, -10, 0, 35, 0, -103, 0, 266, 0, -616, 0, 1332, 0, -2960, 0, 10246, 16384,
-            10246, 0, -2960, 0, 1332, 0, -616, 0, 266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1,
+            10246, 0, -2960, 0, 1332, 0, -616, 0, 266, 0, -103, 0, 35, 0, -10, 0, 2, 0, -1, 0,
         };
+        alignas(8) constexpr int16_t kUpFilter[kTaps + 1u] = {
+            -2, 0, 4, 0, -20, 0, 70, 0, -206, 0, 532, 0, -1232, 0, 2664, 0, -5920, 0, 20492, 32767,
+            20492, 0, -5920, 0, 2664, 0, -1232, 0, 532, 0, -206, 0, 70, 0, -20, 0, 4, 0, -2, 0,
+        };
+
+        // Forty samples by their weights, added up. By hand: the compiler
+        // has no way to say this for a Pentium III. doneFiltering() must
+        // follow before anything uses floating point.
+        inline int32_t filter(const int16_t *x, const int16_t *weights)
+        {
+            int32_t sum;
+            __asm__("movq (%1), %%mm0\n pmaddwd (%2), %%mm0\n movq 8(%1), %%mm1\n pmaddwd 8(%2), %%mm1\n"
+                    "movq 16(%1), %%mm2\n pmaddwd 16(%2), %%mm2\n movq 24(%1), %%mm3\n pmaddwd 24(%2), %%mm3\n"
+                    "paddd %%mm2, %%mm0\n paddd %%mm3, %%mm1\n"
+                    "movq 32(%1), %%mm2\n pmaddwd 32(%2), %%mm2\n movq 40(%1), %%mm3\n pmaddwd 40(%2), %%mm3\n"
+                    "paddd %%mm2, %%mm0\n paddd %%mm3, %%mm1\n"
+                    "movq 48(%1), %%mm2\n pmaddwd 48(%2), %%mm2\n movq 56(%1), %%mm3\n pmaddwd 56(%2), %%mm3\n"
+                    "paddd %%mm2, %%mm0\n paddd %%mm3, %%mm1\n"
+                    "movq 64(%1), %%mm2\n pmaddwd 64(%2), %%mm2\n movq 72(%1), %%mm3\n pmaddwd 72(%2), %%mm3\n"
+                    "paddd %%mm2, %%mm0\n paddd %%mm3, %%mm1\n paddd %%mm1, %%mm0\n"
+                    "movq %%mm0, %%mm1\n psrlq $32, %%mm1\n paddd %%mm1, %%mm0\n movd %%mm0, %0"
+                    : "=r"(sum)
+                    : "r"(x), "r"(weights)
+                    : "mm0", "mm1", "mm2", "mm3", "memory");
+            return sum;
+        }
+        inline void doneFiltering() { __asm__("emms"); }
     }
 
     // Always clears the work area: the module ORs SD_REV_MODE_CLEAR_WA
@@ -86,6 +114,7 @@ namespace gh2::synth
         m_pos = 0;
         m_down = {};
         m_up = {};
+        findTaps();
     }
 
     void Reverb::setDepth(int16_t left, int16_t right)
@@ -110,6 +139,7 @@ namespace gh2::synth
         m_r[12] = static_cast<uint16_t>(m_r[13] + taps);
         m_r[27] = static_cast<uint16_t>(m_r[29] + taps);
         m_r[26] = static_cast<uint16_t>(m_r[28] + taps);
+        findTaps();
     }
 
     bool Reverb::active() const
@@ -120,10 +150,32 @@ namespace gh2::synth
     // Offsets are relative to the buffer address and wrap within the work
     // area, all in samples: a register's 8-byte units are four, and psx-spx's
     // [m-2] (bytes) is one sample back.
-    int16_t &Reverb::at(int32_t offset)
+    void Reverb::findTaps()
     {
-        const int32_t i = wrap(static_cast<int32_t>(m_pos) + offset, static_cast<int32_t>(m_buffer.size()));
-        return m_buffer[static_cast<size_t>(i)];
+        const int32_t size = static_cast<int32_t>(m_buffer.size());
+        auto m = [this](int i) { return static_cast<int32_t>(m_r[i]) * 4; };
+        auto place = [size](int32_t offset) { return static_cast<uint32_t>(wrap(offset, size)); };
+        for (int right = 0; right < 2; ++right)
+        {
+            Taps &t = m_taps[right];
+            const int32_t same = m(right ? 11 : 10);              // mRSAME : mLSAME
+            const int32_t diff = m(right ? 19 : 18);              // mRDIFF : mLDIFF
+            const int32_t apf1 = m(right ? 27 : 26), apf2 = m(right ? 29 : 28);
+            t.same = place(same);
+            t.sameBefore = place(same - 1);
+            t.sameFrom = place(m(right ? 17 : 16));               // dRSAME : dLSAME
+            t.diff = place(diff);
+            t.diffBefore = place(diff - 1);
+            t.diffFrom = place(m(right ? 24 : 25));               // dLDIFF : dRDIFF
+            t.comb[0] = place(m(right ? 13 : 12));
+            t.comb[1] = place(m(right ? 15 : 14));
+            t.comb[2] = place(m(right ? 21 : 20));
+            t.comb[3] = place(m(right ? 23 : 22));
+            t.apf1 = place(apf1);
+            t.apf1From = place(apf1 - m(0));
+            t.apf2 = place(apf2);
+            t.apf2From = place(apf2 - m(1));
+        }
     }
 
     // One side's step, as PCSX2's DoReverb runs it: the same-side and
@@ -131,31 +183,32 @@ namespace gh2::synth
     // what it writes back saturated.
     int32_t Reverb::step(bool right, int32_t in)
     {
-        const uint16_t *r = m_r.data();
-        auto v = [r](int i) { return static_cast<int32_t>(static_cast<int16_t>(r[i])); };
-        auto m = [r](int i) { return static_cast<int32_t>(r[i]) * 4; };
+        auto v = [this](int i) { return static_cast<int32_t>(static_cast<int16_t>(m_r[i])); };
         const int32_t vIIR = v(2), vWALL = v(7), vAPF1 = v(8), vAPF2 = v(9);
-        const int32_t dAPF1 = m(0), dAPF2 = m(1);
-        const int32_t sameDst = m(right ? 11 : 10);  // mRSAME : mLSAME
-        const int32_t sameSrc = m(right ? 17 : 16);  // dRSAME : dLSAME
-        const int32_t diffDst = m(right ? 19 : 18);  // mRDIFF : mLDIFF
-        const int32_t diffSrc = m(right ? 24 : 25);  // dLDIFF : dRDIFF
-        const int32_t comb1 = m(right ? 13 : 12), comb2 = m(right ? 15 : 14);
-        const int32_t comb3 = m(right ? 21 : 20), comb4 = m(right ? 23 : 22);
-        const int32_t apf1 = m(right ? 27 : 26), apf2 = m(right ? 29 : 28);
+        const Taps &t = m_taps[right];
+        int16_t *const buffer = m_buffer.data();
+        const uint32_t size = static_cast<uint32_t>(m_buffer.size()), pos = m_pos;
+        auto at = [=](uint32_t tap) -> int16_t & {
+            const uint32_t i = pos + tap;
+            return buffer[i >= size ? i - size : i];
+        };
 
         in = mul15(v(right ? 31 : 30), in);
-        const int32_t same = mul15(vIIR, in + mul15(vWALL, at(sameSrc)) - at(sameDst - 1)) + at(sameDst - 1);
-        const int32_t diff = mul15(vIIR, in + mul15(vWALL, at(diffSrc)) - at(diffDst - 1)) + at(diffDst - 1);
-        int32_t out = mul15(v(3), at(comb1)) + mul15(v(4), at(comb2)) + mul15(v(5), at(comb3)) + mul15(v(6), at(comb4));
-        const int32_t a1 = out - mul15(vAPF1, at(apf1 - dAPF1));
-        out = at(apf1 - dAPF1) + mul15(vAPF1, a1);
-        const int32_t a2 = out - mul15(vAPF2, at(apf2 - dAPF2));
-        out = at(apf2 - dAPF2) + mul15(vAPF2, a2);
-        at(sameDst) = static_cast<int16_t>(clamp16(same));
-        at(diffDst) = static_cast<int16_t>(clamp16(diff));
-        at(apf1) = static_cast<int16_t>(clamp16(a1));
-        at(apf2) = static_cast<int16_t>(clamp16(a2));
+        const int32_t sameWas = at(t.sameBefore), diffWas = at(t.diffBefore);
+        const int32_t same = mul15(vIIR, in + mul15(vWALL, at(t.sameFrom)) - sameWas) + sameWas;
+        const int32_t diff = mul15(vIIR, in + mul15(vWALL, at(t.diffFrom)) - diffWas) + diffWas;
+        int32_t out = 0;
+        for (int i = 0; i < 4; ++i)
+            out += mul15(v(3 + i), at(t.comb[i]));
+        const int32_t from1 = at(t.apf1From), from2 = at(t.apf2From);
+        const int32_t a1 = out - mul15(vAPF1, from1);
+        out = from1 + mul15(vAPF1, a1);
+        const int32_t a2 = out - mul15(vAPF2, from2);
+        out = from2 + mul15(vAPF2, a2);
+        at(t.same) = static_cast<int16_t>(clamp16(same));
+        at(t.diff) = static_cast<int16_t>(clamp16(diff));
+        at(t.apf1) = static_cast<int16_t>(clamp16(a1));
+        at(t.apf2) = static_cast<int16_t>(clamp16(a2));
         return clamp16(out);
     }
 
@@ -175,27 +228,21 @@ namespace gh2::synth
             }
             const bool right = m_cycle & 1u;
             const uint32_t first = (m_bufPos + 64u - kTaps) & 63u; // the 39 before this one
-            int32_t down = 0;
-            for (uint32_t i = 0; i < kTaps; ++i)
-                down += m_down[right][first + i] * kFilter[i];
+            const int32_t down = filter(&m_down[right][first], kFilter);
             const int32_t wet = step(right, clamp16(down >> 15));
 
             m_up[right][m_bufPos] = m_up[right][m_bufPos | 64u] = static_cast<int16_t>(wet);
             m_up[!right][m_bufPos] = m_up[!right][m_bufPos | 64u] = 0;
-            int32_t l = 0, r = 0;
-            for (uint32_t i = 0; i < kTaps; ++i)
-            {
-                const int32_t tap = std::min(kFilter[i] * 2, 32767);
-                l += m_up[0][first + i] * tap;
-                r += m_up[1][first + i] * tap;
-            }
+            const int32_t l = filter(&m_up[0][first], kUpFilter);
+            const int32_t r = filter(&m_up[1][first], kUpFilter);
             out[f * 2u] += mul15(clamp16(l >> 15), m_depthL);
             out[f * 2u + 1u] += mul15(clamp16(r >> 15), m_depthR);
 
-            if (right)
-                m_pos = (m_pos + 1u) % static_cast<uint32_t>(m_buffer.size());
+            if (right && ++m_pos == m_buffer.size())
+                m_pos = 0u;
             m_bufPos = (m_bufPos + 1u) & 63u;
             ++m_cycle;
         }
+        doneFiltering();
     }
 }

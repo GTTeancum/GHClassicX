@@ -78,6 +78,23 @@ namespace gh2::synth
             22935, 22942, 22948, 22953, 22957, 22960, 22962, 22963,
         };
 
+        // The four weights for each place between two samples, oldest first.
+        struct Weights
+        {
+            alignas(32) int16_t w[256][4];
+            constexpr Weights() : w()
+            {
+                for (int i = 0; i < 256; ++i)
+                {
+                    w[i][0] = kGauss[0x0ff - i];
+                    w[i][1] = kGauss[0x1ff - i];
+                    w[i][2] = kGauss[0x100 + i];
+                    w[i][3] = kGauss[0x000 + i];
+                }
+            }
+        };
+        constexpr Weights kWeights;
+
         // A volume register's 15 bits, as the -0x8000..+0x7ffe it stands for.
         int32_t fixedVolume(uint16_t reg)
         {
@@ -121,8 +138,15 @@ namespace gh2::synth
 
     void Spu::write(uint32_t address, const uint8_t *bytes, uint32_t len)
     {
-        for (uint32_t i = 0; i < len; ++i)
-            m_ram[(address + i) % kRamBytes] = bytes[i];
+        while (len)
+        {
+            address %= kRamBytes;
+            const uint32_t part = std::min(len, kRamBytes - address);
+            std::copy(bytes, bytes + part, m_ram.data() + address);
+            address += part;
+            bytes += part;
+            len -= part;
+        }
     }
 
     void Spu::silence(uint32_t address, uint32_t len)
@@ -181,7 +205,7 @@ namespace gh2::synth
         v.ended = false;
         v.blockPos = kAdpcmBlockSamples;
         v.hist1 = v.hist2 = 0;
-        std::fill(std::begin(v.fifo), std::end(v.fifo), int16_t{0});
+        std::fill(std::begin(v.line), std::end(v.line), int16_t{0});
         v.counter = 0u;
         v.phase = Phase::kAttack;
         v.level = 0;
@@ -218,7 +242,7 @@ namespace gh2::synth
         return m_voices[voice].pitch;
     }
 
-    // NAX moves on past a block as its last sample is taken (nextSample),
+    // NAX moves on past a block as its last sample is taken (finishBlock),
     // so with all of one taken it is already the next.
     uint32_t Spu::playedInBlock(uint32_t voice) const
     {
@@ -237,54 +261,104 @@ namespace gh2::synth
         return m_reverb[core & 1u];
     }
 
-    // The next sample of the voice's ADPCM. A block's loop-start flag marks
-    // the loop address as the block is fetched; its loop-end flag, once its
-    // last sample is out, sets ENDX and jumps to the loop address, and
-    // without the repeat flag stops the voice there.
-    int16_t Spu::nextSample(Voice &v)
+    // A block's loop-start flag marks the loop address as the block is
+    // fetched; its loop-end flag, once its last sample is out, sets ENDX and
+    // jumps to the loop address, and without the repeat flag stops the voice
+    // there.
+    void Spu::fetchBlock(Voice &v)
     {
-        if (v.blockPos == kAdpcmBlockSamples)
+        const uint8_t *block = m_ram.data() + v.nax;
+        v.flags = block[1];
+        if ((v.flags & kAdpcmLoopStart) && !v.loopWritten)
+            v.loop = v.nax;
+        std::copy(v.line + kAdpcmBlockSamples, v.line + kAdpcmBlockSamples + 4, v.line);
+        AdpcmState state{v.hist1, v.hist2};
+        decodeAdpcm(block, state, v.line + 4);
+        v.hist1 = state.hist1;
+        v.hist2 = state.hist2;
+        v.blockPos = 0u;
+    }
+
+    void Spu::finishBlock(Voice &v)
+    {
+        if (v.flags & kAdpcmLoopEnd)
         {
-            const uint8_t *block = m_ram.data() + v.nax;
-            v.flags = block[1];
-            if ((v.flags & kAdpcmLoopStart) && !v.loopWritten)
-                v.loop = v.nax;
-            AdpcmState state{v.hist1, v.hist2};
-            decodeAdpcm(block, state, v.block);
-            v.hist1 = state.hist1;
-            v.hist2 = state.hist2;
-            v.blockPos = 0u;
-        }
-        const int16_t s = v.block[v.blockPos++];
-        if (v.blockPos == kAdpcmBlockSamples)
-        {
-            if (v.flags & kAdpcmLoopEnd)
+            v.ended = true;
+            v.nax = v.loop;
+            if (!(v.flags & kAdpcmRepeat))
             {
-                v.ended = true;
-                v.nax = v.loop;
-                if (!(v.flags & kAdpcmRepeat))
+                v.phase = Phase::kOff;
+                v.level = 0;
+            }
+        }
+        else
+        {
+            v.nax = (v.nax + kAdpcmBlockBytes) % kRamBytes;
+        }
+    }
+
+    // Some frames of a voice whose envelope holds still, or fewer if it ends.
+    // psx-spx, "4-Point Gaussian Interpolation", indexed by counter bits 4-11.
+    template <bool kSend>
+    void Spu::run(Voice &v, int32_t *dry, int32_t *send, size_t frames)
+    {
+        const uint32_t step = std::min<uint32_t>(v.pitch, 0x3fffu);
+        const int32_t level = v.level, volL = v.volL, volR = v.volR;
+        const bool heard = level && (volL || volR);
+        uint32_t counter = v.counter;
+        while (frames)
+        {
+            // As many as end within this block.
+            const uint32_t left = (kAdpcmBlockSamples - v.blockPos) << 12;
+            size_t n = frames;
+            if (counter + step * n >= left)
+                n = left > counter ? std::min<size_t>(frames, (left - counter + step - 1u) / step) : 1u;
+            if (heard)
+            {
+                const int16_t *line = v.line + v.blockPos;
+                for (size_t f = 0; f < n; ++f)
                 {
-                    v.phase = Phase::kOff;
-                    v.level = 0;
+                    const int16_t *x = line + (counter >> 12), *g = kWeights.w[(counter >> 4) & 0xffu];
+                    counter += step;
+                    int32_t s = mul15(g[0], x[0]) + mul15(g[1], x[1]) + mul15(g[2], x[2]) + mul15(g[3], x[3]);
+                    s = mul15(s, level);
+                    const int32_t l = mul15(s, volL), r = mul15(s, volR);
+                    dry[0] += l;
+                    dry[1] += r;
+                    dry += 2;
+                    if (kSend)
+                    {
+                        send[0] += l;
+                        send[1] += r;
+                        send += 2;
+                    }
                 }
             }
             else
             {
-                v.nax = (v.nax + kAdpcmBlockBytes) % kRamBytes;
+                counter += step * static_cast<uint32_t>(n);
+                dry += n * 2u;
+                send += n * 2u;
+            }
+            frames -= n;
+            uint32_t taken = counter >> 12;
+            counter &= kPitchOne - 1u;
+            while (taken)
+            {
+                if (v.blockPos == kAdpcmBlockSamples)
+                    fetchBlock(v);
+                const uint32_t now = std::min(taken, kAdpcmBlockSamples - v.blockPos);
+                v.blockPos += now;
+                taken -= now;
+                if (v.blockPos == kAdpcmBlockSamples)
+                {
+                    finishBlock(v);
+                    if (v.phase == Phase::kOff)
+                        return;
+                }
             }
         }
-        return s;
-    }
-
-    // psx-spx, "4-Point Gaussian Interpolation", indexed by counter bits 4-11.
-    int32_t Spu::sample(Voice &v)
-    {
-        const uint32_t i = (v.counter >> 4) & 0xffu;
-        int32_t out = mul15(kGauss[0x0ff - i], v.fifo[0]);
-        out += mul15(kGauss[0x1ff - i], v.fifo[1]);
-        out += mul15(kGauss[0x100 + i], v.fifo[2]);
-        out += mul15(kGauss[0x000 + i], v.fifo[3]);
-        return out;
+        v.counter = counter;
     }
 
     void Spu::envelope(Voice &v)
@@ -350,28 +424,56 @@ namespace gh2::synth
             const bool aside = (diverted >> n) & 1u;
             int32_t *coreDry = aside ? m_side.data() : m_dry[core].data();
             int32_t *send = m_send[core].data();
-            const uint32_t step = std::min<uint32_t>(v.pitch, 0x3fffu);
-            for (size_t f = 0; f < frames && v.phase != Phase::kOff; ++f)
+            const bool sends = v.reverbSend && !aside;
+            for (size_t f = 0; f < frames && v.phase != Phase::kOff;)
             {
-                const int32_t s = mul15(sample(v), v.level);
-                const int32_t l = mul15(s, v.volL);
-                const int32_t r = mul15(s, v.volR);
-                coreDry[f * 2u] += l;
-                coreDry[f * 2u + 1u] += r;
-                if (v.reverbSend && !aside)
+                // The envelope takes a step and then waits. At the end of its
+                // way it stays where it is.
+                size_t still = std::min<size_t>(frames - f, v.wait + 1u);
+                const bool falls = v.adsr2 & 0x4000u;
+                const bool settled = v.phase == Phase::kSustain && v.level == (falls ? 0 : 0x7fff);
+                if (settled)
+                    still = frames - f;
+                auto play = [&](size_t count) {
+                    if (sends)
+                        run<true>(v, coreDry + f * 2u, send + f * 2u, count);
+                    else
+                        run<false>(v, coreDry + f * 2u, send + f * 2u, count);
+                    f += count;
+                };
+                if (v.phase == Phase::kRelease && still == v.wait + 1u)
                 {
-                    send[f * 2u] += l;
-                    send[f * 2u + 1u] += r;
+                    Voice end = v;
+                    end.wait = 0u;
+                    envelope(end);
+                    if (end.phase == Phase::kOff) // its last frame is heard, but takes no samples
+                    {
+                        play(still - 1u);
+                        if (v.phase == Phase::kOff)
+                            break;
+                        const Voice last = v;
+                        play(1u);
+                        v = last;
+                        v.wait = 0u;
+                        envelope(v);
+                        break;
+                    }
                 }
-                envelope(v);
-                v.counter += step;
-                while (v.counter >= kPitchOne && v.phase != Phase::kOff)
+                play(still);
+                if (settled)
                 {
-                    v.counter -= kPitchOne;
-                    v.fifo[0] = v.fifo[1];
-                    v.fifo[1] = v.fifo[2];
-                    v.fifo[2] = v.fifo[3];
-                    v.fifo[3] = nextSample(v);
+                    Voice end = v;
+                    end.wait = 0u;
+                    envelope(end); // for how long each step waits
+                    const uint32_t period = end.wait + 1u, went = static_cast<uint32_t>(still);
+                    v.wait = went <= v.wait ? v.wait - went : period - 1u - (went - v.wait - 1u) % period;
+                }
+                else if (still <= v.wait)
+                    v.wait -= static_cast<uint32_t>(still);
+                else
+                {
+                    v.wait = 0u;
+                    envelope(v);
                 }
             }
         }

@@ -272,6 +272,20 @@ struct Faces* gpu_faces(const u16* corner, u32 count) {
     return f;
 }
 // Both on 16-byte boundaries. Past the caches, which have better uses.
+static void stream_again(uint32_t* to, const void* from, u32 words) { // and will be wanted again soon: through the caches
+    typedef float four __attribute__((vector_size(16), may_alias));
+    four* d = (four*)to;
+    const four* s = from;
+    for (s32 n = words; n > 0; n -= 16, d += 4, s += 4) {
+        __builtin_prefetch(s + 12, 0, 3);
+        __builtin_prefetch(s + 14, 0, 3);
+        const four a = s[0], b = s[1], c = s[2], e = s[3];
+        __asm__("movntps %1, %0" : "=m"(d[0]) : "x"(a));
+        __asm__("movntps %1, %0" : "=m"(d[1]) : "x"(b));
+        __asm__("movntps %1, %0" : "=m"(d[2]) : "x"(c));
+        __asm__("movntps %1, %0" : "=m"(d[3]) : "x"(e));
+    }
+}
 static void stream(uint32_t* to, const void* from, u32 words) {
     typedef float four __attribute__((vector_size(16), may_alias));
     four* d = (four*)to;
@@ -319,12 +333,14 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
     if (m->faces) {
         pb_end(p);
         const u16* from = m->faces->corners;
+        const int again = frame == m->faces->drawn; // crowds share their shapes
+        m->faces->drawn = frame;
         for (u32 pairs = m->faces->sent / 2; pairs;) {
             const u32 n = pairs > MOST - 15 ? MOST - 15 : pairs; // a multiple of 16
             p = ghx_reserve(n + 32);
             while (((u32)p & 15) != 12) *p++ = 0; // nothing, until the corners start on a boundary
             push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
-            stream(p, from, n);
+            if (again) stream_again(p, from, n); else stream(p, from, n);
             pb_end(p + n);
             from += n * 2;
             pairs -= n;
@@ -470,6 +486,7 @@ static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
 }
 
 static u64 frame_queued;
+struct Times { u32 frame, game, wait, draw, draws, triangles; } gpu_times[256]; // each of the last pictures, in us; port/times.py reads them
 static struct { u64 game, game_worst, queue; } spent;
 static void stuck(void);
 // Of three pictures, the one to draw next is on the screen until the one after
@@ -484,6 +501,7 @@ static void wait_for_room(void) {
         watch_screen();
     }
     spent.queue += machine_ticks() - began;
+    gpu_times[frame % 256].wait = (u32)(machine_ticks() - began) * 10 / 2949;
 }
 void gpu_begin(const float color[4]) {
     frame_began = machine_ticks();
@@ -491,6 +509,7 @@ void gpu_begin(const float color[4]) {
         const u64 t = frame_began - frame_queued;
         spent.game += t;
         if (t > spent.game_worst) spent.game_worst = t;
+        gpu_times[(frame + 1) % 256].game = (u32)t * 10 / 2949;
     }
     tally.behind += pb_busy() != 0;
     ++frame;
@@ -535,6 +554,14 @@ void gpu_end(void) {
     if (to) copy_for_recording(to);
     const u64 took = machine_ticks() - frame_began;
     tally.busy += took;
+    static u32 draws, triangles;
+    struct Times* now_took = &gpu_times[frame % 256];
+    now_took->frame = frame;
+    now_took->draw = (u32)took * 10 / 2949;
+    now_took->draws = tally.draws - (tally.frames ? draws : 0);
+    now_took->triangles = tally.triangles - (tally.frames ? triangles : 0);
+    draws = tally.draws;
+    triangles = tally.triangles;
     if (took > tally.worst) tally.worst = took;
     gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
     const u64 before = machine_ticks();
@@ -573,7 +600,7 @@ void gpu_start(void) {
     height = pb_back_buffer_height();
     MM_STATISTICS m = {.Length = sizeof m};
     MmQueryStatistics(&m);
-    arena_size = m.AvailablePages * 4096 - MEMORY_SIZE - SPARE_MEMORY;
+    arena_size = m.AvailablePages * 4096 - machine_memory_wanted() - SPARE_MEMORY;
     for (;; arena_size -= 256 << 10) {
         if ((s32)arena_size < 4 << 20) fail("no room for graphics memory");
         arena = MmAllocateContiguousMemoryEx(arena_size, 0, 0x3ffffff, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);

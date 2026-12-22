@@ -85,10 +85,11 @@ namespace gh2::synth
 
             uint32_t nax = 0;       // the block being played
             uint8_t flags = 0;      // its flag byte
-            int16_t block[28] = {};
-            uint32_t blockPos = 28; // next sample in `block`; 28 fetches the next
+            // The four samples before the block, then the block: the four the
+            // filter is on begin at `blockPos`, oldest first.
+            int16_t line[4 + 28] = {};
+            uint32_t blockPos = 28; // samples taken of the block; at 28 the next is fetched
             int32_t hist1 = 0, hist2 = 0;
-            int16_t fifo[4] = {};   // oldest .. newest
             uint32_t counter = 0;
 
             Phase phase = Phase::kOff;
@@ -96,8 +97,9 @@ namespace gh2::synth
             uint32_t wait = 0;
         };
 
-        int16_t nextSample(Voice &v);
-        int32_t sample(Voice &v);
+        void fetchBlock(Voice &v);
+        void finishBlock(Voice &v);
+        template <bool kSend> void run(Voice &v, int32_t *dry, int32_t *send, size_t frames);
         void envelope(Voice &v);
 
         std::vector<uint8_t> m_ram;

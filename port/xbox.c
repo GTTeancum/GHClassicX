@@ -97,7 +97,54 @@ int machine_open(const char* name, u64* size) {
     CloseHandle(h);
     return -1;
 }
+// GH2's memory above its first 4 MB is mapped in 4 MB pages: the processor
+// remembers where 64 small pages are, and the game's data is spread over 7000.
+// The kernel only expects small ones, so the disk writes by the other address
+// the same memory has.
+enum { BIG = 4 << 20, BIGS = MEMORY_SIZE / BIG };
+static u8* big[BIGS];
+static void find_big_pages(void) { // first of all, while there is unbroken memory
+    for (int i = 1; i < BIGS; ++i) big[i] = MmAllocateContiguousMemoryEx(BIG, 0, 0x3ffffff, BIG, PAGE_READWRITE);
+}
+unsigned machine_memory_wanted(void) {
+    u32 n = 0;
+    for (int i = 0; i < BIGS; ++i) if (!big[i]) n += BIG;
+    return n;
+}
+static u32 use_big_pages(void) { // how many
+    u32 n = 0;
+    const KIRQL level = KeRaiseIrqlToDpcLevel();
+    u32 v;
+    __asm__ volatile("movl %%cr4, %0\n orl $0x10, %0\n movl %0, %%cr4" : "=r"(v));
+    for (int i = 1; i < BIGS; ++i) if (big[i]) {
+        ((volatile u32*)0xc0300000)[(PS2_BASE >> 22) + i] = MmGetPhysicalAddress(big[i]) | 0xe3; // there, writable, used, big
+        ++n;
+    }
+    __asm__ volatile("movl %%cr3, %0\n movl %0, %%cr3" : "=r"(v));
+    KfLowerIrql(level);
+    for (int i = 1; i < BIGS; ++i) if (big[i]) memset(big[i], 0, BIG);
+    return n;
+}
+static int read_part(int f, u64 at, void* to, unsigned size);
 int machine_read(int f, u64 at, void* to, unsigned size) {
+    int done = 0;
+    while (size) {
+        const u32 offset = (u32)to - PS2_BASE, i = offset / BIG;
+        u8* real = to;
+        unsigned n = size;
+        if (offset < MEMORY_SIZE) {
+            if (n > BIG - offset % BIG) n = BIG - offset % BIG;
+            if (big[i]) real = big[i] + offset % BIG;
+        }
+        const int got = read_part(f, at, real, n);
+        if (got < 0) return got;
+        done += got;
+        if ((unsigned)got < n) break;
+        at += n; to = (u8*)to + n; size -= n;
+    }
+    return done;
+}
+static int read_part(int f, u64 at, void* to, unsigned size) {
     IO_STATUS_BLOCK io;
     LARGE_INTEGER offset;
     offset.QuadPart = at;
@@ -259,10 +306,9 @@ enum { SAMPLES = 8192, DEEP = 24 };
 volatile u32 profiler; // set from outside to the number of samples wanted
 u32 (*samples)[DEEP]; // the interrupted code, then its callers
 static PKTHREAD game_thread;
-extern char __ImageBase[];
 static DWORD WINAPI profile(LPVOID unused) {
     (void)unused;
-    const u32 low = (u32)__ImageBase + 0x1000, high = low + 0x939000; // the program's code
+    const u32 *section = *(const u32**)0x10120, low = section[1], high = low + section[2]; // the program's code, from its header
     for (;; Sleep(profiler ? 1 : 100)) {
         static u32 n;
         if (!profiler) continue;
@@ -294,6 +340,7 @@ int main(void) {
     say("television: 480%c, %s; settings %08x\n", progressive ? 'p' : 'i', machine_wide() ? "16:9" : "4:3", (unsigned)XVideoGetEncoderSettings());
     debugPrint("Starting Guitar Hero II\n");
     memory_left("program loaded");
+    find_big_pages();
     gpu_start();
     helpers_start();
     memory_left("graphics started");
@@ -304,7 +351,9 @@ int main(void) {
     reserve(PS2_BASE + KERNEL_ARGUMENT, 0x1000, MEM_COMMIT);
     const u32 data = 0x3d0000; // small tables stand among the last functions, and in the first page
     reserve(PS2_BASE + CODE, 0x1000, MEM_COMMIT);
-    reserve(PS2_BASE + data, MEMORY_SIZE - data, MEM_COMMIT);
+    reserve(PS2_BASE + data, BIG - data, MEM_COMMIT);
+    for (int i = 1; i < BIGS; ++i) if (!big[i]) reserve(PS2_BASE + i * BIG, BIG, MEM_COMMIT);
+    say("%u of %u big pages\n", use_big_pages(), BIGS - 1);
     reserve(PS2_BASE + 0x70000000u, 0x4000, MEM_RESERVE | MEM_COMMIT);
     memory_left("game memory set aside");
     sound_begin();

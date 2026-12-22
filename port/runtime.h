@@ -24,6 +24,7 @@ void machine_print(const char* text, unsigned size);
 _Noreturn void machine_stop(int code);
 u64 machine_ticks(void); // 294.912 MHz
 void machine_wait_frame(void);
+unsigned machine_memory_wanted(void); // still to be set aside for the game
 int machine_wide(void); // as set in the Xbox's own menu
 int machine_progressive(int want); // switch to it, or -1 to ask
 int machine_open(const char* name, u64* size);
