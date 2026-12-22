@@ -12,6 +12,7 @@
 #include <cmath>
 #include <cstring>
 #include <functional>
+#include <iostream>
 #include <map>
 #include <set>
 #include <vector>
@@ -360,7 +361,11 @@ namespace gh2
                 {
                     const auto source = sources.find(name);
                     if (source == sources.end())
+                    {
+                        if (gh1::ownMotionOnly)
+                            std::cerr << "[gh1] " << gh2Set << ": no GH1 clip for " << name << std::endl;
                         return std::nullopt;
+                    }
                     const Gh1Anim &anim = *source->second.anim;
                     if (source->second.splice)
                     {
