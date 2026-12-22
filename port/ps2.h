@@ -4,6 +4,12 @@
 #include <stdint.h>
 #include <string.h>
 
+// The toolkit compiles without built-ins, which makes a call of each of these
+// even for four bytes. These are done in place when the size is known.
+#define memcpy(to, from, n) __builtin_memcpy(to, from, n)
+#define memset(to, v, n) __builtin_memset(to, v, n)
+#define memcmp(a, b, n) __builtin_memcmp(a, b, n)
+
 typedef int32_t s32;
 typedef uint32_t u32;
 typedef uint8_t u8;

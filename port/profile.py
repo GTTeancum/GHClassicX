@@ -34,6 +34,10 @@ def main(seconds, about=None):
             time.sleep(.2)
         at, = struct.unpack("<I", x.memory(symbol("samples"), 4))
         data = x.memory(at, count * 96)
+    if about:  # the very places
+        spots = collections.Counter(v for v in (struct.unpack_from('<I', data, i * 96)[0] for i in range(count)) if about in name(v))
+        base = {n: a for a, n in reversed(code)}
+        print('spots:', [(f'+{a - starts[bisect.bisect_right(starts, a) - 1]:x}', c) for a, c in spots.most_common(24)])
     rows = [[name(a) for a in struct.unpack_from("<24I", data, i * 96)] for i in range(count)]
     own, under = collections.Counter(r[0] for r in rows), collections.Counter(n for r in rows for n in set(r))
     for n, c in own.most_common(45):
@@ -43,7 +47,7 @@ def main(seconds, about=None):
         print(f"{c * 100 / count:5.1f}%  {n[:90]}")
     if about:
         print()
-        for n, c in collections.Counter(tuple(r[1:5]) for r in rows if about in r[0]).most_common(12):
+        for n, c in collections.Counter(tuple(r[1:3]) for r in rows if about in r[0]).most_common(16):
             print(f"{c * 100 / count:5.1f}%  {' < '.join(v[:40] for v in n)}")
 
 
