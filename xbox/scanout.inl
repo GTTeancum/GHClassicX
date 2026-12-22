@@ -42,7 +42,8 @@ static void ghx_rescue(void)
 {
     const uint64_t now = KeQueryPerformanceCounter();
     if (ghx_period) {
-        const uint64_t into = (now - ghx_blank_at) % ghx_period;
+        uint64_t into = (now - ghx_blank_at) % ghx_period;
+        if (into > ghx_period - 700) into = 0; // the clock and the screen differ a little: this is the one just begun
         ghx_blank_at = now - into;
         if (into < 3375 && !pb_debug_screen_active && pb_BackBufferbReady[pb_BackBufferNxtVBL]) { // 1 ms of about 1.4
             ghx_select();
