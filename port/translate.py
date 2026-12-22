@@ -76,7 +76,8 @@ class Translator:
     def __init__(self, program, names, native=()):
         self.p = program
         self.names = dict(names)
-        self.native = set(native)
+        self.native = {n.lstrip("+") for n in native}
+        self.kept = {n[1:] for n in native if n[0] == "+"}
         self.gp = self.find_gp()
         self.problems = defaultdict(list)
         starts = set(a for a in self.names if program.is_code(a))
@@ -246,7 +247,10 @@ class Translator:
         for a in self.starts:
             f = self.functions[a]
             if f.name in self.native:
-                bodies.append((a, f"void n_{f.name}(void);\nvoid f_{a:08x}(void) {{ n_{f.name}(); }}\n"))
+                body = f"void n_{f.name}(void);\nvoid f_{a:08x}(void) {{ n_{f.name}(); }}\n"
+                if f.name in self.kept:  # the native one calls the original as o_<name>
+                    body += self.emit(f).replace(f"f_{a:08x}(void) {{", f"o_{f.name}(void) {{", 1)
+                bodies.append((a, body))
                 continue
             try:
                 bodies.append((a, self.emit(f)))
@@ -254,6 +258,7 @@ class Translator:
                 traps.append((a, f.name, str(e)))
                 bodies.append((a, f"void f_{a:08x}(void) {{ ps2_missing(0x{a:x}); }}\n"))
         decl = "".join(f"void f_{a:08x}(void);\n" for a in self.starts)
+        decl += "".join(f"void o_{n}(void);\n" for n in sorted(self.kept))
         head = '#pragma once\n#include "ps2.h"\n' + decl
         changed(folder / "functions.h", head)
         total = sum(len(b) for _, b in bodies)

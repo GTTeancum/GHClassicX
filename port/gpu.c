@@ -1,0 +1,395 @@
+// The Xbox graphics chip, driven through pbkit's command buffer.
+#include "gpu.h"
+#include "runtime.h"
+#include <hal/video.h>
+#include <pbkit/pbkit.h>
+#include <stdlib.h>
+#include <windows.h>
+#include <xboxkrnl/xboxkrnl.h>
+#include "programs.h"
+
+#define push1 pb_push1
+enum { SPARE_MEMORY = 3 << 20, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ALL_DMA = 3 };
+
+// --- State the chip already holds ---
+static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
+static struct { short start, count; } loaded[40];
+static unsigned program_room;
+static struct Image* target;
+static u32 width = 640, height = 480;
+static u64 frame_began;
+static struct { u32 frames, late, draws, triangles, last_blank; u64 busy, worst; } tally;
+u32 gpu_pictures[3], gpu_shown; // read from outside to take a picture
+
+// --- Memory the chip reads: one physical block, handed out in pieces ---
+struct Block { u32 at, size; struct Block *before, *after, *next; u8 used; };
+static u8* arena;
+static u32 arena_size, arena_physical, arena_used, arena_peak, refused;
+static struct Block *free_lists[32], *spare, *waiting[LAG];
+static u32 frame;
+
+static struct Block* new_block(void) {
+    if (!spare) {
+        struct Block* more = calloc(256, sizeof *more);
+        if (!more) fail("no memory to keep track of graphics memory");
+        for (int i = 0; i < 256; ++i) { more[i].next = spare; spare = more + i; }
+    }
+    struct Block* b = spare;
+    spare = b->next;
+    memset(b, 0, sizeof *b);
+    return b;
+}
+static unsigned shelf(u32 size) { return 31 - __builtin_clz(size); }
+static void put_free(struct Block* b) {
+    b->used = 0;
+    b->next = free_lists[shelf(b->size)];
+    free_lists[shelf(b->size)] = b;
+}
+static void take_free(struct Block* b) {
+    struct Block** p = &free_lists[shelf(b->size)];
+    while (*p != b) p = &(*p)->next;
+    *p = b->next;
+}
+static struct Block* find(u32 size) {
+    for (unsigned s = shelf(size); s < 32; ++s)
+        for (struct Block* b = free_lists[s]; b; b = b->next) if (b->size >= size) {
+            take_free(b);
+            if (b->size > size) {
+                struct Block* rest = new_block();
+                rest->at = b->at + size;
+                rest->size = b->size - size;
+                rest->before = b;
+                rest->after = b->after;
+                if (rest->after) rest->after->before = rest;
+                b->after = rest;
+                b->size = size;
+                put_free(rest);
+            }
+            b->used = 1;
+            arena_used += size;
+            if (arena_used > arena_peak) arena_peak = arena_used;
+            return b;
+        }
+    return 0;
+}
+static void join(struct Block* a, struct Block* b) { // b follows a, both out of the lists
+    a->size += b->size;
+    a->after = b->after;
+    if (a->after) a->after->before = a;
+    b->next = spare;
+    spare = b;
+}
+static void release(struct Block* b) {
+    arena_used -= b->size;
+    if (b->after && !b->after->used) { take_free(b->after); join(b, b->after); }
+    if (b->before && !b->before->used) { struct Block* a = b->before; take_free(a); join(a, b); b = a; }
+    put_free(b);
+}
+static void release_waiting(unsigned i) {
+    while (waiting[i]) { struct Block* b = waiting[i]; waiting[i] = b->next; release(b); }
+}
+struct Block* gpu_allocate(u32 bytes) {
+    const u32 size = (bytes + 127) & ~127u;
+    if (!bytes) return 0;
+    struct Block* b = find(size);
+    if (!b) { // let the chip finish, then everything already let go is free
+        while (pb_busy()) {}
+        for (int i = 0; i < LAG; ++i) release_waiting(i);
+        b = find(size);
+    }
+    if (!b && refused++ < 20) say("GRAPHICS MEMORY FULL: %u KB wanted, %u of %u KB used\n", size >> 10, arena_used >> 10, arena_size >> 10);
+    return b;
+}
+void gpu_free(struct Block* b) {
+    if (!b) return;
+    now.valid = now.vertices = 0;
+    b->next = waiting[frame % LAG];
+    waiting[frame % LAG] = b;
+}
+void* gpu_memory(struct Block* b) { return arena + b->at; }
+
+static void constants(unsigned first, const float (*v)[4], unsigned rows) {
+    while (rows) { // only what changed
+        if (now.known[first] && !memcmp(now.k[first], v, 16)) { ++first; ++v; --rows; continue; }
+        unsigned n = 1;
+        while (n < rows && n < 28 && !(now.known[first + n] && !memcmp(now.k[first + n], v + n, 16))) ++n;
+        uint32_t* p = push1(pb_begin(), NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + first);
+        for (unsigned i = 0; i < n; i += 4) {
+            const unsigned m = n - i < 4 ? n - i : 4;
+            pb_push(p++, NV097_SET_TRANSFORM_CONSTANT, m * 4);
+            memcpy(p, v + i, m * 16);
+            p += m * 4;
+        }
+        pb_end(p);
+        memcpy(now.k[first], v, n * 16);
+        memset(now.known + first, 1, n);
+        first += n; v += n; rows -= n;
+    }
+}
+static void use_program(int want) {
+    if (now.program == want) return;
+    if (loaded[want].start < 0) {
+        const unsigned n = programs[want].count;
+        if (program_room + n > 136) program_room = 0;
+        const unsigned at = program_room;
+        for (int i = 0; i < 40; ++i)
+            if (loaded[i].start >= 0 && loaded[i].start < (int)(at + n) && loaded[i].start + loaded[i].count > (int)at) loaded[i].start = -1;
+        for (unsigned i = 0; i < n;) {
+            uint32_t* p = push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_LOAD, at + i);
+            for (unsigned j = 0; j < 20 && i < n; ++j, ++i) {
+                pb_push(p++, NV097_SET_TRANSFORM_PROGRAM, 4);
+                memcpy(p, programs[want].words + i * 4, 16);
+                p += 4;
+            }
+            pb_end(p);
+        }
+        loaded[want].start = at;
+        loaded[want].count = n;
+        program_room = at + n;
+    }
+    pb_end(push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_START, loaded[want].start));
+    now.program = want;
+}
+static uint32_t* texture(uint32_t* p, const struct Image* t, int wrap) {
+    if (!t) {
+        p = push1(p, NV097_SET_SHADER_STAGE_PROGRAM, 0);
+        return push1(p, NV097_SET_TEXTURE_CONTROL0, 0);
+    }
+    p = push1(p, NV097_SET_SHADER_STAGE_PROGRAM, NV097_SET_SHADER_STAGE_PROGRAM_STAGE0_2D_PROJECTIVE);
+    const u32 at = t->block ? arena_physical + t->block->at : t->palette;
+    if (t->linear) {
+        p = pb_push4(p, NV097_SET_TEXTURE_OFFSET, at, 0x1002a | t->format << 8, 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE);
+        p = push1(p, NV097_SET_TEXTURE_CONTROL1, t->width * 4 << 16);
+        p = push1(p, NV097_SET_TEXTURE_IMAGE_RECT, t->width << 16 | t->height);
+        return push1(p, NV097_SET_TEXTURE_FILTER, 0x02022000);
+    }
+    const u32 format = 0x2a | t->format << 8 | t->levels << 16 | __builtin_ctz(t->width) << 20 | __builtin_ctz(t->height) << 24;
+    p = pb_push4(p, NV097_SET_TEXTURE_OFFSET, at, format, wrap ? 0x10101 : 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE | (t->levels - 1) << 14);
+    if (t->palette) p = push1(p, NV097_SET_TEXTURE_PALETTE, (at + t->palette) | 1);
+    return push1(p, NV097_SET_TEXTURE_FILTER, t->levels > 1 ? 0x02062000 : 0x02022000);
+}
+// AB + CD into one register, which the last stage passes on. Each byte of
+// an input word picks a register, a component and a mapping.
+static uint32_t* combine(uint32_t* p, const struct State* s) {
+    enum { FACTOR = 1, PRIMARY = 4, TEXTURE = 8, SPARE = 12, ONE = 0x20 };
+    const u32 a = s->image ? TEXTURE : PRIMARY, b = s->image ? PRIMARY : ONE;
+    const u32 extra = s->highlight ? FACTOR << 8 | ONE : 0;
+    if (s->highlight) p = push1(p, NV097_SET_COMBINER_FACTOR0, s->intensify ? 0x08020202 : 0x08040404);
+    p = push1(p, NV097_SET_COMBINER_CONTROL, 1);
+    p = push1(p, NV097_SET_COMBINER_COLOR_ICW, a << 24 | b << 16 | extra);
+    p = push1(p, NV097_SET_COMBINER_ALPHA_ICW, ((s->image ? TEXTURE : ONE) << 24 | (s->highlight ? ONE : PRIMARY) << 16 | extra) | 0x10101010);
+    p = push1(p, NV097_SET_COMBINER_COLOR_OCW, SPARE << 8 | (s->intensify ? 2 << 15 : 0));
+    p = push1(p, NV097_SET_COMBINER_ALPHA_OCW, SPARE << 8);
+    p = push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, SPARE);
+    return push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1, SPARE << 8 | NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_ALPHA);
+}
+static uint32_t* raster(uint32_t* p, const struct State* s) {
+    // Greater is nearer here, as on the PS2.
+    enum { ALWAYS = NV097_SET_DEPTH_FUNC_V_ALWAYS, GEQUAL = NV097_SET_DEPTH_FUNC_V_GEQUAL, GREATER = NV097_SET_DEPTH_FUNC_V_GREATER };
+    static const u16 depth[] = {ALWAYS, GREATER, GEQUAL, ALWAYS, GEQUAL};
+    const int write = s->depth != 0 && s->depth != 2;
+    p = push1(p, NV097_SET_DEPTH_FUNC, depth[s->depth]);
+    p = push1(p, NV097_SET_DEPTH_MASK, write);
+    const int cut = s->cut || (s->blend == 3 && !write);
+    p = push1(p, NV097_SET_ALPHA_TEST_ENABLE, cut);
+    if (cut) p = pb_push2(p, NV097_SET_ALPHA_FUNC, GEQUAL, 2);
+    // One stencil bit keeps what the PS2 kept in its picture's alpha bit.
+    p = pb_push3(p, NV097_SET_STENCIL_FUNC, s->test_alpha ? NV097_SET_DEPTH_FUNC_V_EQUAL : ALWAYS, !s->test_alpha, 1);
+    p = push1(p, NV097_SET_STENCIL_OP_ZPASS, s->write_alpha ? NV097_SET_STENCIL_OP_V_ZERO :
+              s->test_alpha ? NV097_SET_STENCIL_OP_V_INCRSAT : NV097_SET_STENCIL_OP_V_REPLACE);
+    p = push1(p, NV097_SET_COLOR_MASK, s->blend ? 0x01010101 : 0);
+    p = push1(p, NV097_SET_BLEND_ENABLE, s->blend >= 2);
+    if (s->blend < 2) return p;
+    p = pb_push2(p, NV097_SET_BLEND_FUNC_SFACTOR,
+                 s->blend == 3 || s->blend == 4 ? NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA : NV097_SET_BLEND_FUNC_SFACTOR_V_ONE,
+                 s->blend == 3 ? NV097_SET_BLEND_FUNC_DFACTOR_V_ONE_MINUS_SRC_ALPHA : NV097_SET_BLEND_FUNC_DFACTOR_V_ONE);
+    return push1(p, NV097_SET_BLEND_EQUATION, s->blend == 5 ? NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT : NV097_SET_BLEND_EQUATION_V_FUNC_ADD);
+}
+
+void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
+    if (!m || !m->block || !m->count) return;
+    const float (*k)[4] = (const float (*)[4])c;
+    if (s->bones) constants(0, k, 12);
+    constants(12, k + 12, 15);
+    if (s->generate) constants(27, k + 27, 5);
+    use_program(s->bones + 5 * s->point + 10 * s->generate);
+    if (!now.valid || memcmp(&now.state, s, sizeof *s)) {
+        uint32_t* p = pb_begin();
+        p = texture(p, s->image, s->wrap);
+        p = combine(p, s);
+        pb_end(raster(p, s));
+        now.state = *s;
+        now.valid = 1;
+    }
+    uint32_t* p = pb_begin();
+    const u32 at = arena_physical + m->block->at;
+    if (now.vertices != at) {
+        enum { ARRAY = NV097_SET_VERTEX_DATA_ARRAY_OFFSET };
+        p = push1(p, ARRAY, at);
+        p = pb_push2(p, ARRAY + 8, at + 12, at + 16);
+        p = push1(p, ARRAY + 36, at + 24);
+        now.vertices = at;
+    }
+    p = push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+    const u16* index = m->indices;
+    unsigned pairs = m->count / 2, room = 108;
+    while (pairs) {
+        const unsigned n = pairs > room ? room : pairs;
+        pb_push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
+        memcpy(p, index, n * 4);
+        p += n;
+        index += n * 2;
+        pairs -= n;
+        if (!pairs) break;
+        pb_end(p);
+        p = pb_begin();
+        room = 120;
+    }
+    if (m->count & 1) p = push1(p, NV097_ARRAY_ELEMENT32, *index);
+    pb_end(push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END));
+    ++tally.draws;
+    tally.triangles += m->count / 3;
+}
+
+static void window(u32 x, u32 y, u32 w, u32 h) {
+    uint32_t* p = pb_begin();
+    pb_push(p++, NV097_SET_WINDOW_CLIP_HORIZONTAL, 16);
+    for (int i = 0; i < 8; ++i) *p++ = x | (x + w - 1) << 16;
+    for (int i = 0; i < 8; ++i) *p++ = y | (y + h - 1) << 16;
+    pb_end(p);
+}
+static u32 target_width(void) { return target ? target->width : width; }
+static u32 target_height(void) { return target ? target->height : height; }
+void gpu_window(float x, float y, float w, float h) {
+    const float W = target_width(), H = target_height();
+    float l = x < 0 ? 0 : x, t = y < 0 ? 0 : y, r = x + w > W ? W : x + w, b = y + h > H ? H : y + h;
+    if (r - l < 1 || b - t < 1) { l = t = 0; r = b = 1; }
+    window(l + .5f, t + .5f, (u32)(r + .5f) - (u32)(l + .5f), (u32)(b + .5f) - (u32)(t + .5f));
+}
+static void clear(u32 color, u32 what) {
+    uint32_t* p = pb_begin();
+    p = pb_push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL, target_width() - 1 << 16, target_height() - 1 << 16);
+    pb_end(pb_push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what)); // 0 is farthest
+}
+void gpu_clear_depth(void) { clear(0, 3); }
+void gpu_target(struct Image* t) {
+    if (t == target || (t && !t->block)) return;
+    uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
+    const u32 w = t ? t->width : width, h = t ? t->height : height;
+    p = pb_push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ALL_DMA : SCREEN_DMA, t ? ALL_DMA : DEPTH_DMA);
+    p = pb_push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, 0x128, w * 4 << 16 | w * 4);
+    p = pb_push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? arena_physical + t->block->at : 0, t && t->depth ? arena_physical + t->depth->at : 0);
+    pb_end(p);
+    target = t;
+    now.valid = 0; // an image just drawn must be read again
+    window(0, 0, w, h);
+    if (t) clear(0, 0xf3);
+}
+// Draw one rectangle of an image over all of the current target.
+static void cover(const struct Image* from, float x, float y, float w, float h) {
+    static const s16 white[4] = {32767, 32767, 32767, 32767};
+    static u16 order[] = {0, 1, 2, 2, 1, 3};
+    struct Mesh m = {.block = gpu_allocate(4 * sizeof(struct Vertex)), .indices = order, .vertices = 4, .count = 6};
+    if (!m.block) return;
+    struct Vertex v[4] = {0};
+    for (int i = 0; i < 4; ++i) {
+        const float a = i >> 1, b = i & 1;
+        v[i].position[0] = a * target_width();
+        v[i].position[1] = b * target_height();
+        v[i].uv[0] = x + a * w;
+        v[i].uv[1] = y + b * h;
+        memcpy(v[i].color, white, 8);
+    }
+    memcpy(gpu_memory(m.block), v, sizeof v);
+    struct Constants c = {.clip = {{1}, {0, 1}, {0, 0, 1}, {0, 0, 0, 1}}, .tint = {1, 1, 1, 1}, .ambient = {1, 1, 1, 1},
+                          .mode = {1, 1}, .u = {1}, .v = {0, 1}};
+    const struct State s = {.image = from, .blend = 1};
+    gpu_draw(&m, &c, &s);
+    gpu_free(m.block);
+}
+void gpu_copy_screen(struct Image* to, int x, int y) {
+    struct Image* was = target;
+    if (was || !to->block) return;
+    const struct Image screen = {.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
+                                 .palette = MmGetPhysicalAddress(pb_back_buffer())};
+    gpu_target(to);
+    cover(&screen, x, y, to->width, to->height);
+    now.valid = 0;
+    gpu_target(0);
+}
+
+void gpu_begin(const float color[4]) {
+    frame_began = machine_ticks();
+    ++frame;
+    release_waiting(frame % LAG);
+    memset(&now, 0, sizeof now);
+    now.program = -1;
+    for (int i = 0; i < 40; ++i) loaded[i].start = -1;
+    program_room = 0;
+    target = 0;
+    uint32_t* p = pb_begin();
+    p = push1(p, NV097_SET_TRANSFORM_EXECUTION_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_MODE_PROGRAM |
+              NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV << 2);
+    p = push1(p, NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN, 0);
+    p = push1(p, NV097_SET_CONTROL0, NV097_SET_CONTROL0_TEXTURE_PERSPECTIVE_ENABLE);
+    p = push1(p, NV097_SET_FOG_ENABLE, 0);
+    p = push1(p, NV097_SET_CULL_FACE_ENABLE, 0);
+    p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, 1);
+    p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, 1);
+    p = push1(p, NV097_SET_STENCIL_MASK, 1);
+    p = pb_push2(p, NV097_SET_STENCIL_OP_FAIL, NV097_SET_STENCIL_OP_V_KEEP, NV097_SET_STENCIL_OP_V_KEEP);
+    p = push1(p, NV097_SET_SHADER_OTHER_STAGE_INPUT, 0);
+    for (int i = 1; i < 4; ++i) p = push1(p, NV097_SET_TEXTURE_CONTROL0 + i * 64, 0);
+    p = push1(p, NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + LITERAL);
+    pb_push(p++, NV097_SET_TRANSFORM_CONSTANT, 4 * LITERALS);
+    memcpy(p, literals, sizeof literals);
+    pb_end(p + 4 * LITERALS);
+    p = pb_begin();
+    pb_push(p++, NV097_SET_VERTEX_DATA_ARRAY_FORMAT, 16);
+    for (int i = 0; i < 16; ++i) // position, normal, colour, texture place
+        *p++ = i == 0 ? 0x2032 : i == 2 ? 0x2016 : i == 3 ? 0x2041 : i == 9 ? 0x2022 : 2;
+    pb_end(p);
+    window(0, 0, width, height);
+    u32 argb = 0xff;
+    for (int i = 0; i < 3; ++i) argb = argb << 8 | (u32)((color[i] < 0 ? 0 : color[i] > 1 ? 1 : color[i]) * 255 + .5f);
+    clear(argb, 0xf3);
+}
+void gpu_end(void) {
+    gpu_target(0);
+    const u64 took = machine_ticks() - frame_began;
+    tally.busy += took;
+    if (took > tally.worst) tally.worst = took;
+    gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
+    while (pb_finished()) pb_wait_for_vbl();
+    const u32 blank = pb_get_vbl_counter();
+    if (tally.last_blank && blank - tally.last_blank > 1) tally.late += blank - tally.last_blank - 1;
+    tally.last_blank = blank;
+    if (++tally.frames == 60) {
+        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u)\n", frame, tally.late,
+            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10);
+        tally.frames = tally.late = tally.draws = tally.triangles = 0;
+        tally.busy = tally.worst = 0;
+    }
+}
+void gpu_start(void) {
+    pb_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8, 0);
+    pb_size(1 << 20);
+    const int failed = pb_init();
+    if (failed) fail("the graphics chip did not start (%d)", failed);
+    width = pb_back_buffer_width();
+    height = pb_back_buffer_height();
+    MM_STATISTICS m = {.Length = sizeof m};
+    MmQueryStatistics(&m);
+    arena_size = m.AvailablePages * 4096 - MEMORY_SIZE - SPARE_MEMORY;
+    for (;; arena_size -= 256 << 10) {
+        if ((s32)arena_size < 4 << 20) fail("no room for graphics memory");
+        arena = MmAllocateContiguousMemoryEx(arena_size, 0, 0x3ffffff, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);
+        if (arena) break;
+    }
+    arena_physical = MmGetPhysicalAddress(arena);
+    struct Block* all = new_block();
+    all->size = arena_size;
+    put_free(all);
+    say("graphics: %u x %u, %u KB for textures and models\n", width, height, arena_size >> 10);
+    pb_show_front_screen();
+}

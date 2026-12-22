@@ -1,0 +1,51 @@
+// The Xbox graphics chip, as graphics.c uses it.
+#pragma once
+#include "ps2.h"
+
+struct Vertex { // 32 bytes, read directly by the chip
+    float position[3];
+    u32 normal; // 11, 11 and 10 bits
+    s16 color[4]; // or the four bone weights
+    float uv[2];
+};
+struct Mesh {
+    struct Block* block; // vertices
+    u16* indices;
+    u32 vertices, count; // count: indices, three to a triangle
+    u32 users;
+};
+struct Image {
+    struct Block* block;
+    u32 width, height, format, levels;
+    u32 shown_width, shown_height; // the part that is the game's picture
+    u32 palette; // offset of the palette in the block, 0 without one
+    u8 linear, target;
+    struct Block* depth; // for an image that is drawn into
+};
+enum { IMAGE_A1R5G5B5 = 2, IMAGE_A8R8G8B8 = 6, IMAGE_I8 = 11, IMAGE_SCREEN = 0x12 };
+
+// Constants of port/mesh.vs.cg, by row.
+struct Constants {
+    float bones[4][3][4];
+    float clip[4][4];
+    float tint[4], ambient[4], direction[3][4], light[3][4], mode[4], u[4], v[4], generate[4][4], half[4];
+};
+_Static_assert(sizeof(struct Constants) == 32 * 16, "matches the program");
+struct State {
+    const struct Image* image;
+    u8 blend, depth, bones, point, generate;
+    u8 wrap, cut, write_alpha, test_alpha, highlight, intensify;
+};
+
+void gpu_start(void);
+void gpu_begin(const float clear[4]); // starts the next picture
+void gpu_end(void);                   // hands it over for display
+void gpu_clear_depth(void);
+void gpu_window(float x, float y, float w, float h); // in pixels
+void gpu_target(struct Image* image); // null: the screen
+void gpu_copy_screen(struct Image* to, int x, int y);
+void gpu_draw(const struct Mesh* mesh, const struct Constants* c, const struct State* s);
+struct Block* gpu_allocate(u32 bytes);
+void gpu_free(struct Block* block); // once the chip is done with it
+void* gpu_memory(struct Block* block);
+_Static_assert(sizeof(struct Vertex) == 32, "the chip's stride");

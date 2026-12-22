@@ -1,5 +1,6 @@
 // The Xbox underneath GH2's code.
 #include "runtime.h"
+#include "gpu.h"
 #include <hal/debug.h>
 #include <hal/video.h>
 #include <windows.h>
@@ -33,7 +34,7 @@ u64 machine_ticks(void) {
     const u32 ratio = 1727232804u; // 294.912 / 733.333, as a fraction of 2^32
     return (t >> 32) * ratio + (((t & 0xffffffffu) * ratio) >> 32);
 }
-void machine_wait_frame(void) { XVideoWaitForVBlank(); }
+void machine_wait_frame(void) {} // handing over a picture waits when the chip is behind
 
 int machine_open(const char* name, u64* size) {
     char path[160];
@@ -115,6 +116,8 @@ int main(void) {
     if (journal == INVALID_HANDLE_VALUE) journal = 0;
     debugPrint("Starting Guitar Hero II\n");
     memory_left("program loaded");
+    gpu_start();
+    memory_left("graphics started");
     reserve(PS2_BASE, MEMORY_SIZE);
     reserve(PS2_BASE + 0x70000000u, 0x4000);
     memory_left("game memory set aside");

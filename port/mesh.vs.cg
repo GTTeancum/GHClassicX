@@ -1,0 +1,81 @@
+// GH2's vertex work, done on the PS2 by its second vector processor.
+// Lighting and texture generation run in the space the original used: the
+// mesh's own with up to one bone, the world with more.
+struct Input {
+    float4 position : POSITION;
+    float3 normal : NORMAL;
+    float4 color : DIFFUSE;
+    float2 tex : TEXCOORD0;
+};
+struct Output {
+    float4 position : POSITION;
+    float4 color : COLOR0;
+    float4 tex : TEXCOORD0;
+};
+float3 move(float4 p, float4 x, float4 y, float4 z) { return float3(dot(p,x), dot(p,y), dot(p,z)); }
+float3 turn(float3 n, float4 x, float4 y, float4 z) { return float3(dot(n,x.xyz), dot(n,y.xyz), dot(n,z.xyz)); }
+
+// k: 0 bones, 12 clip, 16 tint, 17 ambient, 18 directions by axis or the
+// point light, 21 light colours, 24 mode, 25 u and v, 27 texture rows, 31 half.
+Output main(Input v, uniform float4 k[32] : C0) {
+    Output o;
+    float3 p = v.position.xyz;
+    float3 n = v.normal;
+#if BONES == 0
+    float4 vertex = v.color;
+#else
+    float4 vertex = float4(1.0,1.0,1.0,1.0);
+    float4 w = v.color;
+    float3 q = move(v.position,k[0],k[1],k[2])*w.x + move(v.position,k[3],k[4],k[5])*w.y
+             + move(v.position,k[6],k[7],k[8])*w.z + move(v.position,k[9],k[10],k[11])*w.w;
+#if BONES == 4
+    n = normalize(turn(v.normal,k[0],k[1],k[2])*w.x + turn(v.normal,k[3],k[4],k[5])*w.y
+                + turn(v.normal,k[6],k[7],k[8])*w.z + turn(v.normal,k[9],k[10],k[11])*w.w);
+#elif BONES == 3
+    n = lerp(turn(v.normal,k[0],k[1],k[2]), turn(v.normal,k[3],k[4],k[5]), step(w.x,w.y));
+    n = lerp(turn(v.normal,k[6],k[7],k[8]), n, step(w.z,max(w.x,w.y)));
+#elif BONES == 2
+    // The original takes z from the second bone even where the first wins.
+    float3 xy = float3(v.normal.xy,0.0);
+    float3 z = float3(v.normal.z*k[3].z,v.normal.z*k[4].z,v.normal.z*k[5].z);
+    n = lerp(turn(xy,k[0],k[1],k[2])+z, turn(v.normal,k[3],k[4],k[5]), step(w.x,w.y));
+#endif
+#endif
+#if BONES == 0
+    float4 c = p.x*k[12] + p.y*k[13] + p.z*k[14] + k[15];
+#else
+    float4 c = q.x*k[12] + q.y*k[13] + q.z*k[14] + k[15];
+#if BONES > 1
+    p = q;
+#endif
+#endif
+    // The matrix ends in pixels; the chip clips with w.
+    o.position.xyz = c.xyz * (1.0/c.w);
+    o.position.w = c.w;
+#if POINT_LIGHT
+    float3 delta = k[18].xyz - p;
+    float falloff = max(rsqrt(max(dot(delta,delta),k[19].x)) + k[18].w,0.0);
+    float3 lit = k[21].rgb * (max(dot(delta,n),0.0)*falloff);
+#else
+    float3 light = max(n.x*k[18].xyz + n.y*k[19].xyz + n.z*k[20].xyz,0.0);
+    float3 lit = light.x*k[21].rgb + light.y*k[22].rgb + light.z*k[23].rgb;
+#endif
+    float4 base = lerp(k[16],vertex,k[24].x);
+    float3 rgb = max(min(base.rgb*k[17].rgb + lit*k[16].rgb,1.0),0.0);
+    o.color = float4(rgb*k[24].y, base.a);
+#if TEXGEN == 0
+    float2 t = v.tex;
+#elif TEXGEN == 1
+    float2 t = p.x*k[27].xy + p.y*k[28].xy + p.z*k[29].xy + k[30].xy;
+#elif TEXGEN == 2
+    float3 eye = k[30].xyz - (p.x*k[27].xyz + p.y*k[28].xyz + p.z*k[29].xyz);
+    float3 m = (n.x*k[27].xyz + n.y*k[28].xyz + n.z*k[29].xyz)*k[30].w;
+    float3 r = m*(2.0*dot(m,eye)) - eye;
+    float2 t = r.xy*(k[31].x*rsqrt(max(dot(eye,eye),k[31].y))) + k[31].x;
+#else
+    float2 t = n.x*k[27].xy + n.y*k[28].xy + n.z*k[29].xy + k[30].xy;
+#endif
+    float3 uv = float3(t,1.0);
+    o.tex = float4(dot(uv,k[25].xyz),dot(uv,k[26].xyz),0.0,1.0);
+    return o;
+}

@@ -105,3 +105,34 @@ int main(int argc, char** argv) {
     game_start();
     machine_stop(0);
 }
+
+// --- No graphics chip here: count what would be drawn ---
+#include "gpu.h"
+#include <math.h>
+struct Block { u32 bytes; };
+static struct { u32 pictures, draws, triangles, copies, targets, bad; u64 bytes; } shown;
+struct Block* gpu_allocate(u32 n) {
+    struct Block* b = calloc(1, sizeof *b + n);
+    b->bytes = n;
+    shown.bytes += n;
+    return b;
+}
+void gpu_free(struct Block* b) { if (b) { shown.bytes -= b->bytes; free(b); } }
+void* gpu_memory(struct Block* b) { return b + 1; }
+void gpu_begin(const float c[4]) { (void)c; }
+void gpu_end(void) {
+    if (++shown.pictures % 60) return;
+    say("picture %u: %u draws, %u triangles, %u copies, %u targets, %u with bad numbers, %u KB\n", shown.pictures, shown.draws / 60, shown.triangles / 60,
+        shown.copies, shown.targets, shown.bad, (u32)(shown.bytes >> 10));
+    shown.draws = shown.triangles = shown.copies = shown.targets = shown.bad = 0;
+}
+void gpu_clear_depth(void) {}
+void gpu_window(float x, float y, float w, float h) { (void)x; (void)y; (void)w; (void)h; }
+void gpu_target(struct Image* t) { if (t) ++shown.targets; }
+void gpu_copy_screen(struct Image* t, int x, int y) { (void)t; (void)x; (void)y; ++shown.copies; }
+void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
+    const float* k = (const float*)c;
+    ++shown.draws;
+    shown.triangles += m->count / 3;
+    for (int i = s->bones ? 0 : 48; i < 108; ++i) if (!isfinite(k[i])) { ++shown.bad; break; }
+}

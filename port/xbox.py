@@ -1,7 +1,7 @@
 """Copy builds to the test Xbox, start them and read back results over its debug monitor.
 
     port/xbox.py status | put <file> [name] | launch [name.xbe] | get <name> <out>
-                 | ls [folder] | shot <out.png> | reboot | where
+                 | ls [folder] | shot <out.png> | picture <out.png> | reboot | where
 
 Writes only inside F:\\GHClassicX.
 """
@@ -152,6 +152,14 @@ def where(x):
                 seen += 1
 
 
+def picture(x, path):
+    """Copy the picture the running game last handed over out of its memory."""
+    text = (Path(__file__).resolve().parent.parent / "build/port/xbox/gh2.map").read_text(errors="replace")
+    at = int(re.search(r"_gpu_shown +([0-9a-f]+) ", text)[1], 16)
+    front, = struct.unpack("<I", x.memory(at, 4))
+    png(path, {"width": 640, "height": 480, "pitch": 2560}, x.memory(front | 0x80000000, 640 * 480 * 4))
+
+
 def main(args):
     verb = args[0] if args else "status"
     with Console() as x:
@@ -175,6 +183,8 @@ def main(args):
             info, data = x.shot()
             png(args[1], info, data)
             print(info)
+        elif verb == "picture":
+            picture(x, args[1])
         elif verb == "where":
             where(x)
         elif verb == "reboot":

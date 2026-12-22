@@ -40,6 +40,7 @@ typedef u32 __attribute__((may_alias)) m_u32;
 typedef s64 __attribute__((may_alias, aligned(1))) m_s64;
 typedef float __attribute__((may_alias)) m_f32;
 typedef float __attribute__((vector_size(16), may_alias)) m_vec;
+typedef float __attribute__((vector_size(16), may_alias, aligned(4))) m_vecu;
 #define S8(a) (*(m_s8*)AT(a))
 #define U8(a) (*(m_u8*)AT(a))
 #define S16(a) (*(m_s16*)AT(a))

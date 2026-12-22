@@ -136,7 +136,14 @@ sceGsSyncPath
 sceGsSyncVCallback
 sceGsExecStoreImage
 sceDmaReset
-# Drawing (graphics.c).
+# Drawing (graphics.c). A + keeps the original too, as o_<name>.
++Sync__6PsMeshi
+UpdateFacePacket__6PsMesh
++Copy__6PsMeshPCQ23Hmx6ObjectQ33Hmx6Object8CopyType
++_$_6PsMesh
++SyncBitmap__5PsTex
++_$_5PsTex
+MakeDrawTarget__5PsRnd
 Reset__5PsRndiiibT4
 Terminate__5PsRnd
 DoPointTests__5PsRnd

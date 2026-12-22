@@ -2,6 +2,9 @@
 import glob, re, sys
 from pathlib import Path
 G = Path(__file__).resolve().parent.parent / "build/port/gen"
+if "-whole" in sys.argv:  # include the functions replaced natively
+    sys.argv.remove("-whole")
+    G = G.parent / "whole"
 names = dict(l.rstrip("\n").split(" ", 1) for l in open(G / "names.txt"))
 text = "".join(open(f).read() for f in sorted(glob.glob(str(G / "code_*.c"))))
 limit = 400
