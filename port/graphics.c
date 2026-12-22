@@ -265,12 +265,18 @@ static struct Image* read_picture(u32 at) {
 static struct Image* drawn_image(u32 tex, int depth) { // one that is drawn into
     struct Things** at = PLACE(images, tex);
     struct Image* t = get(at);
-    const u32 w = U32(tex + TEX_WIDTH), h = U32(tex + TEX_HEIGHT);
-    if (t && t->target && t->shown_width == w && t->shown_height == h && (!depth || t->depth)) return t;
+    u32 w = U32(tex + TEX_WIDTH), h = U32(tex + TEX_HEIGHT);
+    if (t && t->target && t->asked_width == w && t->asked_height == h && (!depth || t->depth)) return t;
     forget_image(t);
     if (!w || !h || w > 1024 || h > 1024) { drop(at); return 0; }
     t = calloc(1, sizeof *t);
     if (!t) fail("no memory for a drawn picture");
+    t->asked_width = w;
+    t->asked_height = h;
+    if (!depth) { // for a copy of the screen, which has more dots than the game's
+        w = (w * 640 + U32(RENDERER + WIDTH) - 1) / U32(RENDERER + WIDTH);
+        h = (h * 480 + U32(RENDERER + HEIGHT) - 1) / U32(RENDERER + HEIGHT);
+    }
     t->shown_width = w;
     t->shown_height = h;
     t->width = (w + 15) & ~15u; // rows of 64 bytes
@@ -305,7 +311,9 @@ void n_MakeDrawTarget__5PsRnd(void) { gpu_target(0); }
 void n_FinishDrawTarget__5PsTex(void) { gpu_target(0); }
 void n_CopyFromScreen__5PsTexii(void) {
     struct Image* t = drawn_image(A0, 0);
-    if (t) gpu_copy_screen(t, (s32)R.r[5], (s32)R.r[6]);
+    static int told;
+    if (t && told++ < 4) say("screen copied from %d, %d: %u x %u\n", (s32)R.r[5], (s32)R.r[6], t->asked_width, t->asked_height);
+    if (t) gpu_copy_screen(t, (s32)R.r[5] * 640 / S32(RENDERER + WIDTH), (s32)R.r[6] * 480 / S32(RENDERER + HEIGHT));
 }
 
 // --- Cameras and lights ---
@@ -442,6 +450,7 @@ static void read_look(struct Look* m, u32 mat) {
     m->lit = U32(mat + 64) != 0;
     m->prelit = U32(mat + 156) != 0;
     memcpy(m->tint, AT(mat + 48), 16);
+    if (!(m->tint[3] < 65536) || !(m->tint[3] > -65536)) m->tint[3] = U32(mat + 60) >> 31 ? 0 : 1; // never filled in by the game
     m->uv[0][0] = m->uv[1][1] = m->scale = 1;
     const u32 tex = s->blend ? U32(mat + 152) : 0;
     if (!tex) return;

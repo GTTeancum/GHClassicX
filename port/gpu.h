@@ -22,6 +22,7 @@ struct Image {
     struct Block* block;
     u32 width, height, format, levels;
     u32 shown_width, shown_height; // the part that is the game's picture
+    u32 asked_width, asked_height; // of one drawn into: the size the game gave it
     u32 palette; // offset of the palette in the block, 0 without one
     u8 linear, target;
     struct Block* depth; // for an image that is drawn into

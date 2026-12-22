@@ -69,6 +69,14 @@ u32 ps2_count(void); // 294.912 MHz
 #define PS2_INLINE static inline __attribute__((always_inline, unused))
 PS2_INLINE u32 ps2_bits(float f) { u32 v; memcpy(&v, &f, 4); return v; }
 PS2_INLINE float ps2_float(u32 v) { float f; memcpy(&f, &v, 4); return f; }
+// Nor has it anything that is not a number: every pattern has its place in the
+// order and equals itself. GH2 relies on it, comparing slots it never filled.
+PS2_INLINE s32 ps2_rank(float f) { const u32 v = ps2_bits(f); return v >> 31 ? -(s32)(v & 0x7fffffff) : (s32)v; }
+#define PS2_COMPARE(name, op) PS2_INLINE int name(float a, float b) { \
+    return __builtin_expect(__builtin_isunordered(a, b), 0) ? ps2_rank(a) op ps2_rank(b) : a op b; }
+PS2_COMPARE(ps2_eq, ==)
+PS2_COMPARE(ps2_lt, <)
+PS2_COMPARE(ps2_le, <=)
 PS2_INLINE float ps2_abs(float f) { return ps2_float(ps2_bits(f) & 0x7fffffff); }
 // The PS2 has no infinities. Division by zero gives its largest number.
 PS2_INLINE float ps2_fdiv(float a, float b) {

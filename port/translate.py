@@ -704,7 +704,7 @@ class Emitter:
                 return self.setf(fd, f"ps2_float(ps2_trunc({fp(fs)}))")
             if fn in (50, 52, 54):
                 self.flags.add("fc")
-                return f"fc = {fp(fs)} {({50: '==', 52: '<', 54: '<='})[fn]} {fp(ft)};"
+                return f"fc = {({50: 'ps2_eq', 52: 'ps2_lt', 54: 'ps2_le'})[fn]}({fp(fs)}, {fp(ft)});"
             if fn in (24, 26, 28, 29, 30, 31):
                 self.flags.add("acc")
                 a, b = fp(fs), fp(ft)
