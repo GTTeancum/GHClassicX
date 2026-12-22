@@ -9,7 +9,7 @@ one() {
         -w -Iport -Ibuild/port -Ibuild/port/gen -I/c/nxdk/lib/pbkit -c "$1" -o "$o" 2> "$o.log" || { echo "FAILED $1"; grep -m3 error "$o.log"; return 1; }
 }
 export -f one
-(ls build/port/gen/*.c; ls port/strings.c port/kernel.c port/graphics.c port/gpu.c port/remote.c port/xbox.c) | xargs -P 14 -I{} bash -c 'one {}'
+(ls build/port/gen/*.c; ls port/strings.c port/kernel.c port/graphics.c port/gpu.c port/remote.c port/record.c port/xbox.c) | xargs -P 14 -I{} bash -c 'one {}'
 for f in port/sound.cpp src/synth/spu.cpp src/synth/reverb.cpp; do
     o=build/port/obj/$(basename $f .cpp).obj
     [ -f $o ] && [ $o -nt $f ] && [ $o -nt port/sound.h ] || /c/nxdk/bin/nxdk-cxx -DXBOX -std=c++20 $OPT -march=pentium3 -mfpmath=sse -fms-compatibility-version=19.29 \

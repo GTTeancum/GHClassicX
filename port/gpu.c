@@ -7,9 +7,10 @@
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 #include "programs.h"
+#include "../xbox/scanout.h"
 
 #define push1 pb_push1
-enum { SPARE_MEMORY = 3712 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20 };
+enum { SPARE_MEMORY = 3712 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21 };
 
 // --- State the chip already holds ---
 static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
@@ -18,7 +19,7 @@ static unsigned program_room;
 static struct Image* target;
 static u32 width = 640, height = 480;
 static u64 frame_began;
-static struct { u32 frames, late, draws, triangles, last_blank; u64 busy, worst; } tally;
+static struct { u32 frames, late, draws, triangles, last_blank, behind; u64 busy, worst; } tally;
 volatile u32 gpu_shown, gpu_hold; // for taking a picture from outside: 1 asks, 2 means it stands still, 0 goes on
 
 // --- Memory the chip reads: one physical block, handed out in pieces ---
@@ -38,6 +39,11 @@ static struct Block* new_block(void) {
     spare = b->next;
     memset(b, 0, sizeof *b);
     return b;
+}
+static u32 memory_free(void) {
+    MM_STATISTICS m = {.Length = sizeof m};
+    MmQueryStatistics(&m);
+    return m.AvailablePages * 4;
 }
 static unsigned shelf(u32 size) { return 31 - __builtin_clz(size); }
 static void put_free(struct Block* b) {
@@ -323,8 +329,46 @@ void gpu_copy_screen(struct Image* to, int x, int y) {
     gpu_target(0);
 }
 
+static u32 record_at;
+static volatile u32 last_shown;
+static u64 shown_at[16];
+u32 gpu_finished(void) { return last_shown; }
+u64 gpu_shown_at(u32 picture) { return shown_at[picture % 16]; }
+static void watch_screen(void) { // which picture each refresh of the screen began with
+    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (b.selected) {
+        shown_at[b.frame % 16] = b.tick;
+        last_shown = b.frame;
+    }
+}
+static void allow(u32 id, u32 at, u32 size) {
+    struct s_CtxDma d;
+    pb_create_dma_ctx(id, DMA_CLASS_3D, at, size - 1, &d);
+    pb_bind_channel(&d);
+}
+void gpu_recording(u32 at, u32 size) { record_at = at; allow(RECORD_DMA, at, size); }
+static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
+    const struct Image screen = {.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
+                                 .palette = MmGetPhysicalAddress(pb_back_buffer())};
+    uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
+    p = pb_push2(p, NV097_SET_CONTEXT_DMA_COLOR, RECORD_DMA, DEPTH_DMA);
+    p = pb_push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, width << 16, height << 16, 0x123, width * 4 << 16 | width * 2);
+    p = pb_push2(p, NV097_SET_SURFACE_COLOR_OFFSET, to - record_at, 0);
+    p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, 0);
+    p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, 0);
+    pb_end(push1(p, NV097_SET_DITHER_ENABLE, 1));
+    now.valid = 0;
+    window(0, 0, width, height);
+    cover(&screen, 0, 0, width, height);
+    pb_end(push1(pb_begin(), NV097_SET_DITHER_ENABLE, 0));
+    now.valid = 0;
+    static struct Image other;
+    target = &other; // so that the screen is set again
+    gpu_target(0);
+}
+
 void gpu_begin(const float color[4]) {
     frame_began = machine_ticks();
+    tally.behind += pb_busy() != 0;
     ++frame;
     release_waiting(frame % LAG);
     memset(&now, 0, sizeof now);
@@ -361,11 +405,14 @@ void gpu_begin(const float color[4]) {
 }
 void gpu_end(void) {
     gpu_target(0);
+    const u32 to = record_picture(frame);
+    if (to) copy_for_recording(to);
     const u64 took = machine_ticks() - frame_began;
     tally.busy += took;
     if (took > tally.worst) tally.worst = took;
     gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
-    while (pb_finished()) pb_wait_for_vbl();
+    while (ghx_queue(frame)) pb_wait_for_vbl();
+    watch_screen();
     if (gpu_hold == 1) {
         while (pb_busy()) {}
         gpu_hold = 2;
@@ -376,8 +423,9 @@ void gpu_end(void) {
     if (tally.last_blank && blank - tally.last_blank > 1) tally.late += blank - tally.last_blank - 1;
     tally.last_blank = blank;
     if (++tally.frames == 60) {
-        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u)\n", frame, tally.late,
-            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10);
+        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free\n", frame, tally.late,
+            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free());
+        tally.behind = 0;
         tally.frames = tally.late = tally.draws = tally.triangles = 0;
         tally.busy = tally.worst = 0;
     }
@@ -398,12 +446,12 @@ void gpu_start(void) {
         if (arena) break;
     }
     arena_physical = MmGetPhysicalAddress(arena);
-    struct s_CtxDma only_arena;
-    pb_create_dma_ctx(ARENA_DMA, DMA_CLASS_3D, arena_physical, arena_size - 1, &only_arena);
-    pb_bind_channel(&only_arena);
+    allow(ARENA_DMA, arena_physical, arena_size);
     struct Block* all = new_block();
     all->size = arena_size;
     put_free(all);
     say("graphics: %u x %u, %u KB for textures and models\n", width, height, arena_size >> 10);
+    GhxBuffers unused;
+    ghx_begin_scanout(&unused);
     pb_show_front_screen();
 }

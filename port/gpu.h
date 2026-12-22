@@ -47,5 +47,9 @@ void gpu_copy_screen(struct Image* to, int x, int y);
 void gpu_draw(const struct Mesh* mesh, const struct Constants* c, const struct State* s);
 struct Block* gpu_allocate(u32 bytes);
 void gpu_free(struct Block* block); // once the chip is done with it
+u32 gpu_finished(void); // the last picture that reached the screen
+u64 gpu_shown_at(u32 picture); // when, by KeQueryPerformanceCounter; kept for 16
+void gpu_recording(u32 physical, u32 size); // where it may copy pictures
+u32 record_picture(u32 frame);
 void* gpu_memory(struct Block* block);
 _Static_assert(sizeof(struct Vertex) == 32, "the chip's stride");

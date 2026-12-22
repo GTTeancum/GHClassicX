@@ -216,6 +216,13 @@ def main(args):
             info, data = x.shot()
             png(args[1], info, data)
             print(info)
+        elif verb == "record":  # record <seconds>, into build/port/film
+            at = symbol("recorder")
+            x.ask(f"setmem addr=0x{at:x} data=01000000")
+            time.sleep(float(args[1]))
+            x.ask(f"setmem addr=0x{at:x} data=03000000")
+            while x.memory(at, 4)[0]:
+                time.sleep(.2)
         elif verb == "steer":
             steer(x, args[1:])
         elif verb == "picture":

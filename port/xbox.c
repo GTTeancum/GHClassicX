@@ -112,6 +112,8 @@ void* sound_memory(unsigned n) {
     return p;
 }
 static void piece_played(void* device, void* data) { (void)device; (void)data; KeReleaseSemaphore(&wanted, 1, 1, FALSE); }
+void record_sound(const s16* piece, u32 bytes, u32 ahead);
+void record_start(void);
 u32 sound_busy; // ticks spent making sound
 static DWORD WINAPI sound_thread(LPVOID unused) {
     (void)unused;
@@ -120,6 +122,7 @@ static DWORD WINAPI sound_thread(LPVOID unused) {
         KeWaitForSingleObject(&wanted, Executive, KernelMode, FALSE, 0);
         const u64 from = machine_ticks();
         sound_render(pieces[i], PIECE);
+        record_sound(pieces[i], sizeof pieces[i], PIECES - 1);
         XAudioProvideSamples((unsigned char*)pieces[i], sizeof pieces[i], 0);
         sound_busy += (u32)(machine_ticks() - from);
     }
@@ -170,6 +173,7 @@ int main(void) {
     memory_left("game memory set aside");
     sound_begin();
     memory_left("sound started");
+    record_start();
     u64 size;
     const int f = machine_open("program.bin", &size);
     if (f < 0 || size > HEAP_START - 0x100000) fail("program.bin is missing or too big");
