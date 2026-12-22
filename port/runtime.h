@@ -13,6 +13,7 @@ enum {
     HEAP_END = MEMORY_SIZE - STACK_SIZE,
 };
 
+extern struct Clock { float ms; u64 at; } song_clock; // what the song clock said when last asked
 void say(const char* format, ...);
 _Noreturn void fail(const char* format, ...);
 const char* function_name(u32 address);
@@ -23,6 +24,8 @@ void machine_print(const char* text, unsigned size);
 _Noreturn void machine_stop(int code);
 u64 machine_ticks(void); // 294.912 MHz
 void machine_wait_frame(void);
+int machine_wide(void); // as set in the Xbox's own menu
+int machine_progressive(int want); // switch to it, or -1 to ask
 int machine_open(const char* name, u64* size);
 int machine_read(int file, u64 at, void* to, unsigned size);
 void machine_close(int file);

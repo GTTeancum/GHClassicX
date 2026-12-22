@@ -107,6 +107,8 @@ int machine_read(int f, u64 at, void* to, unsigned size) {
     DWORD got = 0;
     return ReadFile(handles[f], to, size, &got, &o) ? (int)got : -1;
 }
+int machine_wide(void) { return 0; }
+int machine_progressive(int want) { return want > 0; }
 void machine_read_later(int f, u64 at, void* to, unsigned size) {
     const int got = machine_read(f, at, to, size);
     if (got < 0) fail("the archive could not be read");

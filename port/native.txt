@@ -136,6 +136,9 @@ sceGsSyncPath
 sceGsSyncVCallback
 sceGsExecStoreImage
 sceDmaReset
+# The television: its settings come from the Xbox (xbox.c).
++__7Optionsi
++SetProgressiveScan__7Optionsb
 # Drawing (graphics.c). A + keeps the original too, as o_<name>.
 +Sync__6PsMeshi
 UpdateFacePacket__6PsMesh
@@ -179,4 +182,5 @@ sceIpuInit
 __gt__FRC6SphereRC7Frustum
 # Sound (kernel.c, sound.cpp).
 +CtlClientPoll__Fv
++Poll__8StreamEE
 SPUStartSend__FPvii

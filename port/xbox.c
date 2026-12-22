@@ -5,6 +5,7 @@
 #include <hal/audio.h>
 #include <hal/debug.h>
 #include <hal/video.h>
+#include <pbkit/pbkit.h>
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
 #include <stdio.h>
@@ -23,6 +24,7 @@ enum { LOG = 16 << 10 };
 static char log_text[LOG];
 static volatile LONG log_in, log_out, log_lock;
 static KEVENT log_more;
+static volatile int log_helped; // there is a thread to write it
 static void write_log(void) {
     while (InterlockedExchange(&log_lock, 1)) Sleep(1);
     while (journal && log_out != log_in) {
@@ -43,7 +45,8 @@ void machine_print(const char* text, unsigned n) {
     const KIRQL level = KeRaiseIrqlToDpcLevel(); // several threads have things to say
     for (; n && log_in - log_out < LOG; --n) { log_text[log_in % LOG] = *text++; ++log_in; }
     KfLowerIrql(level);
-    KeSetEvent(&log_more, 0, FALSE);
+    if (log_helped) KeSetEvent(&log_more, 0, FALSE);
+    else write_log();
 }
 void machine_stop(int code) {
     write_log();
@@ -59,6 +62,26 @@ u64 machine_ticks(void) {
     t -= first;
     const u32 ratio = 1727232804u; // 294.912 / 733.333, as a fraction of 2^32
     return (t >> 32) * ratio + (((t & 0xffffffffu) * ratio) >> 32);
+}
+// --- The television ---
+enum { WIDE = 0x10000, PACK = 0xff, HDTV = 4, VGA = 5, REGION = 0xff00, PAL = 0x300, MODE_480I = 0x0801010d, MODE_480P = 0x88070701, COLOR = 0x12 };
+static int progressive;
+int machine_wide(void) { return (XVideoGetEncoderSettings() & WIDE) != 0; }
+int machine_progressive(int want) {
+    const DWORD tv = XVideoGetEncoderSettings();
+    // Only component cables carry both.
+    if (want < 0 || want == progressive || (tv & PACK) != HDTV || (tv & REGION) == PAL) return progressive;
+    while (pb_busy()) {}
+    XVideoSetVideoEnable(FALSE);
+    for (ULONG step = 0; (step = AvSetDisplayMode((PVOID)VIDEO_BASE, step, want ? MODE_480P : MODE_480I, COLOR, 640 * 4, VIDEOREG(PCRTC_START) & 0x3ffffff));) {}
+    XVideoSetVideoEnable(TRUE);
+    say("television: 480%c\n", want ? 'p' : 'i');
+    return progressive = want;
+}
+static void television(void) {
+    XVideoSetMode(640, 480, 32, REFRESH_DEFAULT); // 480p if the Xbox's menu allows it
+    const DWORD tv = XVideoGetEncoderSettings();
+    progressive = (tv & PACK) == VGA || ((tv & PACK) == HDTV && (tv & REGION) != PAL && (tv & VIDEO_MODE_480P));
 }
 void machine_wait_frame(void) {} // handing over a picture waits when the chip is behind
 
@@ -106,6 +129,7 @@ void machine_read_later(int f, u64 at, void* to, unsigned size) {
     later.busy = 1;
     KeSetEvent(&read_wanted, 0, FALSE);
 }
+// Only once the graphics chip runs: disk traffic while it starts can stop the console.
 static void helpers_start(void) {
     KeInitializeEvent(&log_more, SynchronizationEvent, FALSE);
     KeInitializeEvent(&read_wanted, SynchronizationEvent, FALSE);
@@ -114,6 +138,7 @@ static void helpers_start(void) {
     if (!log || !read) fail("no threads for the disk");
     SetThreadPriority(log, THREAD_PRIORITY_HIGHEST);
     SetThreadPriority(read, THREAD_PRIORITY_HIGHEST);
+    log_helped = 1;
 }
 void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
 
@@ -157,7 +182,6 @@ void machine_float_mode(void) {
 
 // --- Sound: a thread of its own keeps a few short pieces ahead of the player ---
 enum { PIECES = 4, PIECE = 480 }; // 10 ms each
-static KSEMAPHORE wanted;
 static RTL_CRITICAL_SECTION sound_guard;
 static s16 (*pieces)[PIECE * 2];
 void machine_lock(void) { RtlEnterCriticalSection(&sound_guard); }
@@ -167,19 +191,44 @@ void* sound_memory(unsigned n) {
     if (!p) fail("no memory for sound, %u bytes", n);
     return p;
 }
-static void piece_played(void* device, void* data) { (void)device; (void)data; KeReleaseSemaphore(&wanted, 1, 1, FALSE); }
+// What the sound chip is doing is read from the chip. The toolkit counts its
+// interrupts instead, and loses a piece whenever two end together.
+static volatile u8* const sound_chip = (volatile u8*)0xfec00000;
+static volatile u32 given, playing; // pieces handed over; the one being played
+static u32 frames_left; // of that one
+static void ask_sound_chip(void) {
+    u8 now;
+    do {
+        now = sound_chip[0x114];
+        frames_left = *(volatile u16*)(sound_chip + 0x118) / 2;
+    } while (now != sound_chip[0x114]);
+    playing += (now - playing) & 31; // it goes round 32 of them
+}
+u64 machine_heard(void) {
+    const KIRQL level = KeRaiseIrqlToDpcLevel();
+    ask_sound_chip();
+    const u64 n = (u64)playing * PIECE + (frames_left < PIECE ? PIECE - frames_left : 0);
+    KfLowerIrql(level);
+    return n;
+}
 void record_sound(const s16* piece, u32 bytes, u32 ahead);
 void record_start(void);
 u32 sound_busy; // ticks spent making sound
 static DWORD WINAPI sound_thread(LPVOID unused) {
     (void)unused;
     machine_float_mode();
-    for (unsigned i = 0;; i = (i + 1) % PIECES) {
-        KeWaitForSingleObject(&wanted, Executive, KernelMode, FALSE, 0);
+    for (;;) {
+        const KIRQL level = KeRaiseIrqlToDpcLevel();
+        ask_sound_chip();
+        const u32 waiting = given - playing;
+        KfLowerIrql(level);
+        if (given && waiting >= PIECES) { Sleep(1); continue; }
+        const unsigned i = given % PIECES;
         const u64 from = machine_ticks();
         sound_render(pieces[i], PIECE);
         record_sound(pieces[i], sizeof pieces[i], PIECES - 1);
         XAudioProvideSamples((unsigned char*)pieces[i], sizeof pieces[i], 0);
+        if (++given == PIECES) XAudioPlay();
         sound_busy += (u32)(machine_ticks() - from);
     }
 }
@@ -188,12 +237,10 @@ static void sound_begin(void) {
     sound_start();
     pieces = MmAllocateContiguousMemoryEx(PIECES * sizeof *pieces, 0, 0x3ffffff, 4096, PAGE_READWRITE);
     if (!pieces) fail("no memory for sound pieces");
-    KeInitializeSemaphore(&wanted, PIECES, 1000);
-    XAudioInit(16, 2, piece_played, 0);
+    XAudioInit(16, 2, 0, 0);
     const HANDLE t = CreateThread(0, 32 << 10, sound_thread, 0, 0, 0);
     if (!t) fail("no sound thread");
     SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
-    XAudioPlay();
 }
 
 static void reserve(u32 at, u32 size, u32 how) {
@@ -241,13 +288,14 @@ static void begin(void) {
     if (t) SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
     game_start(); machine_stop(0); }
 int main(void) {
-    XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
+    television();
     journal = CreateFileA("D:\\port.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
     if (journal == INVALID_HANDLE_VALUE) journal = 0;
-    helpers_start();
+    say("television: 480%c, %s; settings %08x\n", progressive ? 'p' : 'i', machine_wide() ? "16:9" : "4:3", (unsigned)XVideoGetEncoderSettings());
     debugPrint("Starting Guitar Hero II\n");
     memory_left("program loaded");
     gpu_start();
+    helpers_start();
     memory_left("graphics started");
     // The PS2's own machine code stays out, and the system area it never uses:
     // the translated code does not read them, and touching them stops the game.

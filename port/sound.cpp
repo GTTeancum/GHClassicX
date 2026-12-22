@@ -1,13 +1,13 @@
 // Harmonix's sound program from the PS2's second processor, over the voice
 // model in src/synth. Every 5 ms of played sound it feeds streams, starts and
 // stops voices and answers the game. The numbers are the original's own.
-#include "sound.h"
 #include "synth/adpcm.h"
 #include "synth/fixed.h"
 #include "synth/spu.h"
 #include <math.h>
 #include <stdlib.h>
 #include <new>
+#include "sound.h" // last: it renames memcpy and its like
 
 using namespace gh2::synth;
 namespace {
@@ -46,6 +46,9 @@ int data_stream = -1, data_channel = -1;
 Answer answers[512];
 unsigned first_answer, answer_count, lost;
 int curve[255];
+struct Place { u64 frame; u32 stream; float line; } places[32]; // of late, where each stream was at which frame
+unsigned place_count;
+u64 rendered; // frames
 
 u32 word(const u8* p, unsigned at) { u32 v; memcpy(&v, p + at, 4); return v; }
 s16 half(const u8* p, unsigned at) { s16 v; memcpy(&v, p + at, 2); return v; }
@@ -219,7 +222,9 @@ void tick(Stream& s) {
         const u32 lines = c.blocks * (BLOCK / 16);
         s32 at = s32(c.read_at - c.base) / 16;
         if (at < 0 || at > s32(lines)) at = 0;
-        answer(POSITION, 2, s.id, !s.count || c.reference < 0 ? 0 : c.laps * lines + at);
+        const u32 place = !s.count || c.reference < 0 ? 0 : c.laps * lines + at;
+        answer(POSITION, 2, s.id, place);
+        if (s.state == SPlaying && c.state == Playing) places[place_count++ % 32] = {rendered, s.id, float(place)};
     }
     for (unsigned i = 0; i < s.count; ++i) {
         Channel& d = s.ch[i];
@@ -428,6 +433,18 @@ void sound_upload(u32 address, const u8* data, u32 size) {
     spu->silence(address, size);
     spu->write(address, data, size);
 }
+float sound_heard(u32 id) {
+    Lock lock;
+    const u64 now = machine_heard();
+    const Place *a = nullptr, *b = nullptr; // on either side of now
+    for (const Place& p : places) {
+        if (p.stream != id || !p.frame) continue;
+        if (p.frame <= now ? !a || p.frame > a->frame : false) a = &p;
+        if (p.frame > now && (!b || p.frame < b->frame)) b = &p;
+    }
+    if (!a || !b || b->line <= a->line) return -1;
+    return a->line + (b->line - a->line) * float(s32(now - a->frame)) / float(s32(b->frame - a->frame));
+}
 int sound_answer(u32* command, u8 data[16]) {
     Lock lock;
     if (!answer_count) return -1;
@@ -450,5 +467,6 @@ void sound_render(s16* out, unsigned frames) {
         out += n * 2;
         frames -= n;
         to_tick -= n;
+        rendered += n;
     }
 }

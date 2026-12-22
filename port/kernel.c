@@ -328,6 +328,33 @@ void n_CtlClientPoll__Fv(void) {
     }
     o_CtlClientPoll__Fv();
 }
+// How far the game's song clock runs ahead of what is heard, once a second.
+struct Clock song_clock;
+void n_Poll__8StreamEE(void) {
+    const u32 self = A0, sp = R.sp;
+    o_Poll__8StreamEE();
+    R.sp = sp;
+    if (U32(self + 76) != 4 || U32(self + 300) || S32(self + 292) != 0) return; // playing, from the start of the song
+    const float line = sound_heard(U32(self + 40));
+    if (line < 0) return;
+    const s64 kept = R.r[2];
+    R.r[4] = (s32)self; R.r[5] = 0;
+    f_002314e8();
+    const float heard = line * 28000 / (s32)R.r[2];
+    R.r[4] = (s32)(self + 304);
+    f_002d4018();
+    const float ahead = R.f[0] - heard;
+    R.r[2] = kept;
+    song_clock.ms = R.f[0];
+    song_clock.at = machine_ticks();
+    static struct { u32 id; float sum, low, high; int n; } of[4], *c;
+    c = &of[U32(self + 40) % 4];
+    if (c->id != U32(self + 40)) { memset(c, 0, sizeof *c); c->id = U32(self + 40); }
+    if (!c->n || ahead < c->low) c->low = ahead;
+    if (!c->n || ahead > c->high) c->high = ahead;
+    c->sum += ahead;
+    if (++c->n == 60) { say("stream %u: clock ahead of the sound by %d us, %d to %d\n", c->id, (int)(c->sum / 60 * 1000), (int)(c->low * 1000), (int)(c->high * 1000)); c->n = 0; c->sum = 0; }
+}
 void n_SPUStartSend__FPvii(void) { sound_upload((u32)R.r[6], AT(A0), (u32)R.r[5]); }
 void n_sceSifRpcLoop(void) { for (;;) n_SleepThread(); }
 ANSWER(sceSdRemote, 0) ANSWER(sceSdRemoteInit, 0)

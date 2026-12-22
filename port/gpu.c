@@ -430,7 +430,8 @@ void gpu_copy_screen(struct Image* to, int x, int y) {
 
 static u32 record_at;
 static volatile u32 last_shown;
-static u64 shown_at[16];
+static u64 shown_at[16], polled_at[16];
+static u64 picture_lag; static u32 lag_count;
 u32 gpu_finished(void) { return last_shown; }
 u64 gpu_shown_at(u32 picture) { return shown_at[picture % 16]; }
 static void watch_screen(void) { // which picture each refresh of the screen began with
@@ -438,6 +439,7 @@ static void watch_screen(void) { // which picture each refresh of the screen beg
     else {
         if (last_shown && b.frame != last_shown + 1) ++tally.disorder;
         shown_at[b.frame % 16] = b.tick;
+        if (polled_at[b.frame % 16]) { picture_lag += (machine_ticks() - (KeQueryPerformanceCounter() - b.tick) * 294912 / 3375) - polled_at[b.frame % 16]; ++lag_count; }
         last_shown = b.frame;
     }
 }
@@ -536,6 +538,8 @@ void gpu_end(void) {
     if (took > tally.worst) tally.worst = took;
     gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
     const u64 before = machine_ticks();
+    polled_at[frame % 16] = song_clock.at;
+    song_clock.at = 0;
     while (ghx_queue(frame)) pb_wait_for_vbl();
     frame_queued = machine_ticks();
     spent.queue += frame_queued - before;
@@ -550,6 +554,8 @@ void gpu_end(void) {
         say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free; between pictures %u us, worst %u; waiting to show %u us, out of order %u\n", frame, tally.late,
             (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free(),
             (u32)(spent.game / 60 * 1000 / 294912), (u32)(spent.game_worst * 1000 / 294912), (u32)(spent.queue / 60 * 1000 / 294912), tally.disorder);
+        if (lag_count) say("pictures shown %u us after their place in the song\n", (u32)(picture_lag / lag_count * 1000 / 294912));
+        picture_lag = lag_count = 0;
         memset(&spent, 0, sizeof spent);
         tally.behind = 0;
         tally.frames = tally.late = tally.draws = tally.triangles = 0;

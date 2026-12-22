@@ -719,6 +719,8 @@ void n_DrawRect__5PsRndRCQ23Hmx4RectRCQ23Hmx5ColorP6RndMatPCQ23Hmx5ColorT4(void)
 
 // --- The frame ---
 void n_Reset__5PsRndiiibT4(void) {
+    static int started;
+    if (!started++) U32(A0 + ASPECT) = machine_wide() ? 2 : 1;
     U32(A0 + WIDTH) = (u32)R.r[5];
     U32(A0 + HEIGHT) = (u32)R.r[6];
     U32(A0 + DEPTH) = (u32)R.r[7];
@@ -732,6 +734,21 @@ void n_SetRegister__5PsRndiUlUl(void) {
     const u32 at = A0 + SHADOW + ((u32)R.r[5] & 127) * 8;
     const u64 value = R.r[6], mask = R.r[7];
     S64(at) = mask ? (S64(at) & ~mask) | (value & mask) : value;
+}
+// The game's options begin with what the Xbox is set to, and change it from there.
+void n___7Optionsi(void) {
+    const u32 self = A0, sp = R.sp;
+    o___7Optionsi();
+    R.sp = sp;
+    U32(self + 52) = machine_progressive(-1);
+    U32(self + 56) = machine_wide();
+}
+void n_SetProgressiveScan__7Optionsb(void) {
+    const int want = R.r[5] != 0;
+    const u32 sp = R.sp;
+    o_SetProgressiveScan__7Optionsb();
+    R.sp = sp;
+    machine_progressive(want);
 }
 static int drawing;
 void n_BeginDrawing__5PsRnd(void) {
