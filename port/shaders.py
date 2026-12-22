@@ -8,10 +8,11 @@ SOURCE = ROOT / "port/mesh.vs.cg"
 CG, ASM = "C:/nxdk/tools/cg/win/cgc.exe", "C:/nxdk/tools/vp20compiler/vp20compiler.exe"
 
 def build(i):
-    bones, point, generate = i % 5, i // 5 % 2, i // 10
+    unlit = i >= 40
+    bones, point, generate = (i % 5, 0, (i - 40) // 5) if unlit else (i % 5, i // 5 % 2, i // 10)
     path = ROOT / f"build/port/mesh{i}.vp"
     env = dict(os.environ, TMP=str(path.parent), TEMP=str(path.parent))
-    subprocess.run([CG, "-profile", "vp20", f"-DBONES={bones}", f"-DPOINT_LIGHT={point}", f"-DTEXGEN={generate}",
+    subprocess.run([CG, "-profile", "vp20", f"-DBONES={bones}", f"-DPOINT_LIGHT={point}", f"-DTEXGEN={generate}", f"-DUNLIT={int(unlit)}",
                     "-o", str(path), str(SOURCE)], check=True, capture_output=True, env=env)
     text = path.read_text()
     constants = [(int(n), v.split()) for n, v in re.findall(r"#const c\[(\d+)\] = (.*)", text)]
@@ -26,14 +27,14 @@ def build(i):
 
 if not OUT.exists() or OUT.stat().st_mtime < max(SOURCE.stat().st_mtime, Path(__file__).stat().st_mtime):
     with ThreadPoolExecutor(8) as pool:
-        built = list(pool.map(build, range(40)))
+        built = list(pool.map(build, range(60)))
     values = max((c for _, c in built), key=lambda c: sum(len(v) for _, v in c))
     for _, c in built:  # every program must agree with the one set that gets loaded
         assert all(n == m and w[:len(v)] == v for (n, v), (m, w) in zip(c, values)) and len(c) <= len(values)
-    text = "// From port/mesh.vs.cg by port/shaders.py: bones + 5 * point light + 10 * texture generation.\n"
+    text = "// From port/mesh.vs.cg by port/shaders.py: bones + 5 * point light + 10 * texture generation; from 40 without lights: bones + 5 * texture generation.\n"
     for i, (rows, _) in enumerate(built):
         text += f"static const unsigned program{i}[] = {{\n" + "\n".join(rows) + "\n};\n"
-    text += "static const struct { const unsigned* words; unsigned count; } programs[40] = {" + ", ".join(
+    text += "static const struct { const unsigned* words; unsigned count; } programs[60] = {" + ", ".join(
         f"{{program{i}, {len(r)}}}" for i, (r, _) in enumerate(built)) + "};\n"
     text += f"enum {{ LITERAL = {values[0][0]}, LITERALS = {len(values)} }};\nstatic const float literals[][4] = {{" + ", ".join(
         "{" + ", ".join((v + ["0"] * 4)[:4]) + "}" for _, v in values) + "};\n"

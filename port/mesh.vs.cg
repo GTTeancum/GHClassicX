@@ -15,6 +15,7 @@ struct Output {
 float3 move(float4 p, float4 x, float4 y, float4 z) { return float3(dot(p,x), dot(p,y), dot(p,z)); }
 float3 turn(float3 n, float4 x, float4 y, float4 z) { return float3(dot(n,x.xyz), dot(n,y.xyz), dot(n,z.xyz)); }
 
+// UNLIT: for drawings whose light colours are all 0. The rest is the same.
 // k: 0 bones, 12 clip, 16 tint, 17 ambient, 18 directions by axis or the
 // point light, 21 light colours, 24 mode, 25 u and v, 27 texture rows, 31 half.
 Output main(Input v, uniform float4 k[32] : C0) {
@@ -52,7 +53,9 @@ Output main(Input v, uniform float4 k[32] : C0) {
     // The matrix ends in pixels; the chip clips with w.
     o.position.xyz = c.xyz * (1.0/c.w);
     o.position.w = c.w;
-#if POINT_LIGHT
+#if UNLIT
+    float3 lit = float3(0.0,0.0,0.0);
+#elif POINT_LIGHT
     float3 delta = k[18].xyz - p;
     float falloff = max(rsqrt(max(dot(delta,delta),k[19].x)) + k[18].w,0.0);
     float3 lit = k[21].rgb * (max(dot(delta,n),0.0)*falloff);
@@ -61,7 +64,11 @@ Output main(Input v, uniform float4 k[32] : C0) {
     float3 lit = light.x*k[21].rgb + light.y*k[22].rgb + light.z*k[23].rgb;
 #endif
     float4 base = lerp(k[16],vertex,k[24].x);
+#if UNLIT
+    float3 rgb = max(min(base.rgb*k[17].rgb,1.0),0.0);
+#else
     float3 rgb = max(min(base.rgb*k[17].rgb + lit*k[16].rgb,1.0),0.0);
+#endif
     o.color = float4(rgb*k[24].y, base.a);
 #if TEXGEN == 0
     float2 t = v.tex;

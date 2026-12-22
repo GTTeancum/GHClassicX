@@ -19,6 +19,29 @@ function Edit-PbSource([string]$needle, [string]$change) {
     }
     $script:source = $script:source.Replace($needle, $change)
 }
+# A chip error stopped the whole console, its network too, with nothing
+# logged. Record it and go on without that draw, as Linux's driver does.
+Edit-PbSource 'static DWORD pb_gr_handler(void)' "#include `"fault.inl`"`nstatic DWORD pb_gr_handler(void)"
+Edit-PbSource @'
+                            pb_show_debug_screen();
+
+                            debugPrint("\n");
+'@ @'
+                            if (ghx_fault(status, nsource, trapped_address, DataLow)) goto went_on;
+                            pb_show_debug_screen();
+
+                            debugPrint("\n");
+'@
+Edit-PbSource @'
+            if (status&NV_PGRAPH_INTR_BUFFER_NOTIFY_PENDING)
+            {
+                while (VIDEOREG(NV_PGRAPH_STATUS)) {};
+'@ @'
+went_on:
+            if (status&NV_PGRAPH_INTR_BUFFER_NOTIFY_PENDING)
+            {
+                while (VIDEOREG(NV_PGRAPH_STATUS)) {};
+'@
 Edit-PbSource 'for(i=0;i<5;i++) pb_BackBufferbReady[i]=0;' 'memset(pb_BackBufferbReady,0,sizeof(pb_BackBufferbReady));'
 Edit-PbSource 'static void pb_vbl_handler(void)' "#include `"scanout.inl`"`nstatic void pb_vbl_handler(void)"
 Edit-PbSource 'pb_BackBufferIndex[next]=paramA;' "ghx_complete(paramA);`n            pb_BackBufferIndex[next]=paramA;"

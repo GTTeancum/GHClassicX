@@ -54,7 +54,20 @@ void ps2_call(u32 a) {
 void ps2_trap(u32 a) { fail("jump out of a function at %08x", a); }
 void ps2_missing(u32 a) { fail("%08x still needs a replacement", a); }
 void ps2_break(void) { fail("the game hit one of its own stop checks"); }
-u32 ps2_count(void) { return (u32)machine_ticks(); }
+volatile u32 clock_hold; // set from outside, to time one picture: the game's clock stands still, and goes on from there after
+u32 ps2_count(void) {
+    static u32 held, behind;
+    static int holding;
+    const u32 now = (u32)machine_ticks() - behind;
+    if (clock_hold) {
+        if (!holding) { held = now; holding = 1; }
+        return held;
+    }
+    if (!holding) return now;
+    holding = 0;
+    behind += now - held;
+    return held;
+}
 
 // --- Threads ---
 // The PS2 always runs the most important ready thread and only changes when

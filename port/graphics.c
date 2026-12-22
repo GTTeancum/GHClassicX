@@ -357,11 +357,21 @@ static float y_ratio(void) { static const float r[] = {1, .75f, .5625f}; const u
 static const float FARTHEST = 16777215.f;
 // Pixels of the picture being drawn for each of the game's.
 static void pixel_scale(float* x, float* y) { *x = 640 / screen_width(); *y = 480 / screen_height(); }
+extern volatile u32 clock_hold;
 static int use_camera(void) {
     const u32 cam = U32(CAMERA_NOW);
     if (!cam) return 0;
     for (int i = 0; i < 3; ++i) camera.eye[i] = F32(cam + 0x90 + i * 4);
     if (cam == camera.id && !memcmp(camera.seen, AT(cam + 0xc0), 64) && !memcmp(camera.seen + 64, AT(cam + 0x2c0), 48)) return 1;
+    if (clock_hold) { // a picture is being compared with itself: without the shaking of the camera
+        static struct { u32 id; u8 place[64]; } stood[8];
+        static u32 many;
+        if (clock_hold != 2) { many = 0; clock_hold = 2; }
+        u32 i = 0;
+        while (i < many && stood[i].id != cam) ++i;
+        if (i < many) memcpy(AT(cam + 0xc0), stood[i].place, 64);
+        else if (many < 8) { stood[many].id = cam; memcpy(stood[many++].place, AT(cam + 0xc0), 64); }
+    }
     camera.id = cam;
     memcpy(camera.seen, AT(cam + 0xc0), 64);
     memcpy(camera.seen + 64, AT(cam + 0x2c0), 48);
@@ -402,7 +412,6 @@ static int use_camera(void) {
     times(p, p, pixels);
     times(camera.clip, camera.view, p);
     gpu_window(rect[0] * W, rect[1] * H, rect[2] * W, rect[3] * H);
-    gpu_range((cz - fabsf(k)) * FARTHEST, (cz + fabsf(k)) * FARTHEST);
     return 1;
 }
 void n_Select__5PsCam(void) {
@@ -694,23 +703,6 @@ static void sprite(struct Vertex* to, const float* color, const float* at, float
     tail.f[3] = 0;
     _mm_stream_ps(out + 24, _mm_add_ps(high, y)); _mm_stream_ps(out + 28, tail.v);
 }
-static float covered; // how many dots the sprites being made would touch
-static float smallest; // the width of the smallest that shows
-static void measure(const float* at, float half, const Matrix world) {
-    float p[3];
-    for (int i = 0; i < 3; ++i) p[i] = at[0] * world[0][i] + at[1] * world[1][i] + at[2] * world[2][i] + world[3][i];
-    const float (*c)[4] = (const float (*)[4])camera.clip;
-    const float w = p[0] * c[0][3] + p[1] * c[1][3] + p[2] * c[2][3] + c[3][3];
-    if (w <= 0) return;
-    const float x = (p[0] * c[0][0] + p[1] * c[1][0] + p[2] * c[2][0] + c[3][0]) / w, y = (p[0] * c[0][1] + p[1] * c[1][1] + p[2] * c[2][1] + c[3][1]) / w;
-    float size = 0; // from its middle to its side, in dots
-    for (int i = 0; i < 3; ++i) size += camera.view[i][0] * (c[i][0] - x * c[i][3]);
-    size = fabsf(size * half / w);
-    const float l = x - size > 0 ? x - size : 0, r = x + size < 640 ? x + size : 640, t = y - size > 0 ? y - size : 0, b = y + size < 480 ? y + size : 480;
-    if (l >= r || t >= b) return;
-    covered += (r - l) * (b - t);
-    if (size * 2 < smallest) smallest = size * 2;
-}
 void n_DrawShowing__13PsParticleSysQ211RndDrawable8DrawType(void) {
     const u32 system = A0, first = U32(system + 0x110), kept = U32(system + 0x2d0);
     if ((!first && !kept) || !use_camera()) return;
@@ -745,32 +737,17 @@ void n_DrawShowing__13PsParticleSysQ211RndDrawable8DrawType(void) {
     }
     static struct Constants c;
     memcpy(c.clip, camera.clip, 64);
-    // Smoke right in front of the eye covers the whole screen many times over,
-    // each puff far bigger than its picture. Those are mixed in a side picture.
-    covered = 0;
-    smallest = 1e9f;
-    int side = 0;
-    if (!kept && count >= 16 && mat && !U32(mat + NEXT_PASS)) {
-        for (u32 p = first, n = 0; p && n < count; p = U32(p + 0x6c), ++n) measure((float*)AT(p + 32), F32(p + 0x60) * .5f, world);
-        struct Look look;
-        read_look(&look, mat);
-        side = covered > 3 * 640 * 480 && look.state.blend == 3 && look.state.depth == 2 && !look.state.cut && !look.state.write_alpha && !look.state.test_alpha
-            && look.state.image && smallest >= look.state.image->shown_width && gpu_begin_layer();
-    }
-    if (side) for (int r = 0; r < 4; ++r) for (int i = 0; i < 2; ++i) c.clip[r][i] *= .5f;
     for (int n = 0; mat && n < 16; mat = U32(mat + NEXT_PASS), ++n) {
         struct Look look;
         read_look(&look, mat);
         look.state.highlight = look.state.generate = look.lit = 0;
         look.prelit = 1;
-        if (side) look.state.blend = LAYER;
         memset(look.uv, 0, sizeof look.uv);
         const struct Image* t = look.state.image;
         look.uv[0][0] = !t ? 1 : t->linear ? t->shown_width : (float)t->shown_width / t->width;
         look.uv[1][1] = !t ? 1 : t->linear ? t->shown_height : (float)t->shown_height / t->height;
         draw_pass(&m, &c, &look, unit);
     }
-    if (side) gpu_end_layer();
     gpu_free(m.block);
 }
 void n_DrawRect__5PsRndRCQ23Hmx4RectRCQ23Hmx5ColorP6RndMatPCQ23Hmx5ColorT4(void) {

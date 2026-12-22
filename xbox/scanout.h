@@ -12,6 +12,10 @@ typedef struct {
     uint32_t front, depthPitch, depthBytes, colorBytes, colorFormat, depthFormat;
 } GhxBuffers;
 
+// An error the graphics chip reported, and what it held then.
+typedef struct { uint32_t source, method, data, state[32]; } GhxFault; // state: registers from 0x400800
+extern volatile uint32_t ghx_faults;   // so far
+extern volatile GhxFault ghx_fault_seen[8]; // the first ones
 void ghx_begin_scanout(GhxBuffers* buffers);
 void ghx_end_scanout(void);
 int ghx_next_blank(GhxBlank* event);

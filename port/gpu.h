@@ -40,11 +40,11 @@ struct Constants {
 _Static_assert(sizeof(struct Constants) == 32 * 16, "matches the program");
 struct State {
     const struct Image* image;
-    u8 blend, depth, bones, point, generate; // blend: the PS2's, or LAYER
+    u8 blend, depth, bones, point, generate; // blend: the PS2's
     u8 wrap, cut, write_alpha, test_alpha, highlight, intensify;
+    u8 unseen; // set by gpu_draw: 1 leaves out dots of no strength, 2 those that come out black
+    u8 whole; // solid whatever the image says
 };
-
-enum { LAYER = 6 }; // colour already multiplied by how solid it is
 
 void gpu_start(void);
 void gpu_begin(const float clear[4]); // starts the next picture
@@ -57,11 +57,6 @@ void gpu_draw(const struct Mesh* mesh, const struct Constants* c, const struct S
 struct Block* gpu_allocate(u32 bytes);
 struct Faces* gpu_faces(const u16* corners, u32 count);
 void gpu_let_go(struct Faces* faces);
-// Drawn between these two in LAYER, something goes to a side picture with half
-// the dots each way, which then covers the screen once. Null when it can't.
-int gpu_begin_layer(void);
-void gpu_end_layer(void);
-void gpu_range(float farthest, float closest); // what depths the game's camera gives, greater being nearer
 void gpu_free(struct Block* block); // once the chip is done with it
 extern volatile u32 gpu_trial;
 u32 gpu_finished(void); // the last picture that reached the screen
