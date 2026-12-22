@@ -107,6 +107,12 @@ int machine_read(int f, u64 at, void* to, unsigned size) {
     DWORD got = 0;
     return ReadFile(handles[f], to, size, &got, &o) ? (int)got : -1;
 }
+void machine_read_later(int f, u64 at, void* to, unsigned size) {
+    const int got = machine_read(f, at, to, size);
+    if (got < 0) fail("the archive could not be read");
+    memset((u8*)to + got, 0, size - got);
+}
+int machine_reading(int wait) { (void)wait; return 0; }
 void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
 static void CALLBACK begin(void* entry) { ((void (*)(void))entry)(); }
 void* machine_thread(void (*entry)(void)) { return CreateFiber(1 << 20, begin, entry); }

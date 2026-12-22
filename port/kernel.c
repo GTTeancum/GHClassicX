@@ -251,7 +251,7 @@ void n_sceCdInit(void) { GIVE(1); }
 void n_sceCdGetDiskType(void) { GIVE(20); } // PS2 DVD
 void n_sceCdMmode(void) { GIVE(1); }
 void n_sceCdGetError(void) { GIVE(0); }
-void n_sceCdSync(void) { GIVE(0); }
+void n_sceCdSync(void) { GIVE(machine_reading(!A0)); } // 0 waits for it, others ask
 void n_sceCdReadClock(void) {
     static const unsigned char noon[8] = {0, 0, 0, 0x12, 0, 0x07, 0x11, 0x06};
     memcpy(AT(A0), noon, 8);
@@ -286,9 +286,7 @@ void n_sceCdRead(void) {
     const u32 file = A0 / RANGE - 1, bytes = A1 * SECTOR;
     if (file >= ON_DISC || !on_disc[file].name[0] || A2 < CODE || A2 + bytes > MEMORY_SIZE)
         fail("disc read of sector %08x, %u bytes to %08x", A0, bytes, A2);
-    const int got = machine_read(on_disc[file].native, (u64)(A0 % RANGE) * SECTOR, AT(A2), bytes);
-    if (got < 0) fail("the archive could not be read");
-    memset(AT(A2) + got, 0, bytes - got); // past the end of the file
+    machine_read_later(on_disc[file].native, (u64)(A0 % RANGE) * SECTOR, AT(A2), bytes);
     GIVE(1);
 }
 TODO(sceCdStInit) TODO(sceCdStStart) TODO(sceCdStRead) TODO(sceCdStStop)

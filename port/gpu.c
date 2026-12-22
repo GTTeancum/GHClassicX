@@ -277,7 +277,8 @@ static void stream(uint32_t* to, const void* from, u32 words) {
     four* d = (four*)to;
     const four* s = from;
     for (s32 n = words; n > 0; n -= 16, d += 4, s += 4) {
-        __builtin_prefetch(s + 12, 0, 0);
+        __builtin_prefetch(s + 12, 0, 0); // a line is 32 bytes
+        __builtin_prefetch(s + 14, 0, 0);
         const four a = s[0], b = s[1], c = s[2], e = s[3];
         __asm__("movntps %1, %0" : "=m"(d[0]) : "x"(a));
         __asm__("movntps %1, %0" : "=m"(d[1]) : "x"(b));

@@ -26,6 +26,9 @@ void machine_wait_frame(void);
 int machine_open(const char* name, u64* size);
 int machine_read(int file, u64 at, void* to, unsigned size);
 void machine_close(int file);
+// One read at a time goes on while the game does, as the disc drive did it.
+void machine_read_later(int file, u64 at, void* to, unsigned size);
+int machine_reading(int wait);
 void* machine_thread(void (*entry)(void));
 void machine_switch(void* thread);
 void* machine_current(void);

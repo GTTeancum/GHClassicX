@@ -34,6 +34,12 @@ def main(seconds, about=None):
             time.sleep(.2)
         at, = struct.unpack("<I", x.memory(symbol("samples"), 4))
         data = x.memory(at, count * 96)
+    # What was seen running, for port/order.py to keep together.
+    symbols = {b: s for s, b in ((m[1], int(m[2], 16)) for m in re.finditer(r"^ 0001:\w+ +(\S+) +([0-9a-f]{16}) ", (ROOT / "build/port/xbox/sent.map").read_text(errors="replace"), re.M))}
+    with open(ROOT / "build/port/seen.txt", "a") as f:
+        for i in range(count):
+            for v in set(struct.unpack_from("<24I", data, i * 96)) - {0}:
+                f.write(symbols[starts[bisect.bisect_right(starts, v) - 1]] + "\n")
     if about:  # the very places
         spots = collections.Counter(v for v in (struct.unpack_from('<I', data, i * 96)[0] for i in range(count)) if about in name(v))
         base = {n: a for a, n in reversed(code)}

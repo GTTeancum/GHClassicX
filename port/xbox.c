@@ -18,11 +18,35 @@ const char* function_name(u32 a) {
     sprintf(text, "%08x", (unsigned)a);
     return text;
 }
+// The log goes to the disk from a thread of its own, so nobody waits for it.
+enum { LOG = 16 << 10 };
+static char log_text[LOG];
+static volatile LONG log_in, log_out, log_lock;
+static KEVENT log_more;
+static void write_log(void) {
+    while (InterlockedExchange(&log_lock, 1)) Sleep(1);
+    while (journal && log_out != log_in) {
+        const u32 at = log_out % LOG;
+        u32 n = log_in - log_out;
+        if (n > LOG - at) n = LOG - at;
+        DWORD done;
+        WriteFile(journal, log_text + at, n, &done, 0);
+        log_out += n;
+    }
+    log_lock = 0;
+}
+static DWORD WINAPI log_thread(LPVOID unused) {
+    (void)unused;
+    for (;;) { KeWaitForSingleObject(&log_more, Executive, KernelMode, FALSE, 0); write_log(); }
+}
 void machine_print(const char* text, unsigned n) {
-    DWORD done;
-    if (journal) WriteFile(journal, text, n, &done, 0);
+    const KIRQL level = KeRaiseIrqlToDpcLevel(); // several threads have things to say
+    for (; n && log_in - log_out < LOG; --n) { log_text[log_in % LOG] = *text++; ++log_in; }
+    KfLowerIrql(level);
+    KeSetEvent(&log_more, 0, FALSE);
 }
 void machine_stop(int code) {
+    write_log();
     if (journal) { CloseHandle(journal); journal = 0; }
     debugPrint(code ? "\nStopped. See port.log\n" : "\nFinished\n");
     for (;;) Sleep(1000);
@@ -58,6 +82,38 @@ int machine_read(int f, u64 at, void* to, unsigned size) {
     if (s == STATUS_PENDING) { NtWaitForSingleObject(handles[f], FALSE, 0); s = io.Status; }
     if (s == STATUS_END_OF_FILE) return 0;
     return NT_SUCCESS(s) ? (int)io.Information : -1;
+}
+static struct { int file; u64 at; u8* to; unsigned size; volatile int busy; } later;
+static KEVENT read_wanted, read_done;
+static DWORD WINAPI read_thread(LPVOID unused) {
+    (void)unused;
+    for (;;) {
+        KeWaitForSingleObject(&read_wanted, Executive, KernelMode, FALSE, 0);
+        const int got = machine_read(later.file, later.at, later.to, later.size);
+        if (got < 0) fail("the archive could not be read");
+        memset(later.to + got, 0, later.size - got); // past the end of the file
+        later.busy = 0;
+        KeSetEvent(&read_done, 0, FALSE);
+    }
+}
+int machine_reading(int wait) {
+    while (wait && later.busy) KeWaitForSingleObject(&read_done, Executive, KernelMode, FALSE, 0);
+    return later.busy;
+}
+void machine_read_later(int f, u64 at, void* to, unsigned size) {
+    machine_reading(1);
+    later.file = f; later.at = at; later.to = to; later.size = size;
+    later.busy = 1;
+    KeSetEvent(&read_wanted, 0, FALSE);
+}
+static void helpers_start(void) {
+    KeInitializeEvent(&log_more, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&read_wanted, SynchronizationEvent, FALSE);
+    KeInitializeEvent(&read_done, SynchronizationEvent, FALSE);
+    const HANDLE log = CreateThread(0, 16 << 10, log_thread, 0, 0, 0), read = CreateThread(0, 16 << 10, read_thread, 0, 0, 0);
+    if (!log || !read) fail("no threads for the disk");
+    SetThreadPriority(log, THREAD_PRIORITY_HIGHEST);
+    SetThreadPriority(read, THREAD_PRIORITY_HIGHEST);
 }
 void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
 
@@ -188,6 +244,7 @@ int main(void) {
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
     journal = CreateFileA("D:\\port.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
     if (journal == INVALID_HANDLE_VALUE) journal = 0;
+    helpers_start();
     debugPrint("Starting Guitar Hero II\n");
     memory_left("program loaded");
     gpu_start();
