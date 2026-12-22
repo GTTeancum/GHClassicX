@@ -289,6 +289,77 @@ void n_sceCdRead(void) {
     machine_read_later(on_disc[file].native, (u64)(A0 % RANGE) * SECTOR, AT(A2), bytes);
     GIVE(1);
 }
+
+// --- The library the installer adds (installer/prepare.cpp) ---
+// GEN/ADDED.HDR says where each added file is. Its archives follow GH2's own
+// in the game's numbering, and a file in it is found before one of GH2's.
+enum { ADDED_PARTS = 16, GH2_ARCHIVE_BLOCK = 0x450000 - 1728 };
+static struct Added { u64 hash; u32 part, at, size, unpacked; } *added; // in the order of hash
+static struct { int file; u32 size; } added_part[ADDED_PARTS];
+static u32 added_files, added_parts;
+static void added_open(void) {
+    static int tried;
+    if (tried) return;
+    tried = 1;
+    u64 size;
+    const int f = machine_open("GEN\\ADDED.HDR", &size);
+    if (f < 0) { say("no added library\n"); return; }
+    u32 head[4], sizes[ADDED_PARTS];
+    if (machine_read(f, 0, head, sizeof head) != sizeof head || head[0] != 0x41434847 || head[1] != 1 || head[2] > ADDED_PARTS ||
+        size != sizeof head + head[2] * 4 + (u64)head[3] * sizeof *added) fail("GEN\\ADDED.HDR is not this version's");
+    const unsigned bytes = head[3] * sizeof *added;
+    if (machine_read(f, sizeof head, sizes, head[2] * 4) != (int)(head[2] * 4) || !(added = machine_keep(bytes)) ||
+        machine_read(f, sizeof head + head[2] * 4, added, bytes) != (int)bytes) fail("GEN\\ADDED.HDR could not be read");
+    machine_close(f);
+    for (u32 i = 0; i < head[2]; ++i) {
+        char name[32];
+        snprintf(name, sizeof name, "GEN\\ADDED_%u.ARK", (unsigned)i);
+        added_part[i].file = machine_open(name, &size);
+        added_part[i].size = sizes[i];
+        if (added_part[i].file < 0 || size != sizes[i]) fail("%s is missing or cut short", name);
+    }
+    for (u32 i = 0; i < head[3]; ++i)
+        if (added[i].part >= head[2] || (u64)added[i].at + added[i].size > sizes[added[i].part] || (i && added[i - 1].hash >= added[i].hash)) fail("GEN\\ADDED.HDR is damaged");
+    added_parts = head[2];
+    added_files = head[3];
+    say("added library: %u files in %u archives\n", (unsigned)added_files, (unsigned)added_parts);
+}
+static u32 gh2_parts(u32 archive) { return U32(archive); }
+void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offset, &size, &unpacked size
+    added_open();
+    if (A1 && added_files) {
+        const char* name = TEXT(A1);
+        while (name[0] == '.' && name[1] == '/') name += 2;
+        u64 hash = 0xcbf29ce484222325ull;
+        for (; *name; ++name) hash = (hash ^ (u8)*name) * 0x100000001b3ull;
+        u32 from = 0, to = added_files;
+        while (from < to) {
+            const u32 mid = (from + to) / 2;
+            if (added[mid].hash < hash) from = mid + 1; else to = mid;
+        }
+        if (from < added_files && added[from].hash == hash) {
+            U32(A2) = gh2_parts(A0) + added[from].part;
+            U32(A3) = added[from].at;
+            U32(R.r[8]) = added[from].size;
+            U32(R.r[9]) = added[from].unpacked;
+            GIVE(1);
+            return;
+        }
+    }
+    o_GetFileInfo__7ArchivePCcRiRUiT2T2();
+}
+void n_IsValidBlock__7Archiveii(void) { // archive, part, block
+    const u32 part = A1 - gh2_parts(A0);
+    if ((s32)A1 < (s32)gh2_parts(A0) || part >= added_parts) { o_IsValidBlock__7Archiveii(); return; }
+    GIVE((s32)A2 >= 0 && A2 <= (added_part[part].size - 1) / U32(GH2_ARCHIVE_BLOCK));
+}
+void n_CDRead__FiiiPv(void) { // part, sector, sectors, to; 1 when it could not start
+    const u32 part = A0 - gh2_parts(U32(0x3e0000 - 6412)), bytes = A2 * SECTOR; // TheArchive
+    if ((s32)part < 0 || part >= added_parts) { o_CDRead__FiiiPv(); return; }
+    if (A3 < CODE || A3 + bytes > MEMORY_SIZE) fail("added read of %u bytes to %08x", bytes, A3);
+    machine_read_later(added_part[part].file, (u64)A1 * SECTOR, AT(A3), bytes);
+    GIVE(0);
+}
 TODO(sceCdStInit) TODO(sceCdStStart) TODO(sceCdStRead) TODO(sceCdStStop)
 
 // --- The second processor, which this machine does not have ---

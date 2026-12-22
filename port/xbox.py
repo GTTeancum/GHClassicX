@@ -123,7 +123,7 @@ def where(x):
     names = dict(l.rstrip("\n").split(" ", 1) for l in open(root / "gen/names.txt"))
     table = []
     for l in open(root / "xbox/gh2.map", errors="replace"):
-        m = re.match(r" *[0-9a-f]{4}:[0-9a-f]{8} +(\S+) +([0-9a-f]{8}) ", l)
+        m = re.match(r" *[0-9a-f]{4}:[0-9a-f]{8} +(\S+) +(?:0{8})?([0-9a-f]{8}) ", l)
         if m:
             n = m[1].lstrip("_")
             table.append((int(m[2], 16), names.get(n[2:], n) if n.startswith("f_") else n))
@@ -183,6 +183,14 @@ def steer(x, what):
         for i in range(0, len(data), 64):
             x.ask(f"setmem addr=0x{a + i:x} data={data[i:i + 64].hex()}")
     for w in what:
+        if w == "two":  # plug a second guitar in
+            write(at + 512, struct.pack("<I", 1))
+            continue
+        if w in ("mash", "still"):  # rubbish on every guitar until the song's screen goes
+            write(at + 520, struct.pack("<I", w == "mash"))
+            continue
+        to = at + 516 if w[0] == "2" else at  # 2green: the second player's
+        w = w.lstrip("2")
         if w[0] == "{":
             write(at + 8, w.encode() + b"\0")
             write(at + 4, struct.pack("<I", 1))
@@ -194,9 +202,9 @@ def steer(x, what):
                 write(at + 4, bytes(4))
                 sys.exit(f"the game did not take {w}")
         else:
-            write(at, struct.pack("<I", sum(BUTTONS[b] for b in w.split("+"))))
+            write(to, struct.pack("<I", sum(BUTTONS[b] for b in w.split("+"))))
             time.sleep(.12)
-            write(at, bytes(4))
+            write(to, bytes(4))
         time.sleep(.25)
 
 

@@ -9,6 +9,8 @@ static volatile uint32_t ghx_head, ghx_tail, ghx_overflow, ghx_enabled;
 static volatile uint32_t ghx_before, ghx_selected, ghx_interrupt;
 static volatile uint64_t ghx_tick;
 static uint32_t ghx_wraps;
+static uint64_t ghx_blank_at, ghx_period; // when the last refresh began, and how long one lasts
+static uint32_t ghx_rescued, ghx_missed;
 static int ghx_lazy;
 static void ghx_tell(void);
 static volatile GhxBlank ghx_events[256];
@@ -33,8 +35,34 @@ static void ghx_select(void)
     ghx_interrupt = 1;
 }
 
+// A refresh that begins while an earlier interrupt still waits for its DPC
+// has no ISR of its own: the chip's interrupts are off until then. Show the
+// finished picture from here if the screen is still blank.
+static void ghx_rescue(void)
+{
+    const uint64_t now = KeQueryPerformanceCounter();
+    if (ghx_period) {
+        const uint64_t into = (now - ghx_blank_at) % ghx_period;
+        ghx_blank_at = now - into;
+        if (into < 3375 && !pb_debug_screen_active && pb_BackBufferbReady[pb_BackBufferNxtVBL]) { // 1 ms of about 1.4
+            ghx_select();
+            ghx_tick = now - into;
+            ++ghx_rescued;
+            return;
+        }
+    }
+    if (pb_BackBufferbReady[pb_BackBufferNxtVBL]) ++ghx_missed;
+}
+
 static int ghx_observe(int next)
 {
+    if (ghx_interrupt) {
+        const uint64_t since = ghx_tick - ghx_blank_at;
+        if (since > 50000 && since < 70000) ghx_period = since; // 48 to 67 a second
+        ghx_blank_at = ghx_tick;
+    } else {
+        ghx_rescue();
+    }
     const unsigned after = VIDEOREG(PCRTC_START) & 0x03ffffff;
     const unsigned selected = ghx_selected;
     const int swap = selected && pb_BackBufferbReady[next] &&
@@ -77,6 +105,8 @@ void ghx_begin_scanout(GhxBuffers* buffers)
 
 void ghx_end_scanout(void) { ghx_enabled = 0; }
 uint32_t ghx_wrap_count(void) { return ghx_wraps; }
+uint32_t ghx_rescue_count(void) { return ghx_rescued; }
+uint32_t ghx_missed_count(void) { return ghx_missed; }
 
 int ghx_next_blank(GhxBlank* out)
 {

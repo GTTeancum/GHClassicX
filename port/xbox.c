@@ -187,6 +187,7 @@ static void helpers_start(void) {
     SetThreadPriority(read, THREAD_PRIORITY_HIGHEST);
     log_helped = 1;
 }
+void* machine_keep(unsigned size) { return MmAllocateContiguousMemory(size); }
 void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
 
 // --- Switching between GH2's threads: one native stack each ---

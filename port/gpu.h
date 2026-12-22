@@ -40,9 +40,11 @@ struct Constants {
 _Static_assert(sizeof(struct Constants) == 32 * 16, "matches the program");
 struct State {
     const struct Image* image;
-    u8 blend, depth, bones, point, generate;
+    u8 blend, depth, bones, point, generate; // blend: the PS2's, or LAYER
     u8 wrap, cut, write_alpha, test_alpha, highlight, intensify;
 };
+
+enum { LAYER = 6 }; // colour already multiplied by how solid it is
 
 void gpu_start(void);
 void gpu_begin(const float clear[4]); // starts the next picture
@@ -55,9 +57,15 @@ void gpu_draw(const struct Mesh* mesh, const struct Constants* c, const struct S
 struct Block* gpu_allocate(u32 bytes);
 struct Faces* gpu_faces(const u16* corners, u32 count);
 void gpu_let_go(struct Faces* faces);
+// Drawn between these two in LAYER, something goes to a side picture with half
+// the dots each way, which then covers the screen once. Null when it can't.
+int gpu_begin_layer(void);
+void gpu_end_layer(void);
+void gpu_range(float farthest, float closest); // what depths the game's camera gives, greater being nearer
 void gpu_free(struct Block* block); // once the chip is done with it
+extern volatile u32 gpu_trial;
 u32 gpu_finished(void); // the last picture that reached the screen
-u64 gpu_shown_at(u32 picture); // when, by KeQueryPerformanceCounter; kept for 16
+u64 gpu_shown_at(u32 picture); // when, by KeQueryPerformanceCounter; kept for 64
 enum { FILM_WIDTH = 512, FILM_HEIGHT = 384 }; // as many dots as the disk takes 60 times a second
 void gpu_recording(u32 physical, u32 size); // where it may copy pictures
 u32 record_picture(u32 frame);

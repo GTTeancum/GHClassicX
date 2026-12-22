@@ -184,3 +184,7 @@ __gt__FRC6SphereRC7Frustum
 +CtlClientPoll__Fv
 +Poll__8StreamEE
 SPUStartSend__FPvii
+# The installer's added library (kernel.c).
++GetFileInfo__7ArchivePCcRiRUiT2T2
++IsValidBlock__7Archiveii
++CDRead__FiiiPv

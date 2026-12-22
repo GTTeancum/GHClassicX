@@ -25,8 +25,14 @@ static unsigned program_room;
 static struct Image* target;
 static u32 width = 640, height = 480;
 static u64 frame_began;
+// Which depths are on the screen. After a side picture was used, whatever
+// solid follows is kept, to be put into the depth of the next one.
+static float range_far, range_near, nearest;
+static float pane[4]; // of the screen, where the game draws now
+static struct Kept { struct Mesh mesh; struct Constants constants; struct State state; float pane[4], top; } keep[96];
+static u32 kept, keeping;
 static u32 drawn_before; // by the pictures before this one
-static struct { u32 frames, late, draws, triangles, disorder, behind; u64 busy, worst; } tally;
+static struct { u32 frames, late, draws, triangles, disorder, behind, chip, chip_worst, chips, step_worst; u64 busy, worst; } tally;
 volatile u32 gpu_shown, gpu_hold; // for taking a picture from outside: 1 asks, 2 means it stands still, 0 goes on
 
 // --- Memory the chip reads: one physical block, handed out in pieces ---
@@ -198,7 +204,8 @@ static uint32_t* combine(uint32_t* p, const struct State* s) {
     p = push1(p, NV097_SET_COMBINER_ALPHA_ICW, ((s->image ? TEXTURE : ONE) << 24 | (s->highlight ? ONE : PRIMARY) << 16 | extra) | 0x10101010);
     p = push1(p, NV097_SET_COMBINER_COLOR_OCW, SPARE << 8 | (s->intensify ? 2 << 15 : 0));
     p = push1(p, NV097_SET_COMBINER_ALPHA_OCW, SPARE << 8);
-    p = push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, SPARE);
+    // AB + (1 - A)C + D: into a layer, multiplied by how solid it is.
+    p = push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW0, s->blend == LAYER && target ? (SPARE | 0x10) << 24 | SPARE << 16 : SPARE);
     return push1(p, NV097_SET_COMBINER_SPECULAR_FOG_CW1, SPARE << 8 | NV097_SET_COMBINER_SPECULAR_FOG_CW1_G_ALPHA);
 }
 static uint32_t* raster(uint32_t* p, const struct State* s) {
@@ -208,7 +215,7 @@ static uint32_t* raster(uint32_t* p, const struct State* s) {
     const int write = s->depth != 0 && s->depth != 2;
     p = push1(p, NV097_SET_DEPTH_FUNC, depth[s->depth]);
     p = push1(p, NV097_SET_DEPTH_MASK, write);
-    const int cut = s->cut || (s->blend == 3 && !write);
+    const int cut = s->cut || (s->blend == 3 && !write) || s->blend == LAYER;
     p = push1(p, NV097_SET_ALPHA_TEST_ENABLE, cut);
     if (cut) p = push2(p, NV097_SET_ALPHA_FUNC, GEQUAL, 2);
     // One stencil bit keeps what the PS2 kept in its picture's alpha bit.
@@ -220,7 +227,7 @@ static uint32_t* raster(uint32_t* p, const struct State* s) {
     if (s->blend < 2) return p;
     p = push2(p, NV097_SET_BLEND_FUNC_SFACTOR,
                  s->blend == 3 || s->blend == 4 ? NV097_SET_BLEND_FUNC_SFACTOR_V_SRC_ALPHA : NV097_SET_BLEND_FUNC_SFACTOR_V_ONE,
-                 s->blend == 3 ? NV097_SET_BLEND_FUNC_DFACTOR_V_ONE_MINUS_SRC_ALPHA : NV097_SET_BLEND_FUNC_DFACTOR_V_ONE);
+                 s->blend == 3 || s->blend == LAYER ? NV097_SET_BLEND_FUNC_DFACTOR_V_ONE_MINUS_SRC_ALPHA : NV097_SET_BLEND_FUNC_DFACTOR_V_ONE);
     return push1(p, NV097_SET_BLEND_EQUATION, s->blend == 5 ? NV097_SET_BLEND_EQUATION_V_FUNC_REVERSE_SUBTRACT : NV097_SET_BLEND_EQUATION_V_FUNC_ADD);
 }
 
@@ -307,8 +314,19 @@ void gpu_let_go(struct Faces* f) {
     if (!f || --f->users) return;
     free(f);
 }
-struct Note { u32 size, shown, count, vertices, format, on; struct State state; float tint[4]; } gpu_notes[1024];
+struct Note { u32 size, shown, count, vertices, format, on; struct State state; float tint[4]; u32 at; float clip[4][4]; } gpu_notes[1024];
+u32 gpu_costs[1024]; // with those, how long each kept the chip, in microseconds
+static void draw(const struct Mesh* m, const struct Constants* c, const struct State* s);
 void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
+    if (!(gpu_trial & 512)) { draw(m, c, s); return; }
+    const u32 which = (tally.draws - drawn_before) & 1023;
+    while (pb_busy()) {}
+    const u64 from = machine_ticks();
+    draw(m, c, s);
+    while (pb_busy()) {}
+    gpu_costs[which] = (u32)(machine_ticks() - from) * 10 / 2949;
+}
+static void draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
     if (!m || !m->block || !m->count) return;
     struct State solid;
     if (!(gpu_trial & 4) && (s->blend == 3 || s->cut) && !s->highlight && (c->mode[0] == 0 ? c->tint[3] >= 1 : s->bones || m->solid) && (!s->image || s->image->solid)) {
@@ -322,12 +340,21 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
         (gpu_trial & 4096 && !target && (s->blend == 2 || s->blend >= 4)) || (gpu_trial & 8192 && target) ||
         (gpu_trial & 16384 && s->image && s->image->linear)) return;
     if (gpu_trial >> 16 && tally.draws - drawn_before >= gpu_trial >> 16) return;
+    if (!target && s->depth != 0 && s->depth != 2) {
+        if (keeping && kept < 96) {
+            struct Kept* k = &keep[kept++];
+            *k = (struct Kept){.mesh = *m, .constants = *c, .state = *s, .top = range_near};
+            memcpy(k->pane, pane, sizeof pane);
+            if (m->faces) ++m->faces->users;
+        } else if (range_near > nearest) nearest = range_near;
+    }
     if (gpu_trial & 512) {
         struct Note* n = &gpu_notes[(tally.draws - drawn_before) & 1023];
         *n = (struct Note){.size = s->image ? s->image->width << 16 | s->image->height : 0, .count = m->count, .vertices = m->vertices,
             .format = s->image ? s->image->format | s->image->levels << 8 | s->image->linear << 16 : 0, .state = *s, .tint = {c->tint[0], c->tint[1], c->tint[2], c->tint[3]},
-            .on = target != 0, .shown = s->image ? s->image->shown_width << 16 | s->image->shown_height : 0};
+            .on = target != 0, .at = arena_physical + m->block->at, .shown = s->image ? s->image->shown_width << 16 | s->image->shown_height : 0};
     }
+    if (gpu_trial & 512) memcpy(gpu_notes[(tally.draws - drawn_before) & 1023].clip, c->clip, 64);
     const float (*k)[4] = (const float (*)[4])c;
     if (s->bones) constants(0, k, 12);
     constants(12, k + 12, 15);
@@ -411,6 +438,7 @@ static u32 target_width(void) { return target ? target->width : width; }
 static u32 target_height(void) { return target ? target->height : height; }
 void gpu_window(float x, float y, float w, float h) {
     const float W = target_width(), H = target_height();
+    if (!target) { pane[0] = x; pane[1] = y; pane[2] = w; pane[3] = h; }
     float l = x < 0 ? 0 : x, t = y < 0 ? 0 : y, r = x + w > W ? W : x + w, b = y + h > H ? H : y + h;
     if (r - l < 1 || b - t < 1) { l = t = 0; r = b = 1; }
     window(l + .5f, t + .5f, (u32)(r + .5f) - (u32)(l + .5f), (u32)(b + .5f) - (u32)(t + .5f));
@@ -420,7 +448,18 @@ static void clear(u32 color, u32 what) {
     p = push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL, target_width() - 1 << 16, target_height() - 1 << 16);
     pb_end(push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what)); // 0 is farthest
 }
-void gpu_clear_depth(void) { if (!target || target->depth) clear(0, 3); }
+void gpu_range(float farthest, float closest) { range_far = farthest; range_near = closest; }
+static void forget_kept(void) {
+    while (kept) gpu_let_go(keep[--kept].mesh.faces);
+    keeping = 0;
+    nearest = -1;
+}
+void gpu_clear_depth(void) {
+    if (target && !target->depth) return;
+    clear(0, 3);
+    if (target) return;
+    forget_kept();
+}
 void gpu_target(struct Image* t) {
     if (t == target || (t && !t->block)) return;
     uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
@@ -440,7 +479,7 @@ void gpu_target(struct Image* t) {
     if (t) clear(0, depth ? 0xf3 : 0xf0);
 }
 // Draw one rectangle of an image over all of the current target.
-static void cover(const struct Image* from, float x, float y, float w, float h) {
+static void cover(const struct Image* from, float x, float y, float w, float h, int blend) {
     static const s16 white[4] = {32767, 32767, 32767, 32767};
     static u16 order[] = {0, 1, 2, 2, 1, 3};
     struct Mesh m = {.block = gpu_allocate(4 * sizeof(struct Vertex)), .indices = order, .vertices = 4, .count = 6};
@@ -457,9 +496,40 @@ static void cover(const struct Image* from, float x, float y, float w, float h) 
     memcpy(gpu_memory(m.block), v, sizeof v);
     struct Constants c = {.clip = {{1}, {0, 1}, {0, 0, 1}, {0, 0, 0, 1}}, .tint = {1, 1, 1, 1}, .ambient = {1, 1, 1, 1},
                           .mode = {1, 1}, .u = {1}, .v = {0, 1}};
-    const struct State s = {.image = from, .blend = 1};
+    const struct State s = {.image = from, .blend = blend};
     gpu_draw(&m, &c, &s);
     gpu_free(m.block);
+}
+static struct Block* layer_depth;
+static struct Image layer = {.format = IMAGE_SCREEN, .levels = 1, .linear = 1, .target = 1};
+int gpu_begin_layer(void) {
+    if (target || nearest > range_far || !layer.block || gpu_trial & 2) return 0;
+    u32 before = 0; // of those kept, how many could hide some of it
+    for (u32 i = 0; i < kept; ++i) {
+        before += keep[i].top > range_far;
+        if (!keep[i].mesh.faces && keep[i].top > range_far) return 0; // its corners may be gone
+    }
+    layer.depth = before ? layer_depth : 0;
+    gpu_target(&layer);
+    if (before) for (u32 i = 0; i < kept; ++i) if (keep[i].top > range_far) {
+        struct Kept* k = keep + i;
+        gpu_window(k->pane[0] * .5f, k->pane[1] * .5f, k->pane[2] * .5f, k->pane[3] * .5f);
+        struct Constants c = k->constants;
+        for (int r = 0; r < 4; ++r) for (int x = 0; x < 2; ++x) c.clip[r][x] *= .5f;
+        struct State s = k->state;
+        s.blend = s.point = s.generate = s.highlight = s.intensify = 0; // depth only
+        if (!s.cut) s.image = 0;
+        gpu_draw(&k->mesh, &c, &s);
+    }
+    window(0, 0, layer.shown_width, layer.height);
+    keeping = 1;
+    return 1;
+}
+void gpu_end_layer(void) {
+    pb_end(push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0));
+    gpu_target(0);
+    gpu_window(pane[0], pane[1], pane[2], pane[3]);
+    cover(&layer, 0, 0, layer.shown_width, layer.height, LAYER);
 }
 void gpu_copy_screen(struct Image* to, int x, int y) {
     struct Image* was = target;
@@ -467,30 +537,35 @@ void gpu_copy_screen(struct Image* to, int x, int y) {
     const struct Image screen = {.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
                                  .palette = MmGetPhysicalAddress(pb_back_buffer())};
     gpu_target(to);
-    cover(&screen, x, y, to->width, to->height);
+    cover(&screen, x, y, to->width, to->height, 1);
     now.valid = 0;
     gpu_target(0);
 }
 
 static u32 record_at;
 static volatile u32 last_shown;
-static u64 shown_at[16], polled_at[16];
+static u64 shown_at[64], polled_at[64];
 static u64 picture_lag; static u32 lag_count;
 u32 gpu_finished(void) { return last_shown; }
-u64 gpu_shown_at(u32 picture) { return shown_at[picture % 16]; }
-static u64 began_at[16];
+u64 gpu_shown_at(u32 picture) { return shown_at[picture % 64]; }
+static u64 began_at[64];
 struct Times { u32 frame, game, wait, draw, draws, triangles, chip, place; } gpu_times[256]; // each of the last pictures, in us; port/times.py reads them
 static u32 late_at; // the picture that stood too long
+static u64 missed_at, done_at[64], ended_at[64];
 static void watch_screen(void) { // which picture each refresh of the screen began with
-    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (!b.selected) { ++tally.late; late_at = last_shown; }
+    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (!b.selected) { ++tally.late; late_at = last_shown; missed_at = b.tick; }
     else {
         if (last_shown && b.frame != last_shown + 1) ++tally.disorder;
-        shown_at[b.frame % 16] = b.tick;
+        shown_at[b.frame % 64] = b.tick;
         static u64 done; // the chip is busy from its first command, or the end of the picture before
-        const u64 from = began_at[b.frame % 16] > done ? began_at[b.frame % 16] : done;
-        done = b.completed;
-        gpu_times[b.frame % 256].chip = (u32)(done - from) * 8 / 27; // from 3.375 MHz
-        if (polled_at[b.frame % 16]) { picture_lag += (machine_ticks() - (KeQueryPerformanceCounter() - b.tick) * 294912 / 3375) - polled_at[b.frame % 16]; ++lag_count; }
+        const u64 from = began_at[b.frame % 64] > done ? began_at[b.frame % 64] : done;
+        done = done_at[b.frame % 64] = b.completed;
+        const u32 chip = (u32)(done - from) * 8 / 27; // from 3.375 MHz
+        gpu_times[b.frame % 256].chip = chip;
+        tally.chip += chip;
+        ++tally.chips;
+        if (chip > tally.chip_worst) tally.chip_worst = chip;
+        if (polled_at[b.frame % 64]) { picture_lag += (machine_ticks() - (KeQueryPerformanceCounter() - b.tick) * 294912 / 3375) - polled_at[b.frame % 64]; ++lag_count; }
         last_shown = b.frame;
     }
 }
@@ -514,7 +589,7 @@ static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
     static struct Image film = {.width = FILM_WIDTH, .height = FILM_HEIGHT};
     target = &film; // so that the screen is set again afterwards
     window(0, 0, FILM_WIDTH, FILM_HEIGHT);
-    cover(&screen, 0, 0, width, height);
+    cover(&screen, 0, 0, width, height, 1);
     pb_end(push1(pb_begin(), NV097_SET_DITHER_ENABLE, 0));
     now.valid = 0;
     gpu_target(0);
@@ -550,15 +625,16 @@ void gpu_begin(const float color[4]) {
     wait_for_room();
     drawn_before = tally.draws;
     frame_began = machine_ticks();
-    began_at[frame % 16] = KeQueryPerformanceCounter();
+    began_at[frame % 64] = KeQueryPerformanceCounter();
     release_waiting(frame % LAG);
     memset(&now, 0, sizeof now);
+    forget_kept();
     now.program = -1;
     for (int i = 0; i < 40; ++i) loaded[i].start = -1;
     program_room = 0;
     target = 0;
     uint32_t* p = pb_begin();
-    p = push2(p, NV097_SET_COMPRESS_ZBUFFER_EN, !(gpu_trial & 2), 0); // the second, leaving hidden dots out early, costs more than it saves
+    p = push2(p, NV097_SET_COMPRESS_ZBUFFER_EN, 1, 0); // the second, leaving hidden dots out early, costs more than it saves
     p = push1(p, NV097_SET_TRANSFORM_EXECUTION_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_MODE_PROGRAM |
               NV097_SET_TRANSFORM_EXECUTION_MODE_RANGE_MODE_PRIV << 2);
     p = push1(p, NV097_SET_TRANSFORM_PROGRAM_CXT_WRITE_EN, 0);
@@ -601,11 +677,13 @@ void gpu_end(void) {
     draws = tally.draws;
     triangles = tally.triangles;
     if (took > tally.worst) tally.worst = took;
+    if (now_took->game + now_took->draw > tally.step_worst) tally.step_worst = now_took->game + now_took->draw;
     gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
     const u64 before = machine_ticks();
-    polled_at[frame % 16] = song_clock.at;
+    polled_at[frame % 64] = song_clock.at;
     song_clock.at = 0;
     while (ghx_queue(frame)) pb_wait_for_vbl();
+    ended_at[frame % 64] = KeQueryPerformanceCounter();
     frame_queued = machine_ticks();
     spent.queue += frame_queued - before;
     watch_screen();
@@ -616,16 +694,20 @@ void gpu_end(void) {
         gpu_hold = 0;
     }
     if (late_at && frame == late_at + 6) {
-        for (u32 i = late_at - 2; i <= frame - 3; ++i) {
+        for (u32 i = late_at - 24; i <= frame - 3; ++i) {
             const struct Times* t = &gpu_times[i % 256];
-            say("  round a late one: picture %u game %u wait %u draw %u draws %u chip %u\n", i, t->game, t->wait, t->draw, t->draws, t->chip);
+            say("  round a late one: picture %u game %u wait %u draw %u draws %u chip %u; from the miss: begun %d, sent %d, finished %d, shown %d\n", i, t->game, t->wait, t->draw, t->draws, t->chip,
+                (s32)((s64)(began_at[i % 64] - missed_at) * 8 / 27), (s32)((s64)(ended_at[i % 64] - missed_at) * 8 / 27),
+                (s32)((s64)(done_at[i % 64] - missed_at) * 8 / 27), (s32)((s64)(shown_at[i % 64] - missed_at) * 8 / 27));
         }
         late_at = 0;
     }
     if (++tally.frames == 60) {
-        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free; between pictures %u us, worst %u; waiting to show %u us, out of order %u\n", frame, tally.late,
+        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free; between pictures %u us, worst %u; waiting to show %u us, out of order %u; refreshes caught late %u, missed %u\n", frame, tally.late,
             (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free(),
-            (u32)(spent.game / 60 * 1000 / 294912), (u32)(spent.game_worst * 1000 / 294912), (u32)(spent.queue / 60 * 1000 / 294912), tally.disorder);
+            (u32)(spent.game / 60 * 1000 / 294912), (u32)(spent.game_worst * 1000 / 294912), (u32)(spent.queue / 60 * 1000 / 294912), tally.disorder, ghx_rescue_count(), ghx_missed_count());
+        if (tally.chips) say("chip %u us, worst %u; processor's worst picture %u us\n", tally.chip / tally.chips, tally.chip_worst, tally.step_worst);
+        tally.chip = tally.chip_worst = tally.chips = tally.step_worst = 0;
         if (lag_count) say("pictures shown %u us after their place in the song\n", (u32)(picture_lag / lag_count * 1000 / 294912));
         picture_lag = lag_count = 0;
         memset(&spent, 0, sizeof spent);
@@ -636,6 +718,19 @@ void gpu_end(void) {
 }
 extern void (*ghx_stuck)(void);
 static void stuck(void) { fail("the graphics chip stopped"); }
+extern void pb_assign_tile(int index, DWORD at, DWORD size, DWORD pitch, DWORD tag, DWORD offset, DWORD flags);
+static struct Block* tiled(int index, u32 depth) { // room for the side picture, kept for good
+    enum { EDGE = 16384 };
+    const u32 size = (layer.width * layer.height * 4 + EDGE - 1) & ~(EDGE - 1u);
+    const struct Block* whole = gpu_allocate(size + EDGE);
+    struct Block* b = new_block();
+    if (!whole) return 0;
+    b->at = ((arena_physical + whole->at + EDGE - 1) & ~(EDGE - 1u)) - arena_physical;
+    b->size = size;
+    b->used = 1;
+    pb_assign_tile(index, arena_physical + b->at, size, layer.width * 4, 0, 0, depth);
+    return b;
+}
 void gpu_start(void) {
     pb_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8, 0);
     pb_size(1 << 20);
@@ -656,6 +751,13 @@ void gpu_start(void) {
     struct Block* all = new_block();
     all->size = arena_size;
     put_free(all);
+    // The side picture is laid out in memory as the screen is, which the chip
+    // draws to faster. It takes only some lengths of row, so there is some over.
+    layer.height = height / 2;
+    layer.shown_width = width / 2;
+    layer.width = layer.shown_width * 4 <= 0x600 ? 0x600 / 4 : (layer.shown_width + 127) & ~127u;
+    layer.block = tiled(3, 0);
+    layer_depth = tiled(4, 1);
     say("graphics: %u x %u, %u KB for textures and models\n", width, height, arena_size >> 10);
     ghx_stuck = stuck;
     GhxBuffers unused;

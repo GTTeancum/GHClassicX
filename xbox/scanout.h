@@ -18,6 +18,8 @@ int ghx_next_blank(GhxBlank* event);
 int ghx_queue(uint32_t frame);
 void ghx_wait_blank(void); // until a refresh since the last call has begun
 uint32_t ghx_wrap_count(void);
+uint32_t ghx_rescue_count(void); // refreshes whose interrupt came late, picture shown all the same
+uint32_t ghx_missed_count(void); // and too late
 #ifdef __cplusplus
 }
 #endif

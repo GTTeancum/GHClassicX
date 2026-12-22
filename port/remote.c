@@ -4,12 +4,34 @@
 #include "runtime.h"
 #include "functions.h"
 
-volatile struct { u32 buttons, script; char line[504]; } remote = {.buttons = 0};
-static int analogue;
+volatile struct { u32 buttons, script; char line[504]; u32 second, buttons2, mash, mashed; } remote = {.buttons = 0}; // second: a second guitar is plugged in; mash: press rubbish on every one
+static int analogue[2];
 
 // The screen the game is on (TheUI, 0x473820, + 64); none until the first is up.
 // Before that a script can ask for things not made yet, which stops the game.
 #define SCREEN U32(0x473860)
+
+// Rubbish from both hands, for as long as the screen it began on is up: frets,
+// strums, the whammy bar, now and then star power. Never start, which pauses.
+static u32 mash(u32 port, u8* sticks) {
+    static u32 at, seed = 1, held[2], left[2], bar[2];
+    if (!remote.mash) { at = 0; return 0; }
+    if (!at) at = SCREEN;
+    if (SCREEN != at) return 0;
+    #define ANY(n) ((seed = seed * 1664525 + 1013904223) >> 16) % (n)
+    if (!left[port]) { // a new grip and a strum the other way, thirty times a second
+        static const u16 fret[5] = {2, 0x20, 0x10, 0x40, 0x80};
+        held[port] = held[port] & 0x1000 ? 0x4000 : 0x1000;
+        for (int i = 0; i < 5; ++i) if (ANY(5) < 2) held[port] |= fret[i];
+        if (ANY(150) == 0) held[port] |= 0x100;
+        left[port] = 2;
+        ++remote.mashed;
+    }
+    --left[port];
+    bar[port] = (bar[port] + 9 + ANY(30)) & 511;
+    memset(sticks, bar[port] < 256 ? bar[port] : 511 - bar[port], 4);
+    return held[port];
+}
 
 static void run_script(void) {
     char line[sizeof remote.line];
@@ -42,19 +64,22 @@ static void run_script(void) {
 }
 
 #define ANSWER(name, v) void n_##name(void) { R.r[2] = v; }
-#define FIRST ((u32)R.r[4] == 0)
+#define PORT ((u32)R.r[4])
+#define THERE (PORT == 0 || (PORT == 1 && remote.second))
 ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)
 ANSWER(scePadEnterPressMode, 0) ANSWER(scePadSetActAlign, 0) ANSWER(scePadSetActDirect, 0)
-ANSWER(scePadGetState, FIRST ? 6 : 0)
-ANSWER(scePadInfoMode, !FIRST ? 0 : R.r[6] == 1 || R.r[6] == 2 ? analogue ? 7 : 4 : 1)
-void n_scePadSetMainMode(void) { analogue = R.r[6] != 0; R.r[2] = 1; }
+ANSWER(scePadGetState, THERE ? 6 : 0)
+ANSWER(scePadInfoMode, !THERE ? 0 : R.r[6] == 1 || R.r[6] == 2 ? analogue[PORT] ? 7 : 4 : 1)
+void n_scePadSetMainMode(void) { if (PORT < 2) analogue[PORT] = R.r[6] != 0; R.r[2] = 1; }
 void n_scePadRead(void) {
-    if (!FIRST) { R.r[2] = 0; return; }
+    if (!THERE) { R.r[2] = 0; return; }
+    u8 sticks[4] = {128, 128, 128, 128};
+    const u32 buttons = (PORT ? remote.buttons2 : remote.buttons) | mash(PORT, sticks);
     const u32 to = (u32)R.r[6];
-    if (remote.script && SCREEN) run_script();
+    if (!PORT && remote.script && SCREEN) run_script();
     // The guitar holds "left" down at all times, which is how the game knows it.
-    const u16 up = (u16)~(remote.buttons | 0x8000);
-    const u8 data[8] = {0, 0x73, (u8)(up >> 8), (u8)up, 128, 128, 128, 128};
+    const u16 up = (u16)~(buttons | 0x8000);
+    const u8 data[8] = {0, 0x73, (u8)(up >> 8), (u8)up, sticks[0], sticks[1], sticks[2], sticks[3]};
     memset(AT(to), 0, 32);
     memcpy(AT(to), data, sizeof data);
     R.r[2] = 32;
