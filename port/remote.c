@@ -7,6 +7,10 @@
 volatile struct { u32 buttons, script; char line[504]; } remote = {.buttons = 0};
 static int analogue;
 
+// The screen the game is on (TheUI, 0x473820, + 64); none until the first is up.
+// Before that a script can ask for things not made yet, which stops the game.
+#define SCREEN U32(0x473860)
+
 static void run_script(void) {
     char line[sizeof remote.line];
     memcpy(line, (const char*)remote.line, sizeof line);
@@ -47,7 +51,7 @@ void n_scePadSetMainMode(void) { analogue = R.r[6] != 0; R.r[2] = 1; }
 void n_scePadRead(void) {
     if (!FIRST) { R.r[2] = 0; return; }
     const u32 to = (u32)R.r[6];
-    if (remote.script) run_script();
+    if (remote.script && SCREEN) run_script();
     // The guitar holds "left" down at all times, which is how the game knows it.
     const u16 up = (u16)~(remote.buttons | 0x8000);
     const u8 data[8] = {0, 0x73, (u8)(up >> 8), (u8)up, 128, 128, 128, 128};

@@ -186,6 +186,13 @@ def steer(x, what):
         if w[0] == "{":
             write(at + 8, w.encode() + b"\0")
             write(at + 4, struct.pack("<I", 1))
+            for _ in range(300):  # it waits for the game's first screen
+                if not any(x.memory(at + 4, 4)):
+                    break
+                time.sleep(.1)
+            else:
+                write(at + 4, bytes(4))
+                sys.exit(f"the game did not take {w}")
         else:
             write(at, struct.pack("<I", sum(BUTTONS[b] for b in w.split("+"))))
             time.sleep(.12)
