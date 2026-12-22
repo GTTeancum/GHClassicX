@@ -223,12 +223,54 @@ static uint32_t* raster(uint32_t* p, const struct State* s) {
 }
 
 enum { MOST = 2047 };
+u32 joined_from, joined_to; // corners, for the log
+static int has(const u16* t, u16 v) { return t[0] == v || t[1] == v || t[2] == v; }
+static int left_out(const u16* t, u16 a, u16 b) { // the corner that is neither, or -1
+    if (a == b || !has(t, a) || !has(t, b)) return -1;
+    for (int i = 0; i < 3; ++i) if (t[i] != a && t[i] != b) return t[i];
+    return -1;
+}
+// Join triangles that follow each other and share an edge. Nothing is
+// reordered, and what joins them has no area, so it draws the same picture.
+// Returns the corners used, or 0 if they would be more than most.
+static u32 make_strip(u16* to, u32 most, const u16* t, u32 count) {
+    u32 n = 0;
+    for (u32 i = 0; i < count;) {
+        if (n + 8 > most) return 0;
+        const u16* now_at = t + i;
+        const u16* next = i + 3 < count ? t + i + 3 : 0;
+        const u16* after = i + 6 < count ? t + i + 6 : 0;
+        int k = 0; // the corner the next triangle does not share goes first
+        if (next) for (int c = 0; c < 3; ++c) if (left_out(next, now_at[(c + 1) % 3], now_at[(c + 2) % 3]) >= 0) { k = c; break; }
+        u16 a = now_at[k], b = now_at[(k + 1) % 3], c = now_at[(k + 2) % 3];
+        if (next && after) {
+            const int d = left_out(next, b, c);
+            if (d >= 0 && left_out(after, c, (u16)d) < 0 && left_out(after, b, (u16)d) >= 0) { const u16 x = b; b = c; c = x; }
+        }
+        if (n) { to[n] = to[n - 1]; to[n + 1] = a; n += 2; }
+        to[n++] = a; to[n++] = b; to[n++] = c;
+        for (i += 3; i < count; i += 3) {
+            if (n + 2 > most) return 0;
+            const u16 p = to[n - 2], q = to[n - 1];
+            const int d = left_out(t + i, p, q);
+            if (d < 0) break;
+            const u16* then = i + 3 < count ? t + i + 3 : 0;
+            if (then && left_out(then, q, (u16)d) < 0 && left_out(then, p, (u16)d) >= 0) to[n++] = p;
+            to[n++] = (u16)d;
+        }
+    }
+    return n;
+}
 struct Faces* gpu_faces(const u16* corner, u32 count) {
-    struct Faces* f = malloc(sizeof *f + count * 2 + 32); // copied 16 bytes at a time
+    u16* joined = malloc(count * 2);
+    const u32 most = count - count / 8, n = joined ? make_strip(joined, most, corner, count) : 0, sent = n ? n : count;
+    struct Faces* f = malloc(sizeof *f + sent * 2 + 32); // copied 16 bytes at a time
     if (!f) fail("no memory for %u corners", count);
-    *f = (struct Faces){.corners = (u16*)(((u32)(f + 1) + 15) & ~15u), .count = count, .users = 1};
-    memcpy(f->corners, corner, count * 2);
+    *f = (struct Faces){.corners = (u16*)(((u32)(f + 1) + 15) & ~15u), .count = count, .sent = sent, .strip = n != 0, .users = 1};
+    memcpy(f->corners, n ? joined : corner, sent * 2);
+    free(joined);
     for (u32 i = 0; i < count; ++i) if (corner[i] > f->most) f->most = corner[i];
+    joined_from += count; joined_to += sent;
     return f;
 }
 // Both on 16-byte boundaries. Past the caches, which have better uses.
@@ -274,11 +316,11 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
         p = push1(p, ARRAY + 36, at + 24);
         now.vertices = at;
     }
-    p = push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_TRIANGLES);
+    p = push1(p, NV097_SET_BEGIN_END, m->faces && m->faces->strip ? NV097_SET_BEGIN_END_OP_TRIANGLE_STRIP : NV097_SET_BEGIN_END_OP_TRIANGLES);
     if (m->faces) {
         pb_end(p);
         const u16* from = m->faces->corners;
-        for (u32 pairs = m->count / 2; pairs;) {
+        for (u32 pairs = m->faces->sent / 2; pairs;) {
             const u32 n = pairs > MOST - 15 ? MOST - 15 : pairs; // a multiple of 16
             p = ghx_reserve(n + 32);
             while (((u32)p & 15) != 12) *p++ = 0; // nothing, until the corners start on a boundary
@@ -289,7 +331,7 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
             pairs -= n;
         }
         p = pb_begin();
-        if (m->count & 1) p = push1(p, NV097_ARRAY_ELEMENT32, *from);
+        if (m->faces->sent & 1) p = push1(p, NV097_ARRAY_ELEMENT32, *from);
         pb_end(push1(p, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END));
         ++tally.draws;
         tally.triangles += m->count / 3;
@@ -481,8 +523,8 @@ void gpu_end(void) {
     if (tally.last_blank && blank - tally.last_blank > 1) tally.late += blank - tally.last_blank - 1;
     tally.last_blank = blank;
     if (++tally.frames == 60) {
-        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free\n", frame, tally.late,
-            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free());
+        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free, corners joined to %u%%\n", frame, tally.late,
+            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free(), joined_from ? (u32)(joined_to * 100ull / joined_from) : 0);
         tally.behind = 0;
         tally.frames = tally.late = tally.draws = tally.triangles = 0;
         tally.busy = tally.worst = 0;

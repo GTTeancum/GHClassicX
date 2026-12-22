@@ -216,7 +216,7 @@ def main(args):
                     time.sleep(.05)
                 else:  # it has stopped: is the chip idle at least?
                     # Starting over a chip that stopped half way hangs the console.
-                    x.ask("magicboot")
+                    x.ask("reboot")
                     print("restarting the console first")
                     for _ in range(40):
                         time.sleep(1.5)
@@ -253,7 +253,7 @@ def main(args):
         elif verb == "where":
             where(x)
         elif verb == "reboot":
-            print(x.ask("magicboot"))
+            print(x.ask("reboot"))
         else:
             raise SystemExit(__doc__)
 

@@ -8,8 +8,9 @@ struct Vertex { // 32 bytes, read directly by the chip
     s16 color[4]; // or the four bone weights
     float uv[2];
 };
-// Corners, three to a triangle, on a 16-byte boundary so that sending them is quick.
-struct Faces { u16* corners; u32 count, most, users; };
+// Corners on a 16-byte boundary so that sending them is quick: three to a
+// triangle, or one strip of the same triangles in the same order.
+struct Faces { u16* corners; u32 count, sent, strip, most, users; };
 struct Mesh {
     struct Block* block; // vertices
     struct Faces* faces;
