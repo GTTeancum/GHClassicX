@@ -314,14 +314,16 @@ static void times(Matrix out, const Matrix a, const Matrix b) {
     for (int r = 0; r < 4; ++r) {
         const vec v = ps2_splat(a[r][0]) * *(const m_vecu*)b[0] + ps2_splat(a[r][1]) * *(const m_vecu*)b[1] +
                       ps2_splat(a[r][2]) * *(const m_vecu*)b[2] + ps2_splat(a[r][3]) * *(const m_vecu*)b[3];
-        memcpy(m[r], &v, 16);
+        *(m_vecu*)m[r] = v;
     }
     memcpy(out, m, sizeof m);
 }
 static void read_matrix(Matrix m, u32 at) {
-    memcpy(m, AT(at), 64);
-    m[0][3] = m[1][3] = m[2][3] = 0;
-    m[3][3] = 1;
+    static const vec zero = {0}, one = {1, 1, 1, 1};
+    for (int r = 0; r < 4; ++r) {
+        const vec v = ps2_blend(*(const m_vecu*)AT(at + r * 16), r == 3 ? one : zero, 1);
+        *(m_vecu*)m[r] = v;
+    }
 }
 static void world_of(Matrix m, u32 transformable) {
     R.r[4] = (s32)transformable;
@@ -486,7 +488,11 @@ static void read_look(struct Look* m, u32 mat) {
     for (int i = 0; i < 3; ++i) { m->uv[0][i] *= su; m->uv[1][i] *= sv; }
 }
 static void rotate(float out[4][4], const Matrix w, const float m[4][4]) { // the turning part of w, then m
-    for (int r = 0; r < 3; ++r) for (int c = 0; c < 3; ++c) out[r][c] = w[r][0] * m[0][c] + w[r][1] * m[1][c] + w[r][2] * m[2][c];
+    const vec a = *(const m_vecu*)m[0], b = *(const m_vecu*)m[1], c = *(const m_vecu*)m[2];
+    for (int r = 0; r < 3; ++r) {
+        const vec v = ps2_splat(w[r][0]) * a + ps2_splat(w[r][1]) * b + ps2_splat(w[r][2]) * c;
+        *(m_vecu*)out[r] = ps2_blend(v, *(const m_vecu*)out[r], 1);
+    }
 }
 // Fill in one pass and draw. w: where lighting happens, relative to the world.
 static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look* m, const Matrix w) {
@@ -566,7 +572,13 @@ void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
         world_of(w, object);
         times(bone[b], bind, w);
     }
-    for (int b = 0; b < 4; ++b) for (int i = 0; i < 3; ++i) for (int r = 0; r < 4; ++r) c.bones[b][i][r] = bone[b][r][i];
+    for (int b = 0; b < 4; ++b) {
+        __m128 r0 = _mm_loadu_ps(bone[b][0]), r1 = _mm_loadu_ps(bone[b][1]), r2 = _mm_loadu_ps(bone[b][2]), r3 = _mm_loadu_ps(bone[b][3]);
+        _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
+        _mm_storeu_ps(c.bones[b][0], r0);
+        _mm_storeu_ps(c.bones[b][1], r1);
+        _mm_storeu_ps(c.bones[b][2], r2);
+    }
     memcpy(c.clip, camera.clip, 64);
     draw_passes(m, &c, U32(mesh + MATERIAL), count, count > 1 ? unit : bone[0]);
 }
