@@ -257,11 +257,6 @@ namespace prepare
                         }
             for (const gh1::Unoffered &u : gh1::kUnoffered)
                 add(u.guitar, u.finish.key, u.finish.outfit, u.finish.mat);
-            guitars.nodes.push_back(dtb::array(
-                {dtb::symbol(gh1::kExtra.guitar), dtb::array({dtb::symbol("type"), dtb::symbol("guitar")}),
-                 dtb::array({dtb::symbol("skins"), dtb::array({dtb::symbol(gh1::kExtra.finish.key),
-                                                               dtb::array({dtb::symbol("outfit"), dtb::symbol(gh1::kExtra.finish.outfit)}),
-                                                               dtb::array({dtb::symbol("mat"), dtb::symbol(gh1::kExtra.finish.mat)})})})}));
             const auto made = ark::held(dtb::write(guitars));
             out.push_back({"config/gen/guitars.dtb", made.size, 0u, made.read});
         }
@@ -377,6 +372,10 @@ namespace prepare
             files = library::made();
             if (at[kGh1])
                 prefix(venues, "gh1/", library::whenIn(*at[kGh1]));
+            // GH1's unused Stratocaster (gh1::kExtra): Rock Band 2's will do better.
+            const std::string unused = std::string("/") + gh1::kExtra.finish.outfit + ".";
+            for (auto *from : {&files, &venues})
+                std::erase_if(*from, [&](const library::File &f) { return f.name.find(unused) != std::string::npos; });
             // The lists last: they hold everything.
             std::map<std::string, library::File> all;
             for (auto *from : {&files, &venues, &listed})

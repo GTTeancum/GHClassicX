@@ -16,6 +16,6 @@ The user had finished many of these in an earlier version of this setup, since d
 3. Import custom songs and songs from other games (Guitar Hero, Rock Band) as a DLC playlist.
 4. Custom campaign playlists, including venues.
 5. Import custom characters. Neversoft Guitar Hero characters bring their own animations, possibly Rock Band 2 Wii characters too. Others are handled by animation retargeting: pick a donor character.
-6. Import instruments from Rock Band 2 Wii.
+6. Import instruments from Rock Band 2 Wii. GH1's unused tobacco sunburst guitar is a Stratocaster (confirmed from its model, 2026-12-22), so it is left out in favour of these.
 7. A settings file (JSON) made for each Clone Hero song the first time it's played. It takes over from the song's own song.ini and can set more: guitarist, guitar, venue and so on. It starts out with the automatic picks.
 8. Rock Band 3 and Guitar Hero World Tour custom songs, likely the better route: they should come with animation of some sort that can be planned for and translated.
