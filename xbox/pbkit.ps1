@@ -27,22 +27,51 @@ Edit-PbSource @'
 if (pb_debug_screen_active==0)
         if (pb_BackBufferbReady[pb_BackBufferNxtVBL]==1) VIDEOREG(PCRTC_START)=pb_FBAddr[pb_BackBufferIndex[pb_BackBufferNxtVBL]]&0x03FFFFFF;
 '@ 'ghx_select();'
-# Keep room for a full legal pb_begin/pb_end packet and the jump word.
+# The command ring: room for a full legal pb_begin/pb_end packet and the jump
+# word, never over anything the chip has still to read, however long it takes.
 Edit-PbSource "uint32_t *pb_begin(void)`n{" @'
+void (*ghx_stuck)(void);
+static uint32_t *ghx_free, *ghx_told; // room known to be free; how far the chip has been told to read
+static int ghx_lazy;
+static uint32_t *ghx_reading(DWORD since)
+{
+    if (ghx_stuck && KeTickCount - since > 5000) ghx_stuck();
+    return (uint32_t *)(*(volatile DWORD *)(pb_DmaUserAddr + 0x44 / 4) | 0x80000000);
+}
+static void ghx_tell(void)
+{
+    if (ghx_told != pb_Put) { pb_start(); ghx_told = pb_Put; }
+}
 uint32_t *pb_begin(void)
 {
-    if (pb_Put && pb_Tail && pb_Tail - pb_Put <= 128) {
-        pb_jump_to_head();
-        ++ghx_wraps;
+    if (pb_Put && pb_Tail && pb_Put + 136 > ghx_free) {
+        const DWORD since = KeTickCount;
+        uint32_t *at;
+        if (pb_Tail - pb_Put <= 136) {
+            ghx_tell();
+            while ((at = ghx_reading(since)) > pb_Put || at == pb_Head) {}
+            *pb_Put = 1 + ((DWORD)pb_Head & 0x0fffffff);
+            pb_Put = pb_Head;
+            ghx_tell();
+            ++ghx_wraps;
+        }
+        while ((at = ghx_reading(since)) > pb_Put && at - pb_Put <= 144) {}
+        ghx_free = at > pb_Put ? at - 8 : pb_Tail;
     }
 '@
+# Waking the chip costs several slow register accesses: do it every 4 KB, and
+# whenever something waits for it.
+Edit-PbSource "    pb_Put=pEnd;`n`n    pb_start(); //start (or continue) reading and sending data to GPU" @'
+    pb_Put=pEnd;
+    if (!ghx_lazy || pb_Put < ghx_told || pb_Put - ghx_told >= 1024) ghx_tell();
+'@
+Edit-PbSource "int pb_busy(void)`n{" "static void ghx_tell(void);`nint pb_busy(void)`n{`n    ghx_tell();"
 $process = [System.Diagnostics.ProcessStartInfo]::new()
 $process.WorkingDirectory = $root
 $process.FileName = Join-Path $Msys 'usr\bin\bash.exe'
 $process.UseShellExecute = $false
 $process.CreateNoWindow = $true
 $process.RedirectStandardInput = $true
-$process.StandardInputEncoding = [Text.UTF8Encoding]::new($false)
 $process.Environment['NXDK_DIR'] = $prefix
 $process.Environment['PATH'] = "$Msys\clang64\bin;$Msys\usr\bin;$sdk\bin;$env:PATH"
 foreach ($key in 'HOME','USERPROFILE','TEMP','TMP','TMPDIR','XDG_CACHE_HOME') { $process.Environment[$key] = $scratch }
@@ -50,10 +79,12 @@ $flags = @('--noprofile','--norc',"$prefix/bin/nxdk-cc",'-O2','-DXBOX','-Ixbox',
            "-I$prefix/lib/pbkit",'-fms-compatibility-version=19.29','-x','c')
 if ($Emit) { $flags += @('-c','-o','build/xbox/ghx_pbkit.obj') }
 else { $flags += '-fsyntax-only' }
-foreach ($arg in ($flags + '-')) { $process.ArgumentList.Add($arg) }
+# None of these arguments contain spaces or quotes.
+$process.Arguments = ($flags + '-') -join ' '
 $compiler = [System.Diagnostics.Process]::Start($process)
 try {
-    $compiler.StandardInput.Write($source)
+    $bytes = [Text.UTF8Encoding]::new($false).GetBytes($source)
+    $compiler.StandardInput.BaseStream.Write($bytes, 0, $bytes.Length)
     $compiler.StandardInput.Close()
     $compiler.WaitForExit()
     if ($compiler.ExitCode) { throw "Xbox pbkit compilation failed ($($compiler.ExitCode))." }

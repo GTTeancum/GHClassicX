@@ -166,8 +166,8 @@ def picture(x, path):
     png(path, {"width": 640, "height": 480, "pitch": 2560}, data)
 
 
-def symbol(name):
-    text = (Path(__file__).resolve().parent.parent / "build/port/xbox/gh2.map").read_text(errors="replace")
+def symbol(name):  # in the build last sent
+    text = (Path(__file__).resolve().parent.parent / "build/port/xbox/sent.map").read_text(errors="replace")
     return int(re.search(rf"_{name} +([0-9a-f]+) ", text)[1], 16)
 
 
@@ -206,6 +206,16 @@ def main(args):
             if len(args) > 2 and "\\" in args[2]:
                 x.folder(args[2].rsplit("\\", 1)[0])
             print("copied", x.put(args[1], args[2] if len(args) > 2 else Path(args[1]).name), "bytes")
+        elif verb == "settle":  # before replacing a running game: let the chip finish
+            if any('name=""' in m for m in x.rows("modules")):
+                hold = symbol("gpu_hold")
+                x.ask(f"setmem addr=0x{hold:x} data=01000000", ("404",))
+                for _ in range(40):
+                    if x.memory(hold, 4)[0] == 2:
+                        break
+                    time.sleep(.05)
+                else:
+                    sys.exit("the game does not answer; not launching over it")
         elif verb == "launch":
             print(x.ask(f'magicboot title="{inside(args[1] if len(args) > 1 else "default.xbe")}" debug'))
         elif verb == "get":

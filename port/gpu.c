@@ -114,11 +114,15 @@ void gpu_free(struct Block* b) {
 }
 void* gpu_memory(struct Block* b) { return arena + b->at; }
 
+static int same(const float* a, const float* b) { // 16 bytes
+    const u32 *x = (const u32*)a, *y = (const u32*)b;
+    return !((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]));
+}
 static void constants(unsigned first, const float (*v)[4], unsigned rows) {
     while (rows) { // only what changed
-        if (now.known[first] && !memcmp(now.k[first], v, 16)) { ++first; ++v; --rows; continue; }
+        if (now.known[first] && same(now.k[first], *v)) { ++first; ++v; --rows; continue; }
         unsigned n = 1;
-        while (n < rows && n < 28 && !(now.known[first + n] && !memcmp(now.k[first + n], v + n, 16))) ++n;
+        while (n < rows && n < 28 && !(now.known[first + n] && same(now.k[first + n], v[n]))) ++n;
         uint32_t* p = push1(pb_begin(), NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + first);
         for (unsigned i = 0; i < n; i += 4) {
             const unsigned m = n - i < 4 ? n - i : 4;
@@ -430,6 +434,8 @@ void gpu_end(void) {
         tally.busy = tally.worst = 0;
     }
 }
+extern void (*ghx_stuck)(void);
+static void stuck(void) { fail("the graphics chip stopped"); }
 void gpu_start(void) {
     pb_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8, 0);
     pb_size(1 << 20);
@@ -451,6 +457,7 @@ void gpu_start(void) {
     all->size = arena_size;
     put_free(all);
     say("graphics: %u x %u, %u KB for textures and models\n", width, height, arena_size >> 10);
+    ghx_stuck = stuck;
     GhxBuffers unused;
     ghx_begin_scanout(&unused);
     pb_show_front_screen();

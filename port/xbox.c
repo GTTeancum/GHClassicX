@@ -151,8 +151,39 @@ static void memory_left(const char* when) {
     MmQueryStatistics(&m);
     say("%s: %u KB free\n", when, (unsigned)m.AvailablePages * 4);
 }
+// --- Where the time goes: 1000 times a second, what was the game doing? ---
+enum { SAMPLES = 16384, DEEP = 4 };
+volatile u32 profiler; // set from outside to the number of samples wanted
+u32 (*samples)[DEEP]; // the interrupted code, then its callers
+static PKTHREAD game_thread;
+extern char __ImageBase[];
+static DWORD WINAPI profile(LPVOID unused) {
+    (void)unused;
+    const u32 low = (u32)__ImageBase + 0x1000, high = low + 0x939000; // the program's code
+    for (;; Sleep(profiler ? 1 : 100)) {
+        static u32 n;
+        if (!profiler) continue;
+        if (!samples && !(samples = malloc(SAMPLES * sizeof *samples))) { say("no memory to profile\n"); profiler = 0; continue; }
+        const u32 *at = game_thread->KernelStack, *end = at + 160;
+        u32* to = samples[n];
+        memset(to, 0, sizeof *samples);
+        for (; at < end && !(at[0] >= low && at[0] < high && (at[1] & 0xffff) == 8); ++at) {}
+        if (at < end) {
+            unsigned k = 0;
+            to[k++] = at[0];
+            at += 3;
+            for (end = at + 200; at < end && k < DEEP; ++at)
+                if (*at >= low + 8 && *at < high && ((u8*)*at)[-5] == 0xe8) to[k++] = *at;
+        }
+        if (++n >= profiler || n == SAMPLES) { say("profiled %u\n", n); n = 0; profiler = 0; }
+    }
+}
 void game_start(void);
-static void begin(void) { game_start(); machine_stop(0); }
+static void begin(void) {
+    game_thread = KeGetCurrentThread();
+    const HANDLE t = CreateThread(0, 16 << 10, profile, 0, 0, 0);
+    if (t) SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
+    game_start(); machine_stop(0); }
 int main(void) {
     XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
     journal = CreateFileA("D:\\port.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);

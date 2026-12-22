@@ -9,6 +9,8 @@ static volatile uint32_t ghx_head, ghx_tail, ghx_overflow, ghx_enabled;
 static volatile uint32_t ghx_before, ghx_selected, ghx_interrupt;
 static volatile uint64_t ghx_tick;
 static uint32_t ghx_wraps;
+static int ghx_lazy;
+static void ghx_tell(void);
 static volatile GhxBlank ghx_events[256];
 
 static void ghx_complete(unsigned index)
@@ -66,6 +68,7 @@ void ghx_begin_scanout(GhxBuffers* buffers)
     buffers->depthFormat = pb_DepthFmt;
     ghx_head = ghx_tail = ghx_overflow = 0;
     ghx_enabled = 1;
+    ghx_lazy = 1;
     KfLowerIrql(level);
 }
 
@@ -84,5 +87,7 @@ int ghx_next_blank(GhxBlank* out)
 int ghx_queue(uint32_t frame)
 {
     ghx_tags[pb_back_index] = frame;
-    return pb_finished();
+    const int full = pb_finished();
+    ghx_tell();
+    return full;
 }

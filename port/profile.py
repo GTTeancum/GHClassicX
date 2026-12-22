@@ -1,0 +1,47 @@
+"""Ask the Xbox what the game spends its time on: profile.py [seconds] [name to see callers of]"""
+import bisect
+import collections
+import re
+import struct
+import sys
+import time
+
+from pathlib import Path
+
+from xbox import Console, symbol
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main(seconds, about=None):
+    names = {}
+    for line in (ROOT / "build/port/whole/names.txt").read_text().splitlines():
+        a, n = line.split(None, 1)
+        names[f"_f_{a}"] = n
+    code = []
+    for m in re.finditer(r"^ 0001:\w+ +(\S+) +([0-9a-f]{16}) ", (ROOT / "build/port/xbox/sent.map").read_text(errors="replace"), re.M):
+        code.append((int(m[2], 16), names.get(m[1], m[1])))
+    code.sort()
+    starts = [a for a, _ in code]
+
+    def name(a):
+        return code[bisect.bisect_right(starts, a) - 1][1] if a else "(waiting)"
+    count = min(int(seconds * 1000), 16000)
+    with Console() as x:
+        flag = symbol("profiler")
+        x.ask(f"setmem addr=0x{flag:x} data={struct.pack('<I', count).hex()}")
+        while any(x.memory(flag, 4)):
+            time.sleep(.2)
+        at, = struct.unpack("<I", x.memory(symbol("samples"), 4))
+        data = x.memory(at, count * 16)
+    rows = [[name(a) for a in struct.unpack_from("<4I", data, i * 16)] for i in range(count)]
+    own, under = collections.Counter(r[0] for r in rows), collections.Counter(n for r in rows for n in set(r))
+    for n, c in own.most_common(45):
+        print(f"{c * 100 / count:5.1f}%  {under[n] * 100 / count:5.1f}% near  {n[:90]}")
+    if about:
+        print()
+        for n, c in collections.Counter(tuple(r[1:]) for r in rows if about in r[0]).most_common(12):
+            print(f"{c * 100 / count:5.1f}%  {' < '.join(v[:40] for v in n)}")
+
+
+main(float(sys.argv[1]) if len(sys.argv) > 1 else 8, *sys.argv[2:3])
