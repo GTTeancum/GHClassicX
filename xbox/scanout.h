@@ -16,6 +16,7 @@ void ghx_begin_scanout(GhxBuffers* buffers);
 void ghx_end_scanout(void);
 int ghx_next_blank(GhxBlank* event);
 int ghx_queue(uint32_t frame);
+void ghx_wait_blank(void); // until a refresh since the last call has begun
 uint32_t ghx_wrap_count(void);
 #ifdef __cplusplus
 }

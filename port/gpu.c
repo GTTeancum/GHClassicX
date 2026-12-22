@@ -25,7 +25,7 @@ static unsigned program_room;
 static struct Image* target;
 static u32 width = 640, height = 480;
 static u64 frame_began;
-static struct { u32 frames, late, draws, triangles, last_blank, behind; u64 busy, worst; } tally;
+static struct { u32 frames, late, draws, triangles, disorder, behind; u64 busy, worst; } tally;
 volatile u32 gpu_shown, gpu_hold; // for taking a picture from outside: 1 asks, 2 means it stands still, 0 goes on
 
 // --- Memory the chip reads: one physical block, handed out in pieces ---
@@ -223,7 +223,6 @@ static uint32_t* raster(uint32_t* p, const struct State* s) {
 }
 
 enum { MOST = 2047 };
-u32 joined_from, joined_to; // corners, for the log
 static int has(const u16* t, u16 v) { return t[0] == v || t[1] == v || t[2] == v; }
 static int left_out(const u16* t, u16 a, u16 b) { // the corner that is neither, or -1
     if (a == b || !has(t, a) || !has(t, b)) return -1;
@@ -270,7 +269,6 @@ struct Faces* gpu_faces(const u16* corner, u32 count) {
     memcpy(f->corners, n ? joined : corner, sent * 2);
     free(joined);
     for (u32 i = 0; i < count; ++i) if (corner[i] > f->most) f->most = corner[i];
-    joined_from += count; joined_to += sent;
     return f;
 }
 // Both on 16-byte boundaries. Past the caches, which have better uses.
@@ -435,7 +433,9 @@ static u64 shown_at[16];
 u32 gpu_finished(void) { return last_shown; }
 u64 gpu_shown_at(u32 picture) { return shown_at[picture % 16]; }
 static void watch_screen(void) { // which picture each refresh of the screen began with
-    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (b.selected) {
+    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (!b.selected) ++tally.late;
+    else {
+        if (last_shown && b.frame != last_shown + 1) ++tally.disorder;
         shown_at[b.frame % 16] = b.tick;
         last_shown = b.frame;
     }
@@ -466,10 +466,33 @@ static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
     gpu_target(0);
 }
 
+static u64 frame_queued;
+static struct { u64 game, game_worst, queue; } spent;
+static void stuck(void);
+// Of three pictures, the one to draw next is on the screen until the one after
+// it is. Drawing sooner would show it being wiped and drawn.
+static void wait_for_room(void) {
+    const u64 began = machine_ticks();
+    watch_screen();
+    for (int n = 0; (s32)(frame - 2 - last_shown) > 0; ++n) {
+        if (n > 600) stuck();
+        pb_busy(); // tells the chip of all there is
+        ghx_wait_blank();
+        watch_screen();
+    }
+    spent.queue += machine_ticks() - began;
+}
 void gpu_begin(const float color[4]) {
     frame_began = machine_ticks();
+    if (frame_queued) {
+        const u64 t = frame_began - frame_queued;
+        spent.game += t;
+        if (t > spent.game_worst) spent.game_worst = t;
+    }
     tally.behind += pb_busy() != 0;
     ++frame;
+    wait_for_room();
+    frame_began = machine_ticks();
     release_waiting(frame % LAG);
     memset(&now, 0, sizeof now);
     now.program = -1;
@@ -511,7 +534,10 @@ void gpu_end(void) {
     tally.busy += took;
     if (took > tally.worst) tally.worst = took;
     gpu_shown = MmGetPhysicalAddress(pb_back_buffer());
+    const u64 before = machine_ticks();
     while (ghx_queue(frame)) pb_wait_for_vbl();
+    frame_queued = machine_ticks();
+    spent.queue += frame_queued - before;
     watch_screen();
     if (gpu_hold == 1) {
         while (pb_busy()) {}
@@ -519,12 +545,11 @@ void gpu_end(void) {
         for (int i = 0; gpu_hold == 2 && i < 500; ++i) Sleep(10);
         gpu_hold = 0;
     }
-    const u32 blank = pb_get_vbl_counter();
-    if (tally.last_blank && blank - tally.last_blank > 1) tally.late += blank - tally.last_blank - 1;
-    tally.last_blank = blank;
     if (++tally.frames == 60) {
-        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free, corners joined to %u%%\n", frame, tally.late,
-            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free(), joined_from ? (u32)(joined_to * 100ull / joined_from) : 0);
+        say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free; between pictures %u us, worst %u; waiting to show %u us, out of order %u\n", frame, tally.late,
+            (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free(),
+            (u32)(spent.game / 60 * 1000 / 294912), (u32)(spent.game_worst * 1000 / 294912), (u32)(spent.queue / 60 * 1000 / 294912), tally.disorder);
+        memset(&spent, 0, sizeof spent);
         tally.behind = 0;
         tally.frames = tally.late = tally.draws = tally.triangles = 0;
         tally.busy = tally.worst = 0;

@@ -12,6 +12,7 @@ static uint32_t ghx_wraps;
 static int ghx_lazy;
 static void ghx_tell(void);
 static volatile GhxBlank ghx_events[256];
+static KEVENT ghx_blanked; // stays set until waited for, so no refresh is missed
 
 static void ghx_complete(unsigned index)
 {
@@ -52,6 +53,7 @@ static int ghx_observe(int next)
             b->completed = swap ? ghx_done[selected - 1] : 0;
             ++ghx_head;
         }
+        KeSetEvent(&ghx_blanked, 0, FALSE);
     }
     ghx_interrupt = ghx_selected = 0;
     return swap;
@@ -59,6 +61,7 @@ static int ghx_observe(int next)
 
 void ghx_begin_scanout(GhxBuffers* buffers)
 {
+    KeInitializeEvent(&ghx_blanked, SynchronizationEvent, FALSE);
     const KIRQL level = KeRaiseIrqlToDpcLevel();
     buffers->front = pb_FBAddr[0] & 0x03ffffff;
     buffers->depthPitch = pb_DepthStencilPitch;
@@ -82,6 +85,11 @@ int ghx_next_blank(GhxBlank* out)
     *out = ghx_events[ghx_tail & 255];
     ++ghx_tail;
     return 1;
+}
+
+void ghx_wait_blank(void)
+{
+    KeWaitForSingleObject(&ghx_blanked, Executive, KernelMode, FALSE, NULL);
 }
 
 int ghx_queue(uint32_t frame)
