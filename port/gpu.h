@@ -17,6 +17,7 @@ struct Mesh {
     const u16* indices; // without faces: sent with the drawing
     u32 vertices, count; // count: indices, three to a triangle
     u32 users;
+    u8 solid; // no corner has a see-through colour
 };
 struct Image {
     struct Block* block;

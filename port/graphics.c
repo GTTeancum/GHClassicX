@@ -63,10 +63,12 @@ static struct Mesh* new_mesh(u32 vertices) {
 static void write_vertices(struct Mesh* m, u32 at) {
     if (!m->block) return;
     struct Vertex* to = gpu_memory(m->block);
+    m->solid = 1;
     for (u32 i = 0; i < m->vertices; ++i, at += 64) {
         const float *f = (const float*)AT(at);
         struct Vertex v = {.position = {f[0], f[1], f[2]}, .normal = pack_normal(f + 4), .uv = {f[12], f[13]}};
         for (int c = 0; c < 4; ++c) v.color[c] = whole(f[8 + c]);
+        if (v.color[3] != 32767) m->solid = 0;
         to[i] = v;
     }
 }
@@ -83,6 +85,7 @@ void n_Sync__6PsMeshi(void) {
         if (verts) write_vertices(m, from);
         else { // only the faces are new
             m->vertices = old->vertices;
+            m->solid = old->solid;
             if (old->users == 1) { m->block = old->block; old->block = 0; }
             else if (old->block && (m->block = gpu_allocate(old->vertices * sizeof(struct Vertex))))
                 memcpy(gpu_memory(m->block), gpu_memory(old->block), old->vertices * sizeof(struct Vertex));

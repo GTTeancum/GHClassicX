@@ -311,13 +311,16 @@ struct Note { u32 size, shown, count, vertices, format, on; struct State state; 
 void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
     if (!m || !m->block || !m->count) return;
     struct State solid;
-    if (!(gpu_trial & 4) && (s->blend == 3 || s->cut) && !s->highlight && c->mode[0] == 0 && c->tint[3] >= 1 && (!s->image || s->image->solid)) {
+    if (!(gpu_trial & 4) && (s->blend == 3 || s->cut) && !s->highlight && (c->mode[0] == 0 ? c->tint[3] >= 1 : s->bones || m->solid) && (!s->image || s->image->solid)) {
         // Nothing shows through: the same picture without reading the screen back.
         solid = *s;
         solid.cut = 0;
         if (solid.blend == 3) solid.blend = 1;
         s = &solid;
     }
+    if ((gpu_trial & 1024 && !target && s->blend == 1 && !s->cut) || (gpu_trial & 2048 && !target && s->blend == 3) ||
+        (gpu_trial & 4096 && !target && (s->blend == 2 || s->blend >= 4)) || (gpu_trial & 8192 && target) ||
+        (gpu_trial & 16384 && s->image && s->image->linear)) return;
     if (gpu_trial >> 16 && tally.draws - drawn_before >= gpu_trial >> 16) return;
     if (gpu_trial & 512) {
         struct Note* n = &gpu_notes[(tally.draws - drawn_before) & 1023];
@@ -477,8 +480,9 @@ u32 gpu_finished(void) { return last_shown; }
 u64 gpu_shown_at(u32 picture) { return shown_at[picture % 16]; }
 static u64 began_at[16];
 struct Times { u32 frame, game, wait, draw, draws, triangles, chip, place; } gpu_times[256]; // each of the last pictures, in us; port/times.py reads them
+static u32 late_at; // the picture that stood too long
 static void watch_screen(void) { // which picture each refresh of the screen began with
-    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (!b.selected) ++tally.late;
+    for (GhxBlank b; ghx_next_blank(&b) > 0;) if (!b.selected) { ++tally.late; late_at = last_shown; }
     else {
         if (last_shown && b.frame != last_shown + 1) ++tally.disorder;
         shown_at[b.frame % 16] = b.tick;
@@ -610,6 +614,13 @@ void gpu_end(void) {
         gpu_hold = 2;
         for (int i = 0; gpu_hold == 2 && i < 500; ++i) Sleep(10);
         gpu_hold = 0;
+    }
+    if (late_at && frame == late_at + 6) {
+        for (u32 i = late_at - 2; i <= frame - 3; ++i) {
+            const struct Times* t = &gpu_times[i % 256];
+            say("  round a late one: picture %u game %u wait %u draw %u draws %u chip %u\n", i, t->game, t->wait, t->draw, t->draws, t->chip);
+        }
+        late_at = 0;
     }
     if (++tally.frames == 60) {
         say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free; between pictures %u us, worst %u; waiting to show %u us, out of order %u\n", frame, tally.late,
