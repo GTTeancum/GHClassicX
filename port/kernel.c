@@ -331,7 +331,7 @@ void n_CtlClientPoll__Fv(void) {
 // The game runs its song clock by itself and only sets it right when it is a
 // tenth of a second out. The sound here is heard a little after it is made, and
 // so are pictures seen: this far ahead of the sound, the notes arrive with it.
-enum { CLOCK_AHEAD = 33, CLOCK_SLACK = 8 };
+enum { CLOCK_AHEAD = 42, CLOCK_SLACK = 8 };
 struct Clock song_clock;
 void n_Poll__8StreamEE(void) {
     const u32 self = A0, sp = R.sp;
