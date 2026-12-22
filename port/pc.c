@@ -1,0 +1,107 @@
+// Runs GH2's code on this PC without a screen, to find faults quickly.
+#include "runtime.h"
+#include <windows.h>
+#include <dbghelp.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+unsigned char* ps2_base;
+static LARGE_INTEGER began, rate;
+static HANDLE handles[32];
+static u64 deadline;
+static unsigned frames;
+
+const char* function_name(u32 a) {
+    static char text[200];
+    static char* all;
+    if (!all) {
+        FILE* f = fopen("build/port/gen/names.txt", "rb");
+        all = calloc(1, 4 << 20);
+        fread(all, 1, (4 << 20) - 1, f);
+        fclose(f);
+    }
+    char key[12];
+    sprintf(key, "%08x ", a);
+    char* p = strstr(all, key);
+    if (!p) return key[0] ? "?" : "";
+    sscanf(p + 9, "%190[^\r\n]", text);
+    return text;
+}
+void machine_print(const char* text, unsigned n) { fwrite(text, 1, n, stdout); }
+static void trace(CONTEXT c) {
+    // Walk the native stack and name each translated function on it.
+    for (int n = 0; n < 40 && c.Rip; ++n) {
+        DWORD64 image;
+        const DWORD64 at = c.Rip;
+        PRUNTIME_FUNCTION f = RtlLookupFunctionEntry(at, &image, 0);
+        if (!f) break;
+        const DWORD64 start = image + f->BeginAddress;
+        for (unsigned i = 0; i < ps2_entry_count; ++i)
+            if ((DWORD64)ps2_entries[i].code == start) { printf("  %08x %s\n", ps2_entries[i].address, function_name(ps2_entries[i].address)); break; }
+        void* data; DWORD64 frame;
+        RtlVirtualUnwind(0, image, at, f, &c, &data, &frame, 0);
+    }
+}
+void machine_stop(int code) {
+    CONTEXT c;
+    RtlCaptureContext(&c);
+    if (code) trace(c);
+    printf("%u frames waited\n", frames);
+    fflush(stdout);
+    ExitProcess(code);
+}
+static LONG CALLBACK fault(EXCEPTION_POINTERS* e) {
+    if (e->ExceptionRecord->ExceptionCode < 0xc0000000) return EXCEPTION_CONTINUE_SEARCH;
+    printf("FAULT %08lx at game address %llx\n", e->ExceptionRecord->ExceptionCode,
+           e->ExceptionRecord->NumberParameters > 1 ? (u64)e->ExceptionRecord->ExceptionInformation[1] - (u64)ps2_base : 0);
+    trace(*e->ContextRecord);
+    fflush(stdout);
+    ExitProcess(2);
+}
+u64 machine_ticks(void) {
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    const u64 now = (u64)((double)(t.QuadPart - began.QuadPart) * 294912000.0 / rate.QuadPart);
+    if (deadline && now > deadline) { deadline = 0; say("time limit reached\n"); machine_stop(3); }
+    return now;
+}
+void machine_wait_frame(void) { ++frames; }
+int machine_open(const char* name, u64* size) {
+    char path[300];
+    snprintf(path, sizeof path, "build/port/disc/%s", name);
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    GetFileSizeEx(h, (LARGE_INTEGER*)size);
+    for (int i = 0; i < 32; ++i) if (!handles[i]) { handles[i] = h; return i; }
+    CloseHandle(h);
+    return -1;
+}
+int machine_read(int f, u64 at, void* to, unsigned size) {
+    OVERLAPPED o = {.Offset = (DWORD)at, .OffsetHigh = (DWORD)(at >> 32)};
+    DWORD got = 0;
+    return ReadFile(handles[f], to, size, &got, &o) ? (int)got : -1;
+}
+void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
+static void CALLBACK begin(void* entry) { ((void (*)(void))entry)(); }
+void* machine_thread(void (*entry)(void)) { return CreateFiber(1 << 20, begin, entry); }
+void machine_switch(void* t) { SwitchToFiber(t); }
+void* machine_current(void) { return GetCurrentFiber(); }
+void machine_float_mode(void) { _mm_setcsr(0x1f80 | 0x6000 | 0x8000); }
+
+void game_start(void);
+int main(int argc, char** argv) {
+    setvbuf(stdout, 0, _IOFBF, 1 << 16);
+    QueryPerformanceFrequency(&rate);
+    QueryPerformanceCounter(&began);
+    deadline = 294912000ull * (argc > 1 ? atoi(argv[1]) : 20);
+    ps2_base = VirtualAlloc(0, 1ull << 32, MEM_RESERVE, PAGE_READWRITE);
+    VirtualAlloc(ps2_base, MEMORY_SIZE, MEM_COMMIT, PAGE_READWRITE);
+    VirtualAlloc(ps2_base + 0x70000000, 0x4000, MEM_COMMIT, PAGE_READWRITE);
+    FILE* f = fopen("build/port/image.bin", "rb");
+    fread(ps2_base + 0x100000, 1, MEMORY_SIZE - 0x100000, f);
+    fclose(f);
+    AddVectoredExceptionHandler(1, fault);
+    ConvertThreadToFiber(0);
+    game_start();
+    machine_stop(0);
+}

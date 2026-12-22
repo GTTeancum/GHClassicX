@@ -1,0 +1,31 @@
+// What the machine underneath provides to GH2's code.
+#pragma once
+#include "ps2.h"
+
+// The PS2 kernel owns everything below 1 MB and the game never touches it.
+// This is the only place that hands any of it out.
+enum {
+    KERNEL_ARGUMENT = 0x80000, // the program's own name, 64 bytes
+    MEMORY_SIZE = 32 << 20,
+    STACK_SIZE = 0x80000,      // what the original start-up code asks for
+    HEAP_START = 0x5374b4,     // end of the program, from the same code
+    HEAP_END = MEMORY_SIZE - STACK_SIZE,
+};
+
+void say(const char* format, ...);
+_Noreturn void fail(const char* format, ...);
+const char* function_name(u32 address);
+
+// One per machine: pc.c and xbox.c.
+void machine_start(void);
+void machine_print(const char* text, unsigned size);
+_Noreturn void machine_stop(int code);
+u64 machine_ticks(void); // 294.912 MHz
+void machine_wait_frame(void);
+int machine_open(const char* name, u64* size);
+int machine_read(int file, u64 at, void* to, unsigned size);
+void machine_close(int file);
+void* machine_thread(void (*entry)(void));
+void machine_switch(void* thread);
+void* machine_current(void);
+void machine_float_mode(void);

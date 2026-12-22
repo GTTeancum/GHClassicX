@@ -1,0 +1,347 @@
+// The PS2 kernel, disc and peripheral calls GH2 makes, answered natively.
+#include "runtime.h"
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+struct Registers R;
+#define A0 ((u32)R.r[4])
+#define A1 ((u32)R.r[5])
+#define A2 ((u32)R.r[6])
+#define A3 ((u32)R.r[7])
+#define GIVE(v) (R.r[2] = (s32)(v))
+#define TEXT(a) ((char*)AT(a))
+
+void say(const char* format, ...) {
+    char text[512];
+    va_list v;
+    va_start(v, format);
+    int n = vsnprintf(text, sizeof text, format, v);
+    va_end(v);
+    if (n > (int)sizeof text - 1) n = sizeof text - 1;
+    if (n > 0) machine_print(text, n);
+}
+void fail(const char* format, ...) {
+    char text[512];
+    va_list v;
+    va_start(v, format);
+    vsnprintf(text, sizeof text, format, v);
+    va_end(v);
+    say("STOPPED: %s\n", text);
+    machine_stop(1);
+}
+
+// --- Finding functions by address ---
+enum { CODE = 0x100000, CODE_END = 0x3d9000 };
+static uint16_t* where; // one slot per 8 bytes of code
+void functions_start(void) {
+    where = calloc((CODE_END - CODE) >> 3, 2);
+    if (!where) fail("no memory for the function index");
+    for (unsigned i = 0; i < ps2_entry_count; ++i)
+        if (!(ps2_entries[i].address & 7)) where[(ps2_entries[i].address - CODE) >> 3] = i + 1;
+}
+void ps2_call(u32 a) {
+    const u32 slot = (a - CODE) >> 3;
+    if (__builtin_expect(slot < (CODE_END - CODE) >> 3 && !(a & 7) && where[slot], 1)) {
+        ps2_entries[where[slot] - 1].code();
+        return;
+    }
+    for (unsigned i = 0; i < ps2_entry_count; ++i)
+        if (ps2_entries[i].address == a) { ps2_entries[i].code(); return; }
+    fail("call to %08x, which is not a function", a);
+}
+void ps2_trap(u32 a) { fail("jump out of a function at %08x", a); }
+void ps2_missing(u32 a) { fail("%08x still needs a replacement", a); }
+void ps2_break(void) { fail("the game hit one of its own stop checks"); }
+u32 ps2_count(void) { return (u32)machine_ticks(); }
+
+// --- Threads ---
+// The PS2 always runs the most important ready thread and only changes when
+// one waits or wakes a more important one. Doing exactly that needs no timer.
+enum { THREADS = 16, SEMAPHORES = 64 };
+struct Thread { u32 entry, argument, stack, priority, saved_sp; void* native; int used, ready, waiting; };
+static struct Thread threads[THREADS] = {[1] = {.priority = 1, .used = 1, .ready = 1}};
+static int current = 1;
+static struct { int used, count, maximum; } semaphores[SEMAPHORES];
+
+static void run(int next) {
+    if (next == current) return;
+    static struct Registers saved[THREADS];
+    const int self = current;
+    saved[self] = R;
+    threads[self].native = machine_current();
+    current = next;
+    R = saved[next];
+    if (!threads[next].stack && next != 1) fail("thread %d has no stack", next);
+    machine_switch(threads[next].native);
+    R = saved[self]; // resumed
+    machine_float_mode();
+}
+static void schedule(int must) {
+    int best = must ? 0 : current;
+    for (int i = 1; i < THREADS; ++i)
+        if (threads[i].used && threads[i].ready && i != current && (!best || threads[i].priority < threads[best].priority)) best = i;
+    if (!best) fail("every thread is waiting");
+    // A resumed thread's registers are put back after its own switch.
+    run(best);
+}
+static void thread_main(void) {
+    struct Thread* t = &threads[current];
+    machine_float_mode();
+    memset(&R, 0, sizeof R);
+    R.sp = t->stack;
+    R.r[4] = (s32)t->argument;
+    ps2_call(t->entry);
+    t->ready = t->used = 0;
+    schedule(1);
+    fail("a finished thread was resumed");
+}
+void n_CreateThread(void) {
+    for (int i = 2; i < THREADS; ++i) {
+        if (threads[i].used) continue;
+        threads[i] = (struct Thread){.entry = U32(A0 + 4), .stack = (U32(A0 + 8) + U32(A0 + 12) - 32) & ~15u, .priority = U32(A0 + 20), .used = 1};
+        say("thread %d: %s, priority %u\n", i, function_name(threads[i].entry), threads[i].priority);
+        GIVE(i);
+        return;
+    }
+    GIVE(-1);
+}
+void n_StartThread(void) {
+    const u32 id = A0;
+    if (id < 2 || id >= THREADS || !threads[id].used) { GIVE(-1); return; }
+    threads[id].argument = A1;
+    threads[id].native = machine_thread(thread_main);
+    threads[id].ready = 1;
+    GIVE(id);
+    if (threads[id].priority < threads[current].priority) run(id);
+}
+void n_DeleteThread(void) { if (A0 > 1 && A0 < THREADS) threads[A0].used = 0; GIVE(A0); }
+void n_TerminateThread(void) { if (A0 > 1 && A0 < THREADS) threads[A0].ready = 0; GIVE(A0); }
+void n_ChangeThreadPriority(void) {
+    if (!A0 || A0 >= THREADS) { GIVE(-1); return; }
+    const u32 old = threads[A0].priority;
+    threads[A0].priority = A1;
+    GIVE(old);
+    schedule(0);
+}
+void n_GetThreadId(void) { GIVE(current); }
+void n_SleepThread(void) { threads[current].ready = 0; GIVE(current); schedule(1); }
+void n_CreateSema(void) {
+    for (int i = 1; i < SEMAPHORES; ++i) {
+        if (semaphores[i].used) continue;
+        semaphores[i].used = 1;
+        semaphores[i].maximum = S32(A0 + 4);
+        semaphores[i].count = S32(A0 + 8);
+        GIVE(i);
+        return;
+    }
+    GIVE(-1);
+}
+void n_DeleteSema(void) { if (A0 < SEMAPHORES) semaphores[A0].used = 0; GIVE(A0); }
+void n_SignalSema(void) {
+    const u32 id = A0;
+    if (id >= SEMAPHORES || !semaphores[id].used) { GIVE(-1); return; }
+    GIVE(id);
+    for (int i = 1; i < THREADS; ++i) {
+        if (!threads[i].used || threads[i].waiting != (int)id) continue;
+        threads[i].waiting = 0;
+        threads[i].ready = 1;
+        schedule(0);
+        return;
+    }
+    if (semaphores[id].count < semaphores[id].maximum) ++semaphores[id].count;
+}
+void n_WaitSema(void) {
+    const u32 id = A0;
+    if (id >= SEMAPHORES || !semaphores[id].used) { GIVE(-1); return; }
+    GIVE(id);
+    if (semaphores[id].count > 0) { --semaphores[id].count; return; }
+    threads[current].waiting = id;
+    threads[current].ready = 0;
+    schedule(1);
+}
+
+// --- Memory and console output ---
+void n_sbrk(void) {
+    static u32 top = HEAP_START;
+    const s32 more = (s32)A0;
+    if (more > 0 ? (u32)more > HEAP_END - top : (u32)-more > top - HEAP_START) { GIVE(-1); return; }
+    GIVE(top);
+    top += more;
+}
+void n_write(void) { machine_print(TEXT(A1), A2); GIVE(A2); }
+void n_read(void) { GIVE(0); }
+void n_close(void) { GIVE(0); }
+void n_lseek(void) { GIVE(0); }
+void n_fstat(void) { S32(A1 + 4) = 0x2000; GIVE(0); } // a character device
+void n_Exit(void) { say("the game ended with %d\n", (s32)A0); machine_stop(0); }
+void n_FlushCache(void) {}
+void n_SyncDCache(void) {}
+void n_DIntr(void) { GIVE(1); }
+void n_EIntr(void) { GIVE(1); }
+void n_AddDmacHandler(void) { GIVE(1); }
+void n_AddDmacHandler2(void) { GIVE(1); }
+void n_RemoveDmacHandler(void) { GIVE(0); }
+void n_EnableDmac(void) { GIVE(1); }
+void n_DisableDmac(void) { GIVE(1); }
+
+// --- Files, always the disc's own ---
+enum { FILES = 16 };
+static struct { int native; u64 at, size; int used; } files[FILES];
+static int disc_open(const char* name, u64* size) {
+    const char* p = strchr(name, ':');
+    if (p) name = p + 1;
+    while (*name == '\\' || *name == '/') ++name;
+    char clean[128];
+    unsigned n = 0;
+    for (; *name && *name != ';' && n < sizeof clean - 1; ++name) clean[n++] = *name == '/' ? '\\' : *name >= 'a' && *name <= 'z' ? *name - 32 : *name;
+    clean[n] = 0;
+    return machine_open(clean, size);
+}
+void n_sceOpen(void) {
+    for (int i = 0; i < FILES; ++i) {
+        if (files[i].used) continue;
+        files[i].native = disc_open(TEXT(A0), &files[i].size);
+        say("open %s: %s\n", TEXT(A0), files[i].native < 0 ? "not found" : "ok");
+        if (files[i].native < 0) { GIVE(-2); return; }
+        files[i].used = 1;
+        files[i].at = 0;
+        GIVE(i);
+        return;
+    }
+    GIVE(-24);
+}
+#define FILE_OR_FAIL if (A0 >= FILES || !files[A0].used) { GIVE(-9); return; }
+void n_sceClose(void) { FILE_OR_FAIL machine_close(files[A0].native); files[A0].used = 0; GIVE(0); }
+static s64 seek(u32 f, s64 to, u32 from) {
+    files[f].at = (from == 1 ? files[f].at : from == 2 ? files[f].size : 0) + to;
+    return files[f].at;
+}
+void n_sceLseek(void) { FILE_OR_FAIL GIVE(seek(A0, (s32)A1, A2)); }
+void n_sceLseek64(void) { FILE_OR_FAIL R.r[2] = seek(A0, R.r[5], A2); }
+void n_sceRead(void) {
+    FILE_OR_FAIL
+    u64 n = files[A0].at < files[A0].size ? files[A0].size - files[A0].at : 0;
+    if (n > A2) n = A2;
+    if (A1 < CODE || A1 + n > MEMORY_SIZE) fail("read of %u bytes to %08x", (unsigned)n, A1);
+    const int got = machine_read(files[A0].native, files[A0].at, AT(A1), (unsigned)n);
+    if (got < 0) { GIVE(-5); return; }
+    files[A0].at += got;
+    GIVE(got);
+}
+void n_sceWrite(void) { GIVE(-13); }
+void n_sceIoctl(void) { if (A1 == 1) S32(A2) = 0; GIVE(0); } // 1: still busy?
+void n_sceMkdir(void) { GIVE(-13); }
+void n_sceGetstat(void) {
+    u64 size;
+    const int file = disc_open(TEXT(A0), &size);
+    if (file < 0) { GIVE(-2); return; }
+    machine_close(file);
+    memset(AT(A1), 0, 64);
+    U32(A1) = 0x2000; // an ordinary file
+    U32(A1 + 8) = (u32)size;
+    U32(A1 + 36) = (u32)(size >> 32);
+    GIVE(0);
+}
+void n_sceFsReset(void) { GIVE(0); }
+
+// --- Disc drive ---
+void n_sceCdInit(void) { GIVE(1); }
+void n_sceCdGetDiskType(void) { GIVE(20); } // PS2 DVD
+void n_sceCdMmode(void) { GIVE(1); }
+void n_sceCdGetError(void) { GIVE(0); }
+void n_sceCdSync(void) { GIVE(0); }
+void n_sceCdReadClock(void) {
+    static const unsigned char noon[8] = {0, 0, 0, 0x12, 0, 0x07, 0x11, 0x06};
+    memcpy(AT(A0), noon, 8);
+    GIVE(1);
+}
+#define TODO(name) void n_##name(void) { fail(#name " is not written yet"); }
+// GH2 reads its archive by disc sector. Each file gets its own range of them.
+enum { SECTOR = 2048, RANGE = 1 << 21, ON_DISC = 8 };
+static struct { char name[64]; int native; u64 size; } on_disc[ON_DISC];
+void n_sceCdSearchFile(void) {
+    const char* name = TEXT(A1);
+    for (int i = 0; i < ON_DISC; ++i) {
+        if (!on_disc[i].name[0]) {
+            u64 size;
+            const int file = disc_open(name, &size);
+            say("locate %s: %s\n", name, file < 0 ? "not found" : "ok");
+            if (file < 0) break;
+            snprintf(on_disc[i].name, sizeof on_disc[i].name, "%s", name);
+            on_disc[i].native = file;
+            on_disc[i].size = size;
+        }
+        if (strcmp(on_disc[i].name, name)) continue;
+        memset(AT(A0), 0, 32);
+        U32(A0) = (i + 1) * RANGE;
+        U32(A0 + 4) = (u32)on_disc[i].size;
+        GIVE(1);
+        return;
+    }
+    GIVE(0);
+}
+void n_sceCdRead(void) {
+    const u32 file = A0 / RANGE - 1, bytes = A1 * SECTOR;
+    if (file >= ON_DISC || !on_disc[file].name[0] || A2 < CODE || A2 + bytes > MEMORY_SIZE)
+        fail("disc read of sector %08x, %u bytes to %08x", A0, bytes, A2);
+    const int got = machine_read(on_disc[file].native, (u64)(A0 % RANGE) * SECTOR, AT(A2), bytes);
+    if (got < 0) fail("the archive could not be read");
+    memset(AT(A2) + got, 0, bytes - got); // past the end of the file
+    GIVE(1);
+}
+TODO(sceCdStInit) TODO(sceCdStStart) TODO(sceCdStRead) TODO(sceCdStStop)
+
+// --- The second processor, which this machine does not have ---
+#define ANSWER(name, v) void n_##name(void) { GIVE(v); }
+ANSWER(sceSifInitRpc, 0) ANSWER(sceSifInitIopHeap, 0) ANSWER(sceSifSyncIop, 1) ANSWER(sceSifRebootIop, 1)
+ANSWER(sceSifLoadModule, 1) ANSWER(sceSifFreeIopHeap, 0) ANSWER(sceSifCallRpc, 0) ANSWER(sceSifCheckStatRpc, 0)
+ANSWER(sceSifSetRpcQueue, 0) ANSWER(sceSifRegisterRpc, 0) ANSWER(sceSifDmaStat, -1) ANSWER(sceSifSetDma, 1)
+TODO(sceSifAllocIopHeap)
+void n_sceSifBindRpc(void) { S32(A0 + 36) = 1; GIVE(0); }
+void n_sceSifRpcLoop(void) { for (;;) n_SleepThread(); }
+ANSWER(sceSdRemote, 0) ANSWER(sceSdRemoteInit, 0)
+
+// --- Controllers, keyboard, memory cards: nothing plugged in yet ---
+ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadRead, 0) ANSWER(scePadGetState, 0)
+ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoMode, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)
+ANSWER(scePadEnterPressMode, 0) ANSWER(scePadSetMainMode, 0) ANSWER(scePadSetActAlign, 0) ANSWER(scePadSetActDirect, 0)
+ANSWER(sceMtapInit, 1) ANSWER(sceMtapPortOpen, 0) ANSWER(sceMtapPortClose, 0) ANSWER(sceMtapGetConnection, 0)
+ANSWER(sceUsbKbInit, -1) ANSWER(sceUsbKbEnd, 0) ANSWER(sceUsbKbGetInfo, -1) ANSWER(sceUsbKbRead, -1) ANSWER(sceUsbKbSync, 0)
+ANSWER(sceUsbKbSetLEDMode, 0) ANSWER(sceUsbKbSetRepeat, 0) ANSWER(sceUsbKbSetCodeType, 0)
+ANSWER(sceUsbKbSetArrangement, 0) ANSWER(sceUsbKbSetReadMode, 0) ANSWER(sceUsbKbClearRbuf, 0)
+ANSWER(sceMcInit, 0) ANSWER(sceMcEnd, 0) ANSWER(sceMcOpen, -10) ANSWER(sceMcMkdir, -10) ANSWER(sceMcClose, -10)
+ANSWER(sceMcRead, -10) ANSWER(sceMcWrite, -10) ANSWER(sceMcSync, -1) ANSWER(sceMcGetInfo, -10) ANSWER(sceMcGetDir, -10)
+ANSWER(sceMcFormat, -10) ANSWER(sceMcDelete, -10)
+
+ANSWER(sceScfGetSummerTime, 0) ANSWER(sceScfGetLocalTimefromRTC, 0) ANSWER(sceScfGetLanguage, 1) ANSWER(sceScfSetT10kConfig, 0)
+
+// --- Screen hardware: replaced by the renderer in the next stage ---
+ANSWER(sceGsResetPath, 0) ANSWER(sceGsResetGraph, 0) ANSWER(sceGsSyncPath, 0) ANSWER(sceGsSyncVCallback, 0)
+ANSWER(sceGsExecStoreImage, 0) ANSWER(sceDmaReset, 0)
+void n_sceGsSyncV(void) { machine_wait_frame(); GIVE(0); }
+
+// Sphere > Frustum: is the sphere wholly behind any of the six planes?
+// The original read this from the vector unit's sign flag.
+void n___gt__FRC6SphereRC7Frustum(void) {
+    const float x = F32(A0), y = F32(A0 + 4), z = F32(A0 + 8), radius = F32(A0 + 16);
+    int outside = 0;
+    for (u32 p = A1; p < A1 + 96; p += 16)
+        outside |= x * F32(p) + F32(p + 12) + y * F32(p + 4) + z * F32(p + 8) + radius < 0;
+    GIVE(outside ? 0x80 : 0);
+}
+
+void f_00100000(void); // GH2's own main
+void game_start(void) {
+    functions_start();
+    machine_float_mode();
+    strcpy(TEXT(KERNEL_ARGUMENT), "cdrom0:\\SLUS_214.47;1");
+    R.sp = MEMORY_SIZE - 64;
+    R.r[4] = 1;
+    // Where the original start-up code keeps the argument list.
+    S32(0x467200) = 1;
+    U32(0x467204) = KERNEL_ARGUMENT;
+    R.r[5] = 0x467204;
+    f_00100000();
+    say("main returned\n");
+}

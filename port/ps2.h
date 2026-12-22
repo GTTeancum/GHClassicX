@@ -1,0 +1,147 @@
+// What translated GH2 functions are written in. No processor is modelled:
+// R holds only the values the original calling convention passes.
+#pragma once
+#include <stdint.h>
+#include <string.h>
+
+typedef int32_t s32;
+typedef uint32_t u32;
+typedef uint8_t u8;
+typedef uint16_t u16;
+typedef int16_t s16;
+typedef int64_t s64;
+typedef uint64_t u64;
+typedef float vec __attribute__((vector_size(16)));
+typedef s32 veci __attribute__((vector_size(16)));
+
+struct Registers {
+    s64 r[12];     // results in 2 and 3, arguments in 4..11
+    s64 saved[20]; // only read by split-off function parts
+    float f[32];
+    u32 sp;
+};
+extern struct Registers R;
+
+// GH2 keeps its own addresses. The whole block sits at one fixed offset, so
+// an access costs nothing beyond the original displacement.
+#ifdef PS2_HOST
+extern unsigned char* ps2_base;
+#define AT(a) (ps2_base + (u32)(a))
+#else
+#define PS2_BASE 0x0f000000u
+#define AT(a) ((unsigned char*)((u32)(a) + PS2_BASE))
+#endif
+typedef int8_t __attribute__((may_alias)) m_s8;
+typedef uint8_t __attribute__((may_alias)) m_u8;
+typedef int16_t __attribute__((may_alias)) m_s16;
+typedef uint16_t __attribute__((may_alias)) m_u16;
+typedef s32 __attribute__((may_alias)) m_s32;
+typedef u32 __attribute__((may_alias)) m_u32;
+typedef s64 __attribute__((may_alias, aligned(1))) m_s64;
+typedef float __attribute__((may_alias)) m_f32;
+typedef float __attribute__((vector_size(16), may_alias)) m_vec;
+#define S8(a) (*(m_s8*)AT(a))
+#define U8(a) (*(m_u8*)AT(a))
+#define S16(a) (*(m_s16*)AT(a))
+#define U16(a) (*(m_u16*)AT(a))
+#define S32(a) (*(m_s32*)AT(a))
+#define U32(a) (*(m_u32*)AT(a))
+#define S64(a) (*(m_s64*)AT(a))
+#define F32(a) (*(m_f32*)AT(a))
+#define VEC(a) (*(m_vec*)AT(a))
+
+struct ps2_entry { u32 address; void (*code)(void); };
+extern const struct ps2_entry ps2_entries[];
+extern const unsigned ps2_entry_count;
+void ps2_call(u32 address);
+_Noreturn void ps2_trap(u32 address);
+_Noreturn void ps2_missing(u32 address);
+_Noreturn void ps2_break(void);
+u32 ps2_count(void); // 294.912 MHz
+
+#define PS2_INLINE static inline __attribute__((always_inline, unused))
+PS2_INLINE u32 ps2_bits(float f) { u32 v; memcpy(&v, &f, 4); return v; }
+PS2_INLINE float ps2_float(u32 v) { float f; memcpy(&f, &v, 4); return f; }
+PS2_INLINE float ps2_abs(float f) { return ps2_float(ps2_bits(f) & 0x7fffffff); }
+// The PS2 has no infinities. Division by zero gives its largest number.
+PS2_INLINE float ps2_fdiv(float a, float b) {
+    if (__builtin_expect(b == 0, 0)) return ps2_float(((ps2_bits(a) ^ ps2_bits(b)) & 0x80000000u) | 0x7f7fffffu);
+    return a / b;
+}
+PS2_INLINE float ps2_sqrt(float a) { return __builtin_sqrtf(ps2_abs(a)); }
+PS2_INLINE u32 ps2_trunc(float f) {
+    if (__builtin_expect(f >= 2147483648.f, 0)) return 0x7fffffffu;
+    if (__builtin_expect(f <= -2147483648.f, 0)) return 0x80000000u;
+    return (u32)(s32)f;
+}
+PS2_INLINE void ps2_div(s32 a, s32 b, s64* lo, s64* hi) {
+    if (!b) { *lo = a < 0 ? 1 : -1; *hi = a; }
+    else if (b == -1) { *lo = (s32)(0u - (u32)a); *hi = 0; }
+    else { *lo = a / b; *hi = a % b; }
+}
+PS2_INLINE void ps2_divu(u32 a, u32 b, s64* lo, s64* hi) {
+    if (!b) { *lo = -1; *hi = (s32)a; }
+    else { *lo = (s32)(a / b); *hi = (s32)(a % b); }
+}
+PS2_INLINE s64 ps2_ldl(u32 a, s64 v) {
+    const unsigned n = 8 * (7 - (a & 7));
+    return (s64)((u64)S64(a & ~7u) << n | ((u64)v & (((u64)1 << n) - 1)));
+}
+PS2_INLINE s64 ps2_ldr(u32 a, s64 v) {
+    const unsigned n = 8 * (a & 7);
+    return n ? (s64)((u64)S64(a & ~7u) >> n | ((u64)v & ~(~(u64)0 >> n))) : S64(a);
+}
+PS2_INLINE s64 ps2_lwl(u32 a, s64 v) {
+    const unsigned n = 8 * (3 - (a & 3));
+    return (s32)(U32(a & ~3u) << n | ((u32)v & ((1u << n) - 1)));
+}
+PS2_INLINE s64 ps2_lwr(u32 a, s64 v) {
+    const unsigned n = 8 * (a & 3);
+    return n ? (s64)(((u64)v & 0xffffffff00000000ull) | (U32(a & ~3u) >> n | ((u32)v & ~(~0u >> n)))) : S32(a);
+}
+PS2_INLINE void ps2_sdl(u32 a, s64 v) {
+    const unsigned n = (a & 7) + 1;
+    const u64 x = (u64)v >> (8 * (8 - n));
+    memcpy(AT(a & ~7u), &x, n);
+}
+PS2_INLINE void ps2_sdr(u32 a, s64 v) { memcpy(AT(a), &v, 8 - (a & 7)); }
+PS2_INLINE void ps2_swl(u32 a, s64 v) {
+    const unsigned n = (a & 3) + 1;
+    const u32 x = (u32)v >> (8 * (4 - n));
+    memcpy(AT(a & ~3u), &x, n);
+}
+PS2_INLINE void ps2_swr(u32 a, s64 v) { memcpy(AT(a), &v, 4 - (a & 3)); }
+
+// Vector maths. Lane 0 is x. A write mask names x first, in its top bit.
+#define SPLAT(v, i) __builtin_shufflevector(v, v, i, i, i, i)
+PS2_INLINE vec ps2_splat(float f) { return (vec){f, f, f, f}; }
+#define ps2_lane(m, i) ((m) & (8 >> (i)) ? 4 + (i) : (i))
+#define ps2_blend(a, b, m) __builtin_shufflevector(a, b, ps2_lane(m, 0), ps2_lane(m, 1), ps2_lane(m, 2), ps2_lane(m, 3))
+#ifdef __SSE__
+#include <xmmintrin.h>
+PS2_INLINE vec ps2_vmax(vec a, vec b) { return (vec)_mm_max_ps((__m128)a, (__m128)b); }
+PS2_INLINE vec ps2_vmini(vec a, vec b) { return (vec)_mm_min_ps((__m128)a, (__m128)b); }
+PS2_INLINE vec ps2_vabs(vec a) {
+    static const veci sign = {(s32)0x80000000, (s32)0x80000000, (s32)0x80000000, (s32)0x80000000};
+    return (vec)_mm_andnot_ps((__m128)sign, (__m128)a);
+}
+#else
+#error the Xbox processor has SSE
+#endif
+PS2_INLINE vec ps2_rotate(vec a) { return __builtin_shufflevector(a, a, 1, 2, 3, 0); }
+PS2_INLINE vec ps2_cross(vec a, vec b) {
+    return __builtin_shufflevector(a, a, 1, 2, 0, 3) * __builtin_shufflevector(b, b, 2, 0, 1, 3);
+}
+PS2_INLINE vec ps2_itof(vec a, int shift) {
+    const float s = 1.f / (1 << shift);
+    s32 v[4];
+    memcpy(v, &a, 16);
+    return (vec){(float)v[0] * s, (float)v[1] * s, (float)v[2] * s, (float)v[3] * s};
+}
+PS2_INLINE vec ps2_ftoi(vec a, int shift) {
+    const float s = 1 << shift;
+    return (vec){ps2_float(ps2_trunc(a[0] * s)), ps2_float(ps2_trunc(a[1] * s)),
+                 ps2_float(ps2_trunc(a[2] * s)), ps2_float(ps2_trunc(a[3] * s))};
+}
+PS2_INLINE vec ps2_to_vec(s64 lo, u64 hi) { vec v; memcpy(&v, &lo, 8); memcpy((char*)&v + 8, &hi, 8); return v; }
+PS2_INLINE void ps2_from_vec(vec v, s64* lo, u64* hi) { memcpy(lo, &v, 8); memcpy(hi, (char*)&v + 8, 8); }

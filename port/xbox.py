@@ -1,0 +1,187 @@
+"""Copy builds to the test Xbox, start them and read back results over its debug monitor.
+
+    port/xbox.py status | put <file> [name] | launch [name.xbe] | get <name> <out>
+                 | ls [folder] | shot <out.png> | reboot | where
+
+Writes only inside F:\\GHClassicX.
+"""
+import bisect
+import re
+import socket
+import struct
+import sys
+import time
+import zlib
+from pathlib import Path
+
+HOST = ("10.0.0.231", 731)
+HOME = "F:\\GHClassicX"
+
+
+class Console:
+    def __init__(self, timeout=10):
+        self.s = socket.create_connection(HOST, timeout=timeout)
+        self.s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.r = self.s.makefile("rb")
+        self.line()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        try:
+            self.s.sendall(b"bye\r\n")
+        except OSError:
+            pass
+        self.r.close()
+        self.s.close()
+
+    def line(self):
+        text = self.r.readline()
+        if not text:
+            raise EOFError("the Xbox closed the connection")
+        return text.decode("latin-1").rstrip("\r\n")
+
+    def ask(self, text, allow=()):
+        self.s.sendall(text.encode("latin-1") + b"\r\n")
+        head = self.line()
+        if not head.startswith("2") and head[:3] not in allow:
+            raise ValueError(f"{text}: {head}")
+        return head
+
+    def rows(self, text):
+        self.ask(text)
+        out = []
+        while (row := self.line()) != ".":
+            out.append(row)
+        return out
+
+    def put(self, source, name):
+        size = Path(source).stat().st_size
+        self.ask(f'sendfile name="{inside(name)}" length=0x{size:x}')
+        self.s.settimeout(120)
+        with open(source, "rb") as f:
+            while data := f.read(1 << 20):
+                self.s.sendall(data)
+        head = self.line()
+        if not head.startswith("200"):
+            raise ValueError(f"copy failed: {head}")
+        return size
+
+    def folder(self, name):
+        self.ask(f'mkdir name="{inside(name)}"', ("410",))
+
+    def get(self, name):
+        self.ask(f'getfile name="{inside(name)}"')
+        size, = struct.unpack("<I", self.r.read(4))
+        return self.r.read(size)
+
+    def memory(self, address, size):
+        data = b""
+        while len(data) < size:
+            n = min(size - len(data), 4096)
+            text = "".join(self.rows(f"getmem addr=0x{address + len(data):x} length=0x{n:x}"))
+            if "?" in text:
+                raise ValueError(f"unmapped memory near {address + len(data):#x}")
+            data += bytes.fromhex(text)
+        return data
+
+    def shot(self):
+        self.ask("screenshot")
+        info = dict(re.findall(r"(\w+)=(0x[0-9a-fA-F]+|\d+)", self.line()))
+        info = {k: int(v, 0) for k, v in info.items()}
+        return info, self.r.read(info["framebuffersize"])
+
+
+def inside(name):
+    if not re.fullmatch(r"[\w .\\-]+", name) or ".." in name:
+        raise ValueError(f"unsafe name {name!r}")
+    return f"{HOME}\\{name}"
+
+
+def png(path, info, data):
+    w, h, pitch = info["width"], info["height"], info["pitch"]
+    step = pitch // w
+    if step != 4:
+        raise ValueError(f"unexpected screen format {info}")
+    rows = bytearray()
+    for y in range(h):
+        row = data[y * pitch:y * pitch + w * 4]
+        rgb = bytearray(w * 3)
+        rgb[0::3], rgb[1::3], rgb[2::3] = row[2::4], row[1::4], row[0::4]
+        rows += b"\0" + rgb
+
+    def chunk(kind, body):
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body))
+    Path(path).write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+                           + chunk(b"IDAT", zlib.compress(bytes(rows))) + chunk(b"IEND", b""))
+
+
+def where(x):
+    """Say what each thread is doing, naming functions from the last build."""
+    root = Path(__file__).resolve().parent.parent / "build/port"
+    names = dict(l.rstrip("\n").split(" ", 1) for l in open(root / "gen/names.txt"))
+    table = []
+    for l in open(root / "xbox/gh2.map", errors="replace"):
+        m = re.match(r" *[0-9a-f]{4}:[0-9a-f]{8} +(\S+) +([0-9a-f]{8}) ", l)
+        if m:
+            n = m[1].lstrip("_")
+            table.append((int(m[2], 16), names.get(n[2:], n) if n.startswith("f_") else n))
+    table.sort()
+    # cxbe may move the program; the first section tells by how much.
+    def name(a):
+        i = bisect.bisect_right(table, (a, "~")) - 1
+        return f"{table[i][1]}+{a - table[i][0]:x}" if 0 <= i and a - table[i][0] < 0x8000 else ""
+    for t in x.rows("threads"):
+        stop = x.ask(f"isstopped thread={t}", ("408",))
+        if stop.startswith("408"):
+            continue
+        rows = " ".join(x.rows(f"getcontext thread={t} control int full"))
+        reg = {k.lower(): int(v, 16) for k, v in re.findall(r"(\w+)=0x([0-9a-fA-F]+)", rows)}
+        print("thread", t, stop[5:], {k: f"{v:08x}" for k, v in reg.items()})
+        print("  at", f"{reg['eip']:08x}", name(reg["eip"]))
+        try:
+            stack = x.memory(reg["esp"], 4096)
+        except ValueError:
+            continue
+        seen = 0
+        for i in range(0, len(stack), 4):
+            n = name(struct.unpack_from("<I", stack, i)[0])
+            if n and seen < 24:
+                print("   ", n)
+                seen += 1
+
+
+def main(args):
+    verb = args[0] if args else "status"
+    with Console() as x:
+        if verb == "status":
+            print([m for m in x.rows("modules") if " xbe" in m] or "no title module", x.ask("xbeinfo running", ("402",)))
+        elif verb == "put":
+            if x.ask(f'getfileattributes name="{HOME}"', ("402",)).startswith("402"):
+                x.ask(f'mkdir name="{HOME}"')
+            else:
+                x.line(), x.line()
+            if len(args) > 2 and "\\" in args[2]:
+                x.folder(args[2].rsplit("\\", 1)[0])
+            print("copied", x.put(args[1], args[2] if len(args) > 2 else Path(args[1]).name), "bytes")
+        elif verb == "launch":
+            print(x.ask(f'magicboot title="{inside(args[1] if len(args) > 1 else "default.xbe")}" debug'))
+        elif verb == "get":
+            Path(args[2]).write_bytes(x.get(args[1]))
+        elif verb == "ls":
+            print("\n".join(x.rows(f'dirlist name="{HOME}{chr(92) + args[1] if len(args) > 1 else ""}"')))
+        elif verb == "shot":
+            info, data = x.shot()
+            png(args[1], info, data)
+            print(info)
+        elif verb == "where":
+            where(x)
+        elif verb == "reboot":
+            print(x.ask("magicboot"))
+        else:
+            raise SystemExit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

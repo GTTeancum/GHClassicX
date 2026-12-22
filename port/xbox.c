@@ -1,0 +1,128 @@
+// The Xbox underneath GH2's code.
+#include "runtime.h"
+#include <hal/debug.h>
+#include <hal/video.h>
+#include <windows.h>
+#include <xboxkrnl/xboxkrnl.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+enum { HANDLES = 32, HOST_STACK = 512 << 10 };
+static HANDLE handles[HANDLES], journal;
+
+const char* function_name(u32 a) {
+    static char text[12]; // the PC side knows the names
+    sprintf(text, "%08x", (unsigned)a);
+    return text;
+}
+void machine_print(const char* text, unsigned n) {
+    DWORD done;
+    if (journal) WriteFile(journal, text, n, &done, 0);
+}
+void machine_stop(int code) {
+    if (journal) { CloseHandle(journal); journal = 0; }
+    debugPrint(code ? "\nStopped. See port.log\n" : "\nFinished\n");
+    for (;;) Sleep(1000);
+}
+u64 machine_ticks(void) {
+    static u64 first;
+    u64 t;
+    __asm__ volatile("rdtsc" : "=A"(t));
+    if (!first) first = t;
+    t -= first;
+    const u32 ratio = 1727232804u; // 294.912 / 733.333, as a fraction of 2^32
+    return (t >> 32) * ratio + (((t & 0xffffffffu) * ratio) >> 32);
+}
+void machine_wait_frame(void) { XVideoWaitForVBlank(); }
+
+int machine_open(const char* name, u64* size) {
+    char path[160];
+    snprintf(path, sizeof path, "D:\\%s", name);
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
+    if (h == INVALID_HANDLE_VALUE) return -1;
+    LARGE_INTEGER n;
+    GetFileSizeEx(h, &n);
+    *size = n.QuadPart;
+    for (int i = 0; i < HANDLES; ++i) if (!handles[i]) { handles[i] = h; return i; }
+    CloseHandle(h);
+    return -1;
+}
+int machine_read(int f, u64 at, void* to, unsigned size) {
+    IO_STATUS_BLOCK io;
+    LARGE_INTEGER offset;
+    offset.QuadPart = at;
+    NTSTATUS s = NtReadFile(handles[f], 0, 0, 0, &io, to, size, &offset);
+    if (s == STATUS_PENDING) { NtWaitForSingleObject(handles[f], FALSE, 0); s = io.Status; }
+    if (s == STATUS_END_OF_FILE) return 0;
+    return NT_SUCCESS(s) ? (int)io.Information : -1;
+}
+void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
+
+// --- Switching between GH2's threads: one native stack each ---
+struct Stack { u32 esp, base, limit, chain; };
+static struct Stack first, *running = &first;
+__attribute__((naked, noinline)) static void swap(u32* save, u32 load) {
+    __asm__("movl 4(%esp), %eax\n movl 8(%esp), %edx\n"
+            "pushl %ebp\n pushl %ebx\n pushl %esi\n pushl %edi\n"
+            "movl %esp, (%eax)\n movl %edx, %esp\n"
+            "popl %edi\n popl %esi\n popl %ebx\n popl %ebp\n ret");
+}
+void* machine_current(void) { return running; }
+void machine_switch(void* to) {
+    struct Stack *from = running, *next = to;
+    __asm__ volatile("movl %%fs:0, %0\n movl %%fs:4, %1\n movl %%fs:8, %2" : "=r"(from->chain), "=r"(from->base), "=r"(from->limit));
+    __asm__ volatile("movl %0, %%fs:0\n movl %1, %%fs:4\n movl %2, %%fs:8" : : "r"(next->chain), "r"(next->base), "r"(next->limit));
+    running = next;
+    swap(&from->esp, next->esp);
+}
+static void unreachable_return(void) { fail("a thread's first function returned"); }
+void* machine_thread(void (*entry)(void)) {
+    struct Stack* s = calloc(1, sizeof *s);
+    char* memory = malloc(HOST_STACK);
+    if (!s || !memory) fail("no memory for a thread");
+    s->limit = (u32)memory;
+    s->base = ((u32)memory + HOST_STACK) & ~15u;
+    s->chain = ~0u;
+    u32* top = (u32*)s->base - 8;
+    top[4] = (u32)entry; // under the four saved registers
+    top[5] = (u32)unreachable_return;
+    s->esp = (u32)top;
+    return s;
+}
+void machine_float_mode(void) {
+    // The system starts with rounding reported as an error on the older unit.
+    static const unsigned short quiet = 0x027f;
+    __asm__ volatile("fnclex\n fldcw %0" : : "m"(quiet));
+    _mm_setcsr(0x1f80 | 0x6000 | 0x8000);
+}
+
+static void reserve(u32 at, u32 size) {
+    PVOID base = (PVOID)at;
+    SIZE_T n = size;
+    const NTSTATUS s = NtAllocateVirtualMemory(&base, 0, &n, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (!NT_SUCCESS(s) || (u32)base != at || n < size) fail("memory block %08x refused, %08x", at, (u32)s);
+}
+static void memory_left(const char* when) {
+    MM_STATISTICS m = {.Length = sizeof m};
+    MmQueryStatistics(&m);
+    say("%s: %u KB free\n", when, (unsigned)m.AvailablePages * 4);
+}
+void game_start(void);
+static void begin(void) { game_start(); machine_stop(0); }
+int main(void) {
+    XVideoSetMode(640, 480, 32, REFRESH_DEFAULT);
+    journal = CreateFileA("D:\\port.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
+    if (journal == INVALID_HANDLE_VALUE) journal = 0;
+    debugPrint("Starting Guitar Hero II\n");
+    memory_left("program loaded");
+    reserve(PS2_BASE, MEMORY_SIZE);
+    reserve(PS2_BASE + 0x70000000u, 0x4000);
+    memory_left("game memory set aside");
+    u64 size;
+    const int f = machine_open("program.bin", &size);
+    if (f < 0 || size > HEAP_START - 0x100000) fail("program.bin is missing or too big");
+    if (machine_read(f, 0, AT(0x100000), (unsigned)size) != (int)size) fail("program.bin could not be read");
+    machine_close(f);
+    machine_switch(machine_thread(begin));
+    return 0;
+}
