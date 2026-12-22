@@ -8,6 +8,7 @@ from tempfile import NamedTemporaryFile
 from xbox_catalog import Song, chart_info, check_audio, identifier, private
 from xbox_charts import Archive, compile_chart
 from xbox_dtb import Config, field, value
+from xbox_models import Models
 from xbox_scenes import Cast
 from xbox_vgs import Route, write_mogg, write_vgs
 
@@ -63,14 +64,20 @@ def recording(read, game, audio, song_id, out, delay=0):
     return check_audio(out, song_id)
 
 
-def song_cast(entry, game):
+def song_cast(entry, game, models=None):
+    """Read a song's performers, with the release's own defaults for any left out."""
     quickplay = field(entry, "quickplay", False) or []
     outfit = value(quickplay, "character" if game == "gh1" else "character_outfit", "")
     guitar = value(quickplay, "guitar", "")
     if not isinstance(outfit, str) or not isinstance(guitar, str):
         raise ValueError("invalid quickplay character or guitar")
+    if models and not outfit:
+        outfit = models.boot_outfit()
+    members = field(entry, "band", False)
+    if models and members is None:
+        return Cast(outfit, guitar, models.default_band())
     band = []
-    for member in (field(entry, "band", False) or [])[1:]:
+    for member in (members or [])[1:]:
         if game == "gh1":
             if not isinstance(member, list):
                 raise ValueError("invalid GH1 band member")
@@ -110,6 +117,7 @@ class SongLibrary:
             raise ValueError("unknown song format")
         self.game = game
         self.archive = Archive(volume)
+        self.models = Models(self.archive, game)
         self.config = Config(self.archive.read)
         # Preserve macro visibility across files in each release's load order.
         if game != "gh1":
@@ -131,6 +139,11 @@ class SongLibrary:
         coop_midi = value(coop, "midi_file", midi) if coop else midi
         versus_midi = value(versus, "midi_file", midi) if versus else midi
         key = identifier(self.game, symbol)
+        cast = song_cast(entry, self.game, self.models)
+        try:
+            self.models.check(cast)
+        except ValueError as error:
+            raise ValueError(f"cannot cast {self.game}/{symbol}: {error}") from error
         folder = private(destination)
         folder.mkdir(parents=True, exist_ok=True)
         base = folder / f"{key:016x}"
@@ -141,7 +154,7 @@ class SongLibrary:
                     base.with_suffix(".coop.gxc") if coop_midi != midi else None,
                     base.with_suffix(".vs.gxa") if versus else None,
                     base.with_suffix(".vs.gxc") if versus_midi != midi else None,
-                    preview_range(entry), quickplay_venue(entry), song_cast(entry, self.game))
+                    preview_range(entry), quickplay_venue(entry), cast)
         pending = []
         def staged(path):
             out = NamedTemporaryFile(dir=folder, delete=False)

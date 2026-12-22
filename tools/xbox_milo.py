@@ -352,6 +352,7 @@ def legacy_material_keys(body, bases=None, name=b"", owners=None, driven=False):
 class Rig:
     def __init__(self, source, extra_nodes=None, section=None):
         self.source = source
+        self.external = None  # default resolver for textures outside the scene
         self.section = section
         self.meshes = {}
         self.groups = {}
@@ -470,7 +471,7 @@ class Rig:
                                                    material=(name, mesh.material) if mesh.material else b"")
             if key in actor.bindings:
                 self.bindings[target] = skins[actor.bindings[key]]
-        self.instances[name] = (Textures(actor.source, external, tables),
+        self.instances[name] = (Textures(actor.source, external or actor.external, tables),
                                 tuple(prefix + key for key in order),
                                 tuple((a, b, prefix + key, show) for a, b, key, show in spans))
         owner = parent.split(b"/", 1)[0]
