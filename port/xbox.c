@@ -117,8 +117,33 @@ void machine_print(const char* text, unsigned n) {
     if (log_helped) KeSetEvent(&log_more, 0, FALSE);
     else write_log();
 }
+#ifdef ROBOT
+#define LOG_FILE "D:\\robot.log" // not lost when another build starts
+static volatile u32 robot_alive; // goes up as long as the game looks at its controller
+static const char* volatile robot_screen;
+static volatile int robot_leaving;
+void machine_robot(const char* screen) { robot_screen = screen; ++robot_alive; }
+void machine_save_log(void) { // what is written stays, whatever happens to the power
+    write_log();
+    IO_STATUS_BLOCK io;
+    if (journal) NtFlushBuffersFile(journal, &io);
+}
+static _Noreturn void restart(void) { // back to the dashboard, so that the console is free without anybody touching it
+    machine_save_log();
+    if (journal) { CloseHandle(journal); journal = 0; }
+    Sleep(1000);
+    HalReturnToFirmware(HalRebootRoutine);
+    for (;;) {}
+}
+void machine_robot_leave(void) { robot_leaving = 1; for (;;) Sleep(1000); }
+#else
+#define LOG_FILE "D:\\port.log"
+#endif
 void machine_stop(int code) {
     write_log();
+#ifdef ROBOT
+    if (robot_alive) restart();
+#endif
     if (journal) { CloseHandle(journal); journal = 0; }
     debugPrint(code ? "\nStopped. See port.log\n" : "\nFinished\n");
     for (;;) Sleep(1000);
@@ -378,15 +403,41 @@ static DWORD WINAPI profile(LPVOID unused) {
         if (++n >= profiler || n == SAMPLES) { say("profiled %u\n", n); n = 0; profiler = 0; }
     }
 }
+#ifdef ROBOT
+// Nobody is there to see a freeze. When the game has not looked at its
+// controller for a minute, write down where it stands and start the console again.
+static DWORD WINAPI watch(LPVOID unused) {
+    (void)unused;
+    const u32 *section = *(const u32**)0x10120, low = section[1], high = low + section[2];
+    for (u32 seen = 0, still = 0;;) {
+        Sleep(1000);
+        if (robot_leaving) { say("robot: leaving\n"); restart(); }
+        if (!robot_alive || robot_alive != seen) { seen = robot_alive; still = 0; continue; }
+        if (++still < 60) continue;
+        say("robot: FROZEN for a minute on %s\n", robot_screen ? robot_screen : "no screen");
+        for (int look = 0; look < 3; ++look, Sleep(300)) { // what the game's thread is in the middle of
+            const u32 *at = game_thread->KernelStack, *end = at + 700;
+            say("robot: at");
+            for (int n = 0; at < end && n < 30; ++at) if (*at >= low && *at < high) { say(" %x", *at); ++n; }
+            say("\n");
+        }
+        restart();
+    }
+}
+#endif
 void game_start(void);
 static void begin(void) {
     game_thread = KeGetCurrentThread();
+#ifdef ROBOT
+    const HANDLE w = CreateThread(0, 16 << 10, watch, 0, 0, 0);
+    if (w) SetThreadPriority(w, THREAD_PRIORITY_TIME_CRITICAL);
+#endif
     const HANDLE t = CreateThread(0, 16 << 10, profile, 0, 0, 0);
     if (t) SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
     game_start(); machine_stop(0); }
 int main(void) {
     television();
-    journal = CreateFileA("D:\\port.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
+    journal = CreateFileA(LOG_FILE, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
     if (journal == INVALID_HANDLE_VALUE) journal = 0;
     say("television: 480%c, %s; settings %08x\n", progressive ? 'p' : 'i', machine_wide() ? "16:9" : "4:3", (unsigned)XVideoGetEncoderSettings());
     debugPrint("Starting Guitar Hero II\n");

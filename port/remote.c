@@ -3,8 +3,9 @@
 // Both take the same road a player's presses and the game's scripts do.
 #include "runtime.h"
 #include "functions.h"
+#include <stdio.h>
 
-volatile struct { u32 buttons, script; char line[504]; u32 second, buttons2, mash, mashed, star; } remote = {.buttons = 0}; // second: a second guitar is plugged in; mash: press rubbish on every one; star: press for star power every half second
+volatile struct { u32 buttons, script; char line[504]; u32 second, buttons2, mash, mashed, star, robot; } remote = {.buttons = 0}; // second: a second guitar is plugged in; mash: press rubbish on every one; star: press for star power every half second; robot: see robot.h
 static int analogue[2];
 
 // The screen the game is on (TheUI, 0x473820, + 64); none until the first is up.
@@ -40,17 +41,15 @@ static u32 star(u32 port) {
     if (!at) at = SCREEN;
     return SCREEN == at && ++reads[port] % 30 < 4 ? 0x100 : 0;
 }
+static u32 stars;
 void n_SetUsing__9StarPowerb(void) {
     const u32 self = (u32)R.r[4], use = (u32)R.r[5];
-    if (!U32(self + 44) != !use) say("star power %s\n", use ? "on" : "off");
+    if (!U32(self + 44) != !use) { say("star power %s\n", use ? "on" : "off"); stars += use != 0; }
     o_SetUsing__9StarPowerb();
 }
 
-static void run_script(void) {
-    char line[sizeof remote.line];
-    memcpy(line, (const char*)remote.line, sizeof line);
-    line[sizeof line - 1] = 0;
-    remote.script = 0;
+// Has the game read and carry out a line of its own script; the last answer as text.
+static int tell(const char* line, char* answer, int size) {
     const u32 n = (u32)strlen(line) + 1;
     say("script: %s\n", line);
     R.r[4] = n;
@@ -62,19 +61,71 @@ static void run_script(void) {
     const u32 script = (u32)R.r[2];
     R.r[4] = (s32)text;
     f_002cf160();
-    if (!script) { say("script: not understood\n"); return; }
+    if (!script) { say("script: not understood\n"); return 0; }
     for (int i = 0; i < S16(script + 8); ++i) {
         R.r[4] = (s32)(U32(script) + i * 8);
         f_002b7d38();
         const u32 value = (u32)R.r[2], type = U32(value + 4);
-        if (type == 5 && U32(value)) say("script: = %s\n", (char*)AT(U32(value)));
-        else if (type == 18 && U32(value)) say("script: = %s\n", (char*)AT(U32(U32(value))));
-        else if (type == 1) say("script: = %d.%03d\n", (int)F32(value), (int)(F32(value) * 1000) % 1000);
-        else say("script: = %d (type %u)\n", S32(value), type);
+        if (type == 5 && U32(value)) snprintf(answer, size, "%s", (char*)AT(U32(value)));
+        else if (type == 18 && U32(value)) snprintf(answer, size, "%s", (char*)AT(U32(U32(value))));
+        else if (type == 1) snprintf(answer, size, "%d.%03d", (int)F32(value), (int)(F32(value) * 1000) % 1000);
+        else snprintf(answer, size, type ? "%d (type %u)" : "%d", S32(value), type);
+        say("script: = %s\n", answer);
     }
     U16(script + 10) = (u16)(S16(script + 10) - 1);
     if (!U16(script + 10)) { R.r[4] = (s32)script; R.r[5] = 3; f_002b07d0(); }
+    return 1;
 }
+static void run_script(void) {
+    char line[sizeof remote.line], answer[256];
+    memcpy(line, (const char*)remote.line, sizeof line);
+    line[sizeof line - 1] = 0;
+    remote.script = 0;
+    tell(line, answer, sizeof answer);
+}
+
+#ifdef ROBOT // the test that plays the whole career by itself (robot.h)
+#include "robot.c"
+void machine_robot(const char* screen); // xbox.c: it is alive, and where
+void machine_robot_leave(void);
+void machine_save_log(void);
+int robot_ask(const char* line, char* answer, int size) { return tell(line, answer, size); }
+void robot_leave(void) { machine_robot_leave(); }
+static const char* name_at(u32 object) { // of a thing with a name, only read
+    if (object < CODE || object > MEMORY_SIZE - 64) return 0;
+    const u32 text = U32(object + 20);
+    return text >= CODE && text < MEMORY_SIZE - 64 && U8(text) ? (const char*)AT(text) : 0;
+}
+void robot_note(int save) { // the game's own memory: how much is free, and the largest piece
+    char line[200];
+    int n = 0;
+    for (u32 i = 0, count = U32(0x3e0000 - 6200); i < count && i < 5; ++i) {
+        u32 all = 0, most = 0, pieces = 0;
+        for (u32 at = U32(0x520000 + 12896 + i * 32); at >= CODE && at < MEMORY_SIZE - 16 && pieces < 100000; at = U32(at + 8), ++pieces) {
+            const u32 size = U32(at) * 4;
+            all += size;
+            if (size > most) most = size;
+        }
+        n += snprintf(line + n, sizeof line - n, "%s%u KB in %u pieces, the largest %u KB", i ? "; " : "", all >> 10, pieces, most >> 10);
+    }
+    say("robot: the game's memory free: %s\n", line);
+    if (save) machine_save_log();
+}
+static u32 robot_buttons(void) {
+    if (!remote.robot) return 0;
+    struct Sight see = {.ms = (u32)(machine_ticks() / 294912), .song = song_clock.ms, .stars = stars};
+    const u32 screen = SCREEN;
+    if (screen) {
+        see.screen = name_at(screen);
+        see.moving = U32(0x473820 + 40) != 0;
+        const u32 panel = U32(screen + 52), items = panel >= CODE && panel < MEMORY_SIZE - 64 ? U32(panel + 4) : 0;
+        const u32 lit = items >= CODE && items < MEMORY_SIZE - 600 ? U32(items + 528) : 0;
+        if (lit >= CODE && lit < MEMORY_SIZE - 64) see.button = name_at(U32(lit));
+    }
+    machine_robot(see.screen);
+    return robot(&see, remote.robot);
+}
+#endif
 
 #define ANSWER(name, v) void n_##name(void) { R.r[2] = v; }
 #define PORT ((u32)R.r[4])
@@ -87,9 +138,12 @@ void n_scePadSetMainMode(void) { if (PORT < 2) analogue[PORT] = R.r[6] != 0; R.r
 void n_scePadRead(void) {
     if (!THERE) { R.r[2] = 0; return; }
     u8 sticks[4] = {128, 128, 128, 128};
-    const u32 buttons = (PORT ? remote.buttons2 : remote.buttons) | mash(PORT, sticks) | star(PORT);
-    const u32 to = (u32)R.r[6];
-    if (!PORT && remote.script && SCREEN) run_script();
+    u32 buttons = (PORT ? remote.buttons2 : remote.buttons) | mash(PORT, sticks) | star(PORT);
+    const u32 to = (u32)R.r[6], port = PORT;
+    if (!port && remote.script && SCREEN) run_script();
+#ifdef ROBOT
+    if (!port) buttons |= robot_buttons();
+#endif
     // The guitar holds "left" down at all times, which is how the game knows it.
     const u16 up = (u16)~(buttons | 0x8000);
     const u8 data[8] = {0, 0x73, (u8)(up >> 8), (u8)up, sticks[0], sticks[1], sticks[2], sticks[3]};
