@@ -18,7 +18,17 @@ struct Mesh {
     u32 vertices, count; // count: indices, three to a triangle
     u32 users;
     u8 solid; // no corner has a see-through colour
+    u8 boxed; // the box below holds all of it
+    float box[2][3]; // lowest and highest
+    float (*slots)[2][3]; // the same by bone weight, four of them: what each moves at all. 0: not to be relied on
 };
+// Set around what is proven to put no dot on the screen. It is not drawn, only
+// kept with the rest when a picture is being compared, to be drawn there.
+extern u8 gpu_idle;
+enum { IDLE = 1 };
+extern u32 gpu_left_out; // how many drawings that was
+extern u32 gpu_crowd[4]; // crowd members: asked for, not needed, kept for a shadow, and the cards looked at
+int gpu_keeping(void); // a picture is being kept for that
 struct Image {
     struct Block* block;
     u32 width, height, format, levels;
@@ -27,6 +37,7 @@ struct Image {
     u32 palette; // offset of the palette in the block, 0 without one
     u8 linear, target;
     u8 solid; // no dot of it can be seen through
+    u8 unmade; // drawn into, but left out as nothing shows it
     struct Block* depth; // for an image that is drawn into
 };
 enum { IMAGE_A1R5G5B5 = 2, IMAGE_A8R8G8B8 = 6, IMAGE_I8 = 11, IMAGE_SCREEN = 0x12 };
@@ -44,6 +55,7 @@ struct State {
     u8 wrap, cut, write_alpha, test_alpha, highlight, intensify;
     u8 unseen; // set by gpu_draw: 1 leaves out dots of no strength, 2 those that come out black
     u8 whole; // solid whatever the image says
+    u8 mask; // only keeps what is behind it from being drawn
 };
 
 void gpu_start(void);

@@ -4,7 +4,7 @@
 #include "runtime.h"
 #include "functions.h"
 
-volatile struct { u32 buttons, script; char line[504]; u32 second, buttons2, mash, mashed; } remote = {.buttons = 0}; // second: a second guitar is plugged in; mash: press rubbish on every one
+volatile struct { u32 buttons, script; char line[504]; u32 second, buttons2, mash, mashed, star; } remote = {.buttons = 0}; // second: a second guitar is plugged in; mash: press rubbish on every one; star: press for star power every half second
 static int analogue[2];
 
 // The screen the game is on (TheUI, 0x473820, + 64); none until the first is up.
@@ -31,6 +31,19 @@ static u32 mash(u32 port, u8* sticks) {
     bar[port] = (bar[port] + 9 + ANY(30)) & 511;
     memset(sticks, bar[port] < 256 ? bar[port] : 511 - bar[port], 4);
     return held[port];
+}
+
+// Autoplay hits the notes and never uses the star power it earns.
+static u32 star(u32 port) {
+    static u32 at, reads[2];
+    if (!remote.star) { at = 0; return 0; }
+    if (!at) at = SCREEN;
+    return SCREEN == at && ++reads[port] % 30 < 4 ? 0x100 : 0;
+}
+void n_SetUsing__9StarPowerb(void) {
+    const u32 self = (u32)R.r[4], use = (u32)R.r[5];
+    if (!U32(self + 44) != !use) say("star power %s\n", use ? "on" : "off");
+    o_SetUsing__9StarPowerb();
 }
 
 static void run_script(void) {
@@ -74,7 +87,7 @@ void n_scePadSetMainMode(void) { if (PORT < 2) analogue[PORT] = R.r[6] != 0; R.r
 void n_scePadRead(void) {
     if (!THERE) { R.r[2] = 0; return; }
     u8 sticks[4] = {128, 128, 128, 128};
-    const u32 buttons = (PORT ? remote.buttons2 : remote.buttons) | mash(PORT, sticks);
+    const u32 buttons = (PORT ? remote.buttons2 : remote.buttons) | mash(PORT, sticks) | star(PORT);
     const u32 to = (u32)R.r[6];
     if (!PORT && remote.script && SCREEN) run_script();
     // The guitar holds "left" down at all times, which is how the game knows it.

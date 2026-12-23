@@ -1,9 +1,5 @@
 # To do
 
-- Calibration menu: separate sound and picture settings, plus an auto-calibrate like the later Guitar Hero games had. GH2's own lag screen has one combined setting and a calibrate button.
-
-The user had finished many of these in an earlier version of this setup, since deleted:
-
 1. Import GH1 and GH Encore: Rocks the 80s, along with the Xbox 360 GH2's on-disc exclusives and DLC.
    - Order: full GH2 first, then GH1 and Rocks the 80s the way the PC port sets them up.
    - GH1 becomes all MILO but stays true to GH1: its own models, bones and animations. No grafting onto GH2 outfits, no GH2 animations. The PC port does both, so its conversion needs adjusting.
@@ -21,3 +17,4 @@ The user had finished many of these in an earlier version of this setup, since d
 8. Rock Band 3 and Guitar Hero World Tour custom songs, likely the better route: they should come with animation of some sort that can be planned for and translated.
 9. Quickplay setup, as the user's earlier version had: choose the band, your character, your instrument and the venue before a song. Each character can wear their GH1 or GH2 outfit, and the song plays with exactly those picks. Further down the road. Builds on item 2 (costume select).
 10. In-game rebranding: everywhere the game says "Guitar Hero II", in text or in artwork such as logos, show "Guitar Hero Classic" instead. Done as overrides on top, so GH2's own files stay untouched. Further down the road.
+11. Calibration menu: separate sound and picture settings, plus an auto-calibrate like the later Guitar Hero games had. GH2's own lag screen has one combined setting and a calibrate button. As of 2026-12-22 the gameplay comes consistently early against the sound on the user's screen (no drift): set close default values for both when this is built. Timed inside the console (`build/port/syncfit.py`) an earlier recording has notes about 10 ms after the sound, so that check does not show what is seen.

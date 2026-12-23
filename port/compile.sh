@@ -1,7 +1,7 @@
 # Compile the translated game for the Xbox, all processors at once. Unchanged parts are kept.
 export NXDK_DIR=/c/nxdk PATH=/c/msys64/clang64/bin:/c/msys64/usr/bin:/c/nxdk/bin:$PATH
 cd "$(dirname "$0")/.." && mkdir -p build/port/obj && export OPT="${OPT:--O2}"
-python -B port/shaders.py
+python -B port/shaders.py || exit 1
 one() {
     o=build/port/obj/$(basename "$1" .c).obj
     if [ -f "$o" ] && [ "$o" -nt "$1" ] && [ "$o" -nt port/compile.sh ] && [ "$o" -nt port/ps2.h ] && [ "$o" -nt port/gpu.h ] && [ "$o" -nt build/port/gen/functions.h ]; then return 0; fi

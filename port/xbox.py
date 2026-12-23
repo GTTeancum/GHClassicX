@@ -189,6 +189,9 @@ def steer(x, what):
         if w in ("mash", "still"):  # rubbish on every guitar until the song's screen goes
             write(at + 520, struct.pack("<I", w == "mash"))
             continue
+        if w in ("stars", "nostars"):  # use star power as soon as it is earned, until the song's screen goes
+            write(at + 528, struct.pack("<I", w == "stars"))
+            continue
         to = at + 516 if w[0] == "2" else at  # 2green: the second player's
         w = w.lstrip("2")
         if w[0] == "{":

@@ -41,6 +41,7 @@ static void let_go(struct Mesh* m) {
     if (!m || --m->users) return;
     gpu_free(m->block);
     gpu_let_go(m->faces);
+    free(m->slots);
     free(m);
 }
 static s16 whole(float f) { return f >= 1 ? 32767 : f <= -1 ? -32768 : (s16)(f * 32767.f + (f < 0 ? -.5f : .5f)); }
@@ -64,15 +65,33 @@ static void write_vertices(struct Mesh* m, u32 at) {
     if (!m->block) return;
     struct Vertex* to = gpu_memory(m->block);
     m->solid = 1;
+    float slots[4][2][3];
+    for (int b = 0; b < 4; ++b) for (int k = 0; k < 3; ++k) { slots[b][0][k] = 1e30f; slots[b][1][k] = -1e30f; }
+    for (int k = 0; k < 3; ++k) { m->box[0][k] = 1e30f; m->box[1][k] = -1e30f; }
+    int weights = m->vertices != 0; // are the colours that: none below 0, together 1
+    m->boxed = 1;
     for (u32 i = 0; i < m->vertices; ++i, at += 64) {
         const float *f = (const float*)AT(at);
         struct Vertex v = {.position = {f[0], f[1], f[2]}, .normal = pack_normal(f + 4), .uv = {f[12], f[13]}};
         for (int c = 0; c < 4; ++c) v.color[c] = whole(f[8 + c]);
         if (v.color[3] != 32767) m->solid = 0;
         to[i] = v;
+        for (int k = 0; k < 3; ++k) {
+            if (!(fabsf(f[k]) < 1e8f)) m->boxed = 0;
+            if (f[k] < m->box[0][k]) m->box[0][k] = f[k];
+            if (f[k] > m->box[1][k]) m->box[1][k] = f[k];
+        }
+        if (!weights) continue;
+        if (!(f[8] >= 0 && f[9] >= 0 && f[10] >= 0 && f[11] >= 0 && fabsf(f[8] + f[9] + f[10] + f[11] - 1) < 1e-3f)) { weights = 0; continue; }
+        for (int b = 0; b < 4; ++b) if (v.color[b]) for (int k = 0; k < 3; ++k) {
+            if (f[k] < slots[b][0][k]) slots[b][0][k] = f[k];
+            if (f[k] > slots[b][1][k]) slots[b][1][k] = f[k];
+        }
     }
+    if (weights && m->boxed && (m->slots = malloc(sizeof slots))) memcpy(m->slots, slots, sizeof slots);
 }
-enum { VERTS = 256, VERT_COUNT = 260, FACES = 264, FACES_END = 268, MATERIAL = 288, GROUPS = 296, OWNER = 312, BONES = 316 };
+enum { TRACK = 92, TRACK_SURFACE = 96 }; // of a track: groups
+enum { SHOWING = 8, VERTS = 256, VERT_COUNT = 260, FACES = 264, FACES_END = 268, MATERIAL = 288, GROUPS = 296, OWNER = 312, BONES = 316 };
 void n_Sync__6PsMeshi(void) {
     const u32 mesh = A0, flags = (u32)R.r[5];
     if (U32(mesh + OWNER) == mesh && flags & 0x3f) {
@@ -86,6 +105,9 @@ void n_Sync__6PsMeshi(void) {
         else { // only the faces are new
             m->vertices = old->vertices;
             m->solid = old->solid;
+            m->boxed = old->boxed;
+            memcpy(m->box, old->box, sizeof m->box);
+            if (old->slots && (m->slots = malloc(4 * sizeof *m->slots))) memcpy(m->slots, old->slots, 4 * sizeof *m->slots);
             if (old->users == 1) { m->block = old->block; old->block = 0; }
             else if (old->block && (m->block = gpu_allocate(old->vertices * sizeof(struct Vertex))))
                 memcpy(gpu_memory(m->block), gpu_memory(old->block), old->vertices * sizeof(struct Vertex));
@@ -316,10 +338,12 @@ void n__$_5PsTex(void) {
 void n_MakeDrawTarget__5PsTex(void) { gpu_target(drawn_image(A0, 1)); }
 void n_MakeDrawTarget__5PsRnd(void) { gpu_target(0); }
 void n_FinishDrawTarget__5PsTex(void) { gpu_target(0); }
+static void watch_copy(int below);
 void n_CopyFromScreen__5PsTexii(void) {
     struct Image* t = drawn_image(A0, 0);
     static int told;
     if (t && told++ < 4) say("screen copied from %d, %d: %u x %u\n", (s32)R.r[5], (s32)R.r[6], t->asked_width, t->asked_height);
+    if (t) watch_copy((s32)R.r[6] * 480 / S32(RENDERER + HEIGHT) + (int)t->height);
     if (t) gpu_copy_screen(t, (s32)R.r[5] * 640 / S32(RENDERER + WIDTH), (s32)R.r[6] * 480 / S32(RENDERER + HEIGHT));
 }
 
@@ -349,7 +373,7 @@ static const Matrix unit = {{1}, {0, 1}, {0, 0, 1}, {0, 0, 0, 1}};
 static struct {
     u32 id; u8 seen[64 + 48];
     Matrix view, clip; // to pixels of the current target, before dividing
-    float eye[3];
+    float eye[3], window[4], low, high; // the depths it gives
 } camera;
 static float screen_width(void) { return (float)S32(RENDERER + WIDTH); }
 static float screen_height(void) { return (float)S32(RENDERER + HEIGHT); }
@@ -358,6 +382,63 @@ static const float FARTHEST = 16777215.f;
 // Pixels of the picture being drawn for each of the game's.
 static void pixel_scale(float* x, float* y) { *x = 640 / screen_width(); *y = 480 / screen_height(); }
 extern volatile u32 clock_hold;
+// The game leaves models out by a ball round them, which is loose. By their
+// boxes many more are wholly past one edge of the view, and put no dot there.
+// All four edges are worked out together, and most models stop at their first
+// box: this is asked of every one, and must cost less than it saves.
+struct Edges { __m128 x, y, z, w; float back[4]; }; // the four sides, each 0 on the edge and below 0 past it; and the camera's own plane
+static struct Edges edges; // of the present camera
+static void view_edges(void) {
+    const float l = camera.window[0] - 2, t = camera.window[1] - 2, r = camera.window[0] + camera.window[2] + 2, b = camera.window[1] + camera.window[3] + 2;
+    const __m128 by_w = _mm_setr_ps(-l, r, -t, b);
+    __m128* to = &edges.x;
+    for (int i = 0; i < 4; ++i) {
+        const float x = camera.clip[i][0], y = camera.clip[i][1];
+        to[i] = _mm_add_ps(_mm_setr_ps(x, -x, y, -y), _mm_mul_ps(_mm_set1_ps(camera.clip[i][3]), by_w));
+        edges.back[i] = camera.clip[i][3];
+    }
+}
+#define SIZE(v) _mm_andnot_ps(_mm_set1_ps(-0.f), v)
+// Which sides a box is wholly past. m[r][k]: place r in the world by axis k of the box, the last its middle's shift.
+static inline int sides_past(const float box[2][3], const float m[3][4]) {
+    __m128 most = _mm_add_ps(_mm_add_ps(_mm_mul_ps(edges.x, _mm_set1_ps(m[0][3])), _mm_mul_ps(edges.y, _mm_set1_ps(m[1][3]))), _mm_mul_ps(edges.z, _mm_set1_ps(m[2][3])));
+    __m128 size = _mm_add_ps(SIZE(most), SIZE(edges.w)); // of what is added up: for rounding, and weights a little off 1
+    size = _mm_add_ps(size, size);
+    most = _mm_add_ps(most, edges.w);
+    for (int k = 0; k < 3; ++k) {
+        const __m128 q = _mm_add_ps(_mm_add_ps(_mm_mul_ps(edges.x, _mm_set1_ps(m[0][k])), _mm_mul_ps(edges.y, _mm_set1_ps(m[1][k]))), _mm_mul_ps(edges.z, _mm_set1_ps(m[2][k])));
+        const __m128 a = _mm_mul_ps(q, _mm_set1_ps(box[0][k])), b = _mm_mul_ps(q, _mm_set1_ps(box[1][k]));
+        most = _mm_add_ps(most, _mm_max_ps(a, b));
+        size = _mm_add_ps(size, _mm_max_ps(SIZE(a), SIZE(b)));
+    }
+    return _mm_movemask_ps(_mm_cmplt_ps(most, _mm_mul_ps(size, _mm_set1_ps(-1e-3f))));
+}
+static inline int behind(const float box[2][3], const float m[3][4]) {
+    const float *e = edges.back, shift = e[0] * m[0][3] + e[1] * m[1][3] + e[2] * m[2][3];
+    float most = shift + e[3], size = 2 * (fabsf(shift) + fabsf(e[3]));
+    for (int k = 0; k < 3; ++k) {
+        const float q = e[0] * m[0][k] + e[1] * m[1][k] + e[2] * m[2][k], a = q * box[0][k], b = q * box[1][k];
+        most += a > b ? a : b;
+        size += fabsf(a) > fabsf(b) ? fabsf(a) : fabsf(b);
+    }
+    return most < -1e-3f * size;
+}
+static int out_of_view(const struct Mesh* m, const float bones[4][3][4], int count) { // count 0: moved as one, by the first
+    if ((count ? !m->slots : !m->boxed) || (gpu_trial & 16384 && !gpu_keeping())) return 0;
+    if (!count) return sides_past(m->box, bones[0]) || behind(m->box, bones[0]);
+    int all = 15, back = 1; // a corner lies between where its bones put it: past an edge if they all are
+    for (int b = 0; b < 4 && (all || back); ++b) {
+        if (m->slots[b][0][0] > m->slots[b][1][0]) continue;
+        if (all) all &= sides_past(m->slots[b], bones[b]);
+        if (back) back = behind(m->slots[b], bones[b]);
+    }
+    return all || back;
+}
+static int moved_out(const struct Mesh* m, const Matrix w) {
+    float by[1][3][4];
+    for (int r = 0; r < 3; ++r) for (int k = 0; k < 4; ++k) by[0][r][k] = w[k][r];
+    return out_of_view(m, (const float (*)[3][4])by, 0);
+}
 static int use_camera(void) {
     const u32 cam = U32(CAMERA_NOW);
     if (!cam) return 0;
@@ -411,15 +492,29 @@ static int use_camera(void) {
     const Matrix pixels = {{hw}, {0, hh}, {0, 0, FARTHEST}, {rect[0] * W + hw, rect[1] * H + hh, 0, 1}};
     times(p, p, pixels);
     times(camera.clip, camera.view, p);
-    gpu_window(rect[0] * W, rect[1] * H, rect[2] * W, rect[3] * H);
+    const float window[4] = {rect[0] * W, rect[1] * H, rect[2] * W, rect[3] * H};
+    memcpy(camera.window, window, sizeof window);
+    camera.low = (cz - fabsf(k)) * FARTHEST;
+    camera.high = (cz + fabsf(k)) * FARTHEST;
+    view_edges();
+    gpu_window(window[0], window[1], window[2], window[3]);
     return 1;
 }
+// The game draws each kind of crowd member into a small picture, and that on
+// flat cards. Known before it starts: which of those have a card in the view.
+static struct { u32 cam, next, count; u8 shown[32]; } crowd;
 void n_Select__5PsCam(void) {
     const u32 cam = A0, before = U32(CAMERA_NOW), was = before ? U32(before + 0x2ec) : 0, to = U32(cam + 0x2ec);
     if (was && was != to) gpu_target(0);
+    if (crowd.cam) gpu_idle = 0;
     R.r[4] = (s32)cam;
     f_001b1358();
-    if (to) gpu_target(drawn_image(to, 1));
+    if (to) {
+        struct Image* t = drawn_image(to, 1);
+        if (t) t->unmade = 0;
+        if (cam == crowd.cam && crowd.next < crowd.count && !crowd.shown[crowd.next++] && t) { t->unmade = 1; gpu_idle = IDLE; }
+        gpu_target(t);
+    }
     camera.id = 0;
 }
 static struct { u32 kind, count; float ambient[4], color[3][4], toward[3][4], position[3], range; } lights;
@@ -521,6 +616,126 @@ static void rotate(float out[4][4], const Matrix w, const float m[4][4]) { // th
     }
 }
 // Fill in one pass and draw. w: where lighting happens, relative to the world.
+// --- What the highway hides ---
+// The highway is solid, in front of the whole scene and drawn after it, so what
+// the chip draws of the scene there is painted over. Its shape is put into the
+// depth first, between the depths of the scene and its own: the scene then
+// stops at its edge and the picture is the same. That holds only if it comes
+// where it was expected, and nothing before it looks at or covers the place, so
+// both are watched all the time, and it is done only while they have held for
+// some pictures. The far end is let be: the game copies it for its fade.
+enum { FRONTS = 2, SETTLED = 8 };
+static struct Front {
+    u32 track, cam, kind, mesh;
+    const struct Mesh* shape;
+    const struct Block* block;
+    Matrix clip, stand; // where it is on the screen, and its camera in the world
+    float window[4], depth;
+    int copied, copying; // the row below what is copied from the screen: known, and this time
+    u32 good, drawn; // pictures it has held for; the last picture it was in
+    u8 placed, seen;
+} fronts[FRONTS];
+static struct Front* front; // the highway being drawn
+static u32 pictures, masks_wrong;
+static int mask_top;
+static int masked(void) { for (int i = 0; i < FRONTS; ++i) if (fronts[i].placed && !fronts[i].seen) return 1; return 0; }
+static void spoil(const char* why) {
+    for (int i = 0; i < FRONTS; ++i) {
+        if (fronts[i].placed && masks_wrong++ < 20) say("HIGHWAY MASK WRONG: %s, picture %u, highway %d of track %x, mesh %x camera %x, now %x\n", why, pictures, i, fronts[i].track, fronts[i].mesh, fronts[i].cam, U32(CAMERA_NOW));
+        fronts[i].good = fronts[i].placed = 0;
+    }
+}
+static void watch_copy(int below) { // the screen is about to be read down to this row
+    if (front && !front->seen && below > front->copying) front->copying = below;
+    if (masked() && below > mask_top) spoil("the screen is copied");
+}
+static int within(const struct Mesh* m, const Matrix clip, float low) { // all of it between the camera's ends
+    const struct Vertex* v = gpu_memory(m->block);
+    for (u32 i = 0; i < m->vertices; ++i) {
+        const float p[3] = {v[i].position[0], v[i].position[1], v[i].position[2]};
+        const float z = p[0] * clip[0][2] + p[1] * clip[1][2] + p[2] * clip[2][2] + clip[3][2], w = p[0] * clip[0][3] + p[1] * clip[1][3] + p[2] * clip[2][3] + clip[3][3];
+        if (!(w > 1e-3f) || !(z > (low + 8) * w) || !(z < FARTHEST * w)) return 0;
+    }
+    return 1;
+}
+void n_Draw__5Track(void) {
+    const u32 track = A0;
+    front = 0;
+    for (int i = 0; i < FRONTS && !front; ++i) if (fronts[i].track == track) front = &fronts[i];
+    for (int i = 0; i < FRONTS && !front; ++i) if (fronts[i].drawn + 1 < pictures) { front = &fronts[i]; memset(front, 0, sizeof *front); front->track = track; }
+    if (front) front->copying = 0;
+    o_Draw__5Track();
+    if (front && !front->seen) front->good = 0;
+    front = 0;
+}
+static void meet_front(u32 mesh, const struct Mesh* m, const Matrix clip) { // the first solid thing of a highway is about to be drawn
+    struct Front* f = front;
+    const int same = f->mesh == mesh && f->cam == U32(CAMERA_NOW) && f->shape == m && f->block == m->block && !memcmp(f->clip, clip, sizeof f->clip) &&
+                     !memcmp(f->window, camera.window, sizeof f->window);
+    if (f->placed && (!same || f->copying > f->copied)) spoil(same ? "more of the screen is copied" : f->mesh != mesh || f->cam != U32(CAMERA_NOW) ? "it is drawn otherwise" : f->shape != m || f->block != m->block ? "its shape changed" : memcmp(f->window, camera.window, sizeof f->window) ? "its window moved" : "it moved");
+    if (!same) f->good = 0;
+    if (f->copying != f->copied) { f->copied = f->copying; f->good = 0; }
+    f->seen = 1;
+    f->drawn = pictures;
+    world_of(f->stand, f->cam);
+    if (same) { ++f->good; return; }
+    f->mesh = mesh;
+    f->cam = U32(CAMERA_NOW);
+    f->kind = U32(f->cam);
+    f->shape = m;
+    f->block = m->block;
+    f->depth = camera.low - 16;
+    memcpy(f->clip, clip, sizeof f->clip);
+    memcpy(f->window, camera.window, sizeof f->window);
+}
+static int hides(u32 mat) { // nothing shows through what is drawn with it
+    if (!mat) return 0;
+    struct Look look;
+    read_look(&look, mat);
+    return look.state.blend == 1 && look.state.depth == 1 && !look.state.cut && !look.state.test_alpha;
+}
+static void place_fronts(void) { // the picture has just begun
+    ++pictures;
+    int copied = 0;
+    for (int i = 0; i < FRONTS; ++i) if (fronts[i].copied > copied) copied = fronts[i].copied;
+    for (int i = 0; i < FRONTS; ++i) {
+        struct Front* f = &fronts[i];
+        f->placed = f->seen = 0;
+        if (f->good < SETTLED || f->drawn + 1 != pictures || !f->mesh || U32(f->cam) != f->kind) continue;
+        if (get(PLACE(meshes, U32(f->mesh + OWNER))) != f->shape || f->shape->block != f->block) { f->good = 0; continue; }
+        // The whole track and what lies on its surface can be hidden: the end of a won song blows it up.
+        if (!U32(U32(f->track + TRACK) + 16 + SHOWING) || !U32(U32(f->track + TRACK_SURFACE) + 16 + SHOWING) || !U32(f->mesh + SHOWING) || !hides(U32(f->mesh + MATERIAL))) { f->good = 0; continue; } // taken away, or fading
+        const u32 was = U32(CAMERA_NOW);
+        Matrix w, clip;
+        world_of(w, f->cam);
+        // Its view is only worked out when it is next chosen: has it moved since?
+        if (memcmp(w, f->stand, sizeof w)) { f->good = 0; static int told; if (!told++) say("the highway leaves its place\n"); continue; }
+        U32(CAMERA_NOW) = f->cam;
+        camera.id = 0;
+        use_camera();
+        U32(CAMERA_NOW) = was;
+        camera.id = 0;
+        world_of(w, f->mesh + 64);
+        times(clip, w, camera.clip);
+        if (memcmp(clip, f->clip, sizeof clip) || memcmp(camera.window, f->window, sizeof f->window)) { f->good = 0; continue; }
+        if (f->good == SETTLED && !within(f->shape, clip, f->depth)) { f->good = 0; continue; }
+        const float top = f->window[1] > copied + 2 ? f->window[1] : copied + 2, bottom = f->window[1] + f->window[3];
+        if (bottom - top < 32) continue;
+        for (int r = 0; r < 4; ++r) clip[r][2] = clip[r][3] * f->depth;
+        static struct Constants c;
+        memcpy(c.clip, clip, sizeof clip);
+        c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
+        for (int k = 0; k < 4; ++k) c.ambient[k] = 1;
+        const struct State s = {.depth = 3, .mask = 1};
+        gpu_window(f->window[0], top, f->window[2], bottom - top);
+        gpu_draw(f->shape, &c, &s);
+        gpu_window(0, 0, 640, 480);
+        f->placed = 1;
+        mask_top = (int)top;
+        static int told;
+        if (!told++) say("the highway hides what is behind it from row %d\n", (int)top);
+    }
+}
 static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look* m, const Matrix w) {
     struct State* s = &m->state;
     memcpy(c->tint, m->tint, 16);
@@ -557,6 +772,8 @@ static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look*
         c->half[0] = .5f;
         c->half[1] = 1e-30f;
     }
+    if (gpu_idle != IDLE && s->depth & 5 && masked() && (!front || !front->seen) && !U32(camera.id + 0x2ec)) for (int i = 0; i < FRONTS; ++i)
+        if (fronts[i].placed && !fronts[i].seen && camera.high > fronts[i].depth + 64) { spoil("something is in front of it"); break; }
     gpu_draw(mesh, c, s);
 }
 static void draw_passes(const struct Mesh* mesh, struct Constants* c, u32 mat, u32 bones, const Matrix w) {
@@ -570,6 +787,13 @@ static void draw_passes(const struct Mesh* mesh, struct Constants* c, u32 mat, u
 }
 
 // --- What the game asks to be drawn ---
+static int leave_out(int unseen) { // 1: nothing more to do. Undone by setting gpu_idle back
+    if (!unseen) return 0;
+    ++gpu_left_out;
+    if (!gpu_keeping()) return 1;
+    gpu_idle = IDLE;
+    return 0;
+}
 void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
     const u32 mesh = A0;
     const struct Mesh* m = get(PLACE(meshes, U32(mesh + OWNER)));
@@ -580,7 +804,13 @@ void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
     if (!bones) {
         world_of(w, mesh + 64);
         times(c.clip, w, camera.clip);
+        if (front && !front->seen && U32(mesh + MATERIAL) && !U32(camera.id + 0x2ec)) {
+            if (hides(U32(mesh + MATERIAL))) meet_front(mesh, m, c.clip);
+        }
+        const u8 was = gpu_idle;
+        if (leave_out(moved_out(m, w))) return;
         draw_passes(m, &c, U32(mesh + MATERIAL), 0, w);
+        gpu_idle = was;
         return;
     }
     u32 count = 1;
@@ -606,7 +836,10 @@ void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
         _mm_storeu_ps(c.bones[b][2], r2);
     }
     memcpy(c.clip, camera.clip, 64);
+    const u8 was = gpu_idle;
+    if (leave_out(out_of_view(m, (const float (*)[3][4])c.bones, 4))) return;
     draw_passes(m, &c, U32(mesh + MATERIAL), count, count > 1 ? unit : bone[0]);
+    gpu_idle = was;
 }
 static u16* quads(u32 n);
 // Many copies of one flat card, all turned to the camera, as one drawing.
@@ -622,29 +855,95 @@ static int flat_crowd(const struct Mesh* m, u32 mesh, u32 list, const Matrix eye
     u32 count = 0;
     for (u32 n = U32(list); n != list; n = U32(n)) if (++count > MOST) return 0;
     if (count < 2) return 0;
-    struct Mesh all = {.block = gpu_allocate(count * 4 * sizeof(struct Vertex)), .vertices = count * 4, .count = count * 6, .solid = m->solid};
+    struct Mesh all = {.block = gpu_allocate(count * 4 * sizeof(struct Vertex)), .vertices = count * 4, .solid = m->solid};
     if (!all.block) return 0;
-    static u16 order[MOST * 6];
-    all.indices = order;
+    static u16 order[MOST * 6], gone[MOST * 6];
     struct Vertex card[4], *to = gpu_memory(all.block);
     memcpy(card, gpu_memory(m->block), sizeof card);
-    float turned[4][3];
-    for (int i = 0; i < 4; ++i) for (int c = 0; c < 3; ++c)
+    float turned[4][3], room[2][3] = {{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
+    for (int i = 0; i < 4; ++i) for (int c = 0; c < 3; ++c) {
         turned[i][c] = card[i].position[0] * eye[0][c] + card[i].position[1] * eye[1][c] + card[i].position[2] * eye[2][c];
-    u32 k = 0;
+        if (turned[i][c] < room[0][c]) room[0][c] = turned[i][c];
+        if (turned[i][c] > room[1][c]) room[1][c] = turned[i][c];
+    }
+    float place[3][4] = {{1}, {0, 1}, {0, 0, 1}};
+    const int keeping = gpu_keeping();
+    u32 k = 0, seen = 0, out = 0;
     for (u32 n = U32(list); n != list; n = U32(n), ++k) {
         const float* at = (const float*)AT(n + 16 + 48);
+        for (int c = 0; c < 3; ++c) place[c][3] = at[c];
+        const int past_one = sides_past((const float (*)[3])room, (const float (*)[4])place) != 0;
+        if (past_one && !keeping) continue;
         for (int i = 0; i < 4; ++i) {
             for (int c = 0; c < 3; ++c) card[i].position[c] = turned[i][c] + at[c];
             to[k * 4 + i] = card[i];
         }
-        for (int i = 0; i < 6; ++i) order[k * 6 + i] = (u16)(k * 4 + m->faces->corners[i]);
+        if (past_one) { for (int i = 0; i < 6; ++i) gone[out * 6 + i] = (u16)(k * 4 + m->faces->corners[i]); ++out; continue; }
+        for (int i = 0; i < 6; ++i) order[seen * 6 + i] = (u16)(k * 4 + m->faces->corners[i]);
+        ++seen;
     }
     static struct Constants c;
     memcpy(c.clip, camera.clip, 64);
-    draw_pass(&all, &c, &look, eye);
+    const u8 was = gpu_idle;
+    if (!seen) ++gpu_left_out;
+    if (seen) {
+        all.count = seen * 6;
+        all.indices = order;
+        draw_pass(&all, &c, &look, eye);
+    }
+    if (out) {
+        all.count = out * 6;
+        all.indices = gone;
+        gpu_idle = IDLE;
+        draw_pass(&all, &c, &look, eye);
+    }
+    gpu_idle = was;
     gpu_free(all.block);
     return 1;
+}
+void n_DrawShowing__10WorldCrowdQ211RndDrawable8DrawType(void) {
+    const u32 self = A0, end = self + 96;
+    const s64 type = R.r[5];
+    memset(&crowd, 0, sizeof crowd);
+    if (!gpu_idle && !type && U32(self + 88) && !U32(self + 144) && U32(self + 156) && U32(CAMERA_NOW) && !U32(U32(CAMERA_NOW) + 0x2ec) && use_camera()) {
+        Matrix eye;
+        world_of(eye, U32(CAMERA_NOW));
+        for (u32 n = U32(end); n != end && crowd.count < 32; n = U32(n)) {
+            const u32 member = U32(n + 16), multi = U32(n + 32);
+            if (!member || !multi) continue;
+            // A card reaches half its height up and down and a quarter to each
+            // side, along the camera's axes when turned to it. A tenth to spare.
+            const float height = fabsf(F32(n + 20)), up = height * .55f, side = height * .275f;
+            const int faces = U32(multi + 72) && U32(U32(multi + 72) + 0xe4) == 8;
+            const float card[2][3] = {{faces ? -side : -height, faces ? -1 : -height, faces ? -up : -height}, {faces ? side : height, faces ? 1 : height, faces ? up : height}};
+            int shown = U32(member + 592) != 0; // with a shadow drawn on the way: as ever
+            for (u32 i = U32(multi + 80); i != multi + 80 && !shown; i = U32(i)) {
+                const float* at = (const float*)AT(i + 16 + 48);
+                ++gpu_crowd[3];
+                float by[3][4];
+                for (int r = 0; r < 3; ++r) { for (int c = 0; c < 3; ++c) by[r][c] = faces ? eye[c][r] : r == c; by[r][3] = at[r]; }
+                shown = !sides_past((const float (*)[3])card, (const float (*)[4])by) && !behind((const float (*)[3])card, (const float (*)[4])by);
+            }
+            ++gpu_crowd[0];
+            gpu_crowd[1] += !shown;
+            gpu_crowd[2] += U32(member + 592) != 0;
+            if (gpu_trial & 16384 && !gpu_keeping()) shown = 1;
+            crowd.shown[crowd.count++] = shown;
+        }
+        crowd.cam = U32(self + 156);
+    }
+    R.r[4] = (s32)self;
+    R.r[5] = type;
+    o_DrawShowing__10WorldCrowdQ211RndDrawable8DrawType();
+    if (crowd.cam) gpu_idle = 0;
+    crowd.cam = 0;
+}
+void n_DrawShowing__9CharacterQ211RndDrawable8DrawType(void) {
+    if (crowd.cam && gpu_idle == IDLE) {
+        ++gpu_left_out;
+        if (!gpu_keeping()) return;
+    }
+    o_DrawShowing__9CharacterQ211RndDrawable8DrawType();
 }
 void n_DrawShowing__11PsMultiMeshQ211RndDrawable8DrawType(void) {
     const u32 multi = A0, mesh = U32(multi + 72), list = multi + 80;
@@ -654,12 +953,16 @@ void n_DrawShowing__11PsMultiMeshQ211RndDrawable8DrawType(void) {
     Matrix eye, w;
     world_of(eye, U32(CAMERA_NOW));
     const int faces = U32(mesh + 0xe4) == 8;
+    if (crowd.cam && crowd.next && !crowd.shown[crowd.next - 1] && !gpu_keeping()) { ++gpu_left_out; return; }
     if (flat_crowd(m, mesh, list, faces ? eye : 0)) return;
     for (u32 n = U32(list); n != list; n = U32(n)) {
         read_matrix(w, n + 16);
         if (faces) memcpy(w, eye, 48);
         times(c.clip, w, camera.clip);
+        const u8 was = gpu_idle;
+        if (leave_out(moved_out(m, w))) continue;
         draw_passes(m, &c, U32(mesh + MATERIAL), 0, w);
+        gpu_idle = was;
     }
 }
 static u16* quads(u32 n) { // corners of n four-cornered shapes
@@ -834,6 +1137,7 @@ void n_BeginDrawing__5PsRnd(void) {
     R.r[4] = (s32)self;
     camera.id = 0;
     gpu_begin((const float*)AT(self + CLEAR));
+    place_fronts();
     drawing = 1;
 }
 void n_StopDrawing__5PsRnd(void) {
