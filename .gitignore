@@ -13,3 +13,4 @@ fonts/**/*.png
 fonts/*/ofl/
 fonts/wip/
 \!ignore_Assets_and_Testing/
+assets/box_art/
