@@ -43,17 +43,25 @@ namespace gh2::synth
         // Shifts past 12 are reserved and act as 9 (psx-spx, "SPU ADPCM").
         const int32_t shift = (block[0] & 0x0f) > 12 ? 9 : (block[0] & 0x0f);
         const int32_t filter = std::min((block[0] >> 4) & 0x0f, 4);
-        for (uint32_t i = 0; i < kAdpcmBlockSamples; ++i)
+        const int32_t f0 = kAdpcmF0[filter], f1 = kAdpcmF1[filter], down = 16 + shift;
+        int32_t older = state.hist2, last = state.hist1;
+        // Each nibble goes to the top of a word, for its sign.
+        auto next = [&](uint32_t high) {
+            int32_t s = (static_cast<int32_t>(high) >> down) + ((last * f0 + older * f1 + 32) >> 6);
+            if (static_cast<uint32_t>(s + 32768) > 65535u) [[unlikely]]
+                s = clamp16(s);
+            older = last;
+            last = s;
+            *out++ = static_cast<int16_t>(s);
+        };
+        for (uint32_t i = 2; i < kAdpcmBlockBytes; ++i)
         {
-            const uint8_t byte = block[2 + i / 2];
-            const int32_t nibble = (i & 1u) ? (byte >> 4) : (byte & 0x0f);
-            int32_t s = static_cast<int16_t>(static_cast<uint16_t>(nibble << 12)) >> shift;
-            s += (state.hist1 * kAdpcmF0[filter] + state.hist2 * kAdpcmF1[filter] + 32) >> 6;
-            s = clamp16(s);
-            state.hist2 = state.hist1;
-            state.hist1 = s;
-            out[i] = static_cast<int16_t>(s);
+            const uint32_t byte = block[i];
+            next(byte << 28);
+            next((byte & 0xf0u) << 24);
         }
+        state.hist1 = last;
+        state.hist2 = older;
     }
 
     // 28 samples as the block that decodes closest to them from `state`,

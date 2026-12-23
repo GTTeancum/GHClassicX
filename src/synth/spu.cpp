@@ -95,6 +95,47 @@ namespace gh2::synth
         };
         constexpr Weights kWeights;
 
+#if defined(__i386__) || defined(__x86_64__)
+        // A voice's level and volumes, each as often as pair() needs it.
+        struct Gains
+        {
+            alignas(8) int16_t level[4], volume[4];
+        };
+
+        // Two frames of a voice: what mul15 does to each sample, four at a
+        // time. By hand: the compiler has no way to say this for a Pentium
+        // III. Nothing here can leave 16 bits: the four weights of a place
+        // never add up to more than one. `emms` must follow before anything
+        // uses floating point.
+        template <bool kSend>
+        inline void pair(const int16_t *x0, const int16_t *g0, const int16_t *x1, const int16_t *g1, const Gains &gains,
+                         int32_t *dry, int32_t *send)
+        {
+            alignas(8) static constexpr int16_t kOnes[4] = {1, 1, 1, 1};
+            __asm__("movq (%0), %%mm0\n movq %%mm0, %%mm2\n pmullw (%1), %%mm0\n pmulhw (%1), %%mm2\n"
+                    "movq (%2), %%mm1\n movq %%mm1, %%mm3\n pmullw (%3), %%mm1\n pmulhw (%3), %%mm3\n"
+                    "psrlw $15, %%mm0\n paddw %%mm2, %%mm2\n psrlw $15, %%mm1\n paddw %%mm3, %%mm3\n"
+                    "por %%mm2, %%mm0\n por %%mm3, %%mm1\n pmaddwd %4, %%mm0\n pmaddwd %4, %%mm1\n"
+                    "movq %%mm0, %%mm2\n punpckldq %%mm1, %%mm0\n punpckhdq %%mm1, %%mm2\n paddd %%mm2, %%mm0\n"
+                    "packssdw %%mm0, %%mm0\n punpcklwd %%mm0, %%mm0\n"
+                    "movq %%mm0, %%mm1\n pmullw %5, %%mm0\n pmulhw %5, %%mm1\n"
+                    "psrlw $15, %%mm0\n paddw %%mm1, %%mm1\n por %%mm1, %%mm0\n"
+                    "movq %%mm0, %%mm1\n pmullw %6, %%mm0\n pmulhw %6, %%mm1\n"
+                    "psrlw $15, %%mm0\n paddw %%mm1, %%mm1\n por %%mm1, %%mm0\n"
+                    "movq %%mm0, %%mm1\n punpcklwd %%mm0, %%mm0\n punpckhwd %%mm1, %%mm1\n"
+                    "psrad $16, %%mm0\n psrad $16, %%mm1"
+                    :
+                    : "r"(x0), "r"(g0), "r"(x1), "r"(g1), "m"(kOnes), "m"(gains.level), "m"(gains.volume)
+                    : "mm0", "mm1", "mm2", "mm3", "memory");
+            if (kSend)
+                __asm__("movq %%mm0, %%mm2\n movq %%mm1, %%mm3\n paddd (%0), %%mm2\n paddd 8(%0), %%mm3\n"
+                        "movq %%mm2, (%0)\n movq %%mm3, 8(%0)"
+                        : : "r"(send) : "mm2", "mm3", "memory");
+            __asm__("paddd (%0), %%mm0\n paddd 8(%0), %%mm1\n movq %%mm0, (%0)\n movq %%mm1, 8(%0)"
+                    : : "r"(dry) : "mm0", "mm1", "memory");
+        }
+#endif
+
         // A volume register's 15 bits, as the -0x8000..+0x7ffe it stands for.
         int32_t fixedVolume(uint16_t reg)
         {
@@ -122,14 +163,14 @@ namespace gh2::synth
         }
     }
 
-    Spu::Spu() : m_ram(kRamBytes, 0u)
+    Spu::Spu(uint8_t *ram) : m_own(ram ? 0u : kRamBytes), m_ram(ram ? ram : m_own.data())
     {
         reset();
     }
 
     void Spu::reset()
     {
-        std::fill(m_ram.begin(), m_ram.end(), 0u);
+        std::fill(m_ram, m_ram + kRamBytes, uint8_t(0));
         m_voices = {};
         m_masterL = m_masterR = 0;
         for (Reverb &r : m_reverb)
@@ -142,7 +183,7 @@ namespace gh2::synth
         {
             address %= kRamBytes;
             const uint32_t part = std::min(len, kRamBytes - address);
-            std::copy(bytes, bytes + part, m_ram.data() + address);
+            std::copy(bytes, bytes + part, m_ram + address);
             address += part;
             bytes += part;
             len -= part;
@@ -267,7 +308,7 @@ namespace gh2::synth
     // there.
     void Spu::fetchBlock(Voice &v)
     {
-        const uint8_t *block = m_ram.data() + v.nax;
+        const uint8_t *block = m_ram + v.nax;
         v.flags = block[1];
         if ((v.flags & kAdpcmLoopStart) && !v.loopWritten)
             v.loop = v.nax;
@@ -305,6 +346,11 @@ namespace gh2::synth
         const uint32_t step = std::min<uint32_t>(v.pitch, 0x3fffu);
         const int32_t level = v.level, volL = v.volL, volR = v.volR;
         const bool heard = level && (volL || volR);
+#if defined(__i386__) || defined(__x86_64__)
+        const int16_t kept = static_cast<int16_t>(level), left16 = static_cast<int16_t>(volL),
+                      right16 = static_cast<int16_t>(volR);
+        const Gains gains{{kept, kept, kept, kept}, {left16, right16, left16, right16}};
+#endif
         uint32_t counter = v.counter;
         while (frames)
         {
@@ -316,7 +362,20 @@ namespace gh2::synth
             if (heard)
             {
                 const int16_t *line = v.line + v.blockPos;
-                for (size_t f = 0; f < n; ++f)
+                size_t f = 0;
+#if defined(__i386__) || defined(__x86_64__)
+                for (; f + 2u <= n; f += 2u)
+                {
+                    const uint32_t next = counter + step;
+                    pair<kSend>(line + (counter >> 12), kWeights.w[(counter >> 4) & 0xffu], line + (next >> 12),
+                                kWeights.w[(next >> 4) & 0xffu], gains, dry, send);
+                    counter = next + step;
+                    dry += 4;
+                    if (kSend)
+                        send += 4;
+                }
+#endif
+                for (; f < n; ++f)
                 {
                     const int16_t *x = line + (counter >> 12), *g = kWeights.w[(counter >> 4) & 0xffu];
                     counter += step;
@@ -478,6 +537,9 @@ namespace gh2::synth
             }
         }
 
+#if defined(__i386__) || defined(__x86_64__)
+        __asm__("emms");
+#endif
         for (uint32_t core = 0; core < kCores; ++core)
             if (m_reverb[core].active())
                 m_reverb[core].process(m_send[core].data(), m_wet[core].data(), frames);

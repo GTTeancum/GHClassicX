@@ -82,6 +82,7 @@ namespace gh2::synth
         // follow before anything uses floating point.
         inline int32_t filter(const int16_t *x, const int16_t *weights)
         {
+#if defined(__i386__) || defined(__x86_64__)
             int32_t sum;
             __asm__("movq (%1), %%mm0\n pmaddwd (%2), %%mm0\n movq 8(%1), %%mm1\n pmaddwd 8(%2), %%mm1\n"
                     "movq 16(%1), %%mm2\n pmaddwd 16(%2), %%mm2\n movq 24(%1), %%mm3\n pmaddwd 24(%2), %%mm3\n"
@@ -97,8 +98,19 @@ namespace gh2::synth
                     : "r"(x), "r"(weights)
                     : "mm0", "mm1", "mm2", "mm3", "memory");
             return sum;
+#else
+            uint32_t sum = 0u;
+            for (uint32_t i = 0; i < kTaps + 1u; ++i)
+                sum += static_cast<uint32_t>(x[i] * weights[i]);
+            return static_cast<int32_t>(sum);
+#endif
         }
-        inline void doneFiltering() { __asm__("emms"); }
+        inline void doneFiltering()
+        {
+#if defined(__i386__) || defined(__x86_64__)
+            __asm__("emms");
+#endif
+        }
     }
 
     // Always clears the work area: the module ORs SD_REV_MODE_CLEAR_WA

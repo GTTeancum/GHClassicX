@@ -27,7 +27,8 @@ namespace gh2::synth
         static constexpr uint32_t kVoices = kCores * kVoicesPerCore; // core 0's first
         static constexpr uint32_t kPitchOne = 0x1000u; // a pitch of one sample per output frame
 
-        Spu();
+        // `ram`, if given, is kRamBytes that outlive this.
+        explicit Spu(uint8_t *ram = nullptr);
 
         void reset();
         void write(uint32_t address, const uint8_t *bytes, uint32_t len);
@@ -102,7 +103,8 @@ namespace gh2::synth
         template <bool kSend> void run(Voice &v, int32_t *dry, int32_t *send, size_t frames);
         void envelope(Voice &v);
 
-        std::vector<uint8_t> m_ram;
+        std::vector<uint8_t> m_own;
+        uint8_t *m_ram;
         std::array<Voice, kVoices> m_voices;
         int32_t m_masterL = 0, m_masterR = 0;
         Reverb m_reverb[kCores];
