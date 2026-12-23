@@ -72,6 +72,8 @@ static void write_vertices(struct Mesh* m, u32 at) {
     m->boxed = 1;
     for (u32 i = 0; i < m->vertices; ++i, at += 64) {
         const float *f = (const float*)AT(at);
+        __builtin_prefetch(f + 64, 0, 0);
+        __builtin_prefetch(f + 72, 0, 0);
         struct Vertex v = {.position = {f[0], f[1], f[2]}, .normal = pack_normal(f + 4), .uv = {f[12], f[13]}};
         for (int c = 0; c < 4; ++c) v.color[c] = whole(f[8 + c]);
         if (v.color[3] != 32767) m->solid = 0;
@@ -794,8 +796,50 @@ static int leave_out(int unseen) { // 1: nothing more to do. Undone by setting g
     gpu_idle = IDLE;
     return 0;
 }
+// The game walks lists of things to draw that lie all over its memory, and the
+// processor would wait for each in turn. They are asked for a few ahead, in
+// steps, as each says where the next part is. Only asked for: nothing depends
+// on it, and an address that makes no sense is let be.
+enum { SHOWN_BY = 52, AHEAD = 6 }; // the routines of a drawable
+static u32 mesh_kind; // those of a model
+static struct { u32 node, end, next[AHEAD]; } walk;
+static inline int sane(u32 a) { return a - 4096 < (32u << 20) - 8192 && !(a & 3); }
+#define ASK(p) __builtin_prefetch(p, 0, 3)
+static void look_ahead(void) {
+    if (gpu_trial & 256) return;
+    u32* q = walk.next;
+    for (int i = AHEAD - 1; i; --i) q[i] = q[i - 1];
+    q[0] = 0;
+    if (walk.node != walk.end && sane(walk.node)) {
+        const u32 o = U32(walk.node + 8);
+        walk.node = U32(walk.node);
+        if (sane(walk.node)) ASK(AT(walk.node));
+        if (sane(o)) { q[0] = o; ASK(AT(o)); ASK(AT(o + 32)); }
+    }
+    if (q[1]) {
+        const u32 o = q[1];
+        if (!U32(o + SHOWING) || U32(o + SHOWN_BY) != mesh_kind) q[1] = 0;
+        else for (u32 i = 64; i < 320; i += 32) ASK(AT(o + i));
+    }
+    if (q[2]) { const u32 key = U32(q[2] + OWNER); q[2] = (u32)&meshes[(key >> 4 ^ key >> 14) & 1023]; ASK((void*)q[2]); }
+    if (q[3]) { q[3] = *(u32*)q[3]; if (q[3]) ASK((void*)q[3]); }
+    if (q[4]) { const char* m = ((struct Things*)q[4])->value; if (m) { ASK(m); ASK(m + 32); } }
+}
+static void look_along(u32 list, void (*go)(void)) {
+    const __typeof__(walk) was = walk;
+    memset(&walk, 0, sizeof walk);
+    walk.end = list;
+    walk.node = U32(list);
+    for (int i = 0; i < AHEAD - 2; ++i) look_ahead();
+    go();
+    walk = was;
+}
+void n_DrawShowing__8RndGroupQ211RndDrawable8DrawType(void) { look_along(A0 + 336, o_DrawShowing__8RndGroupQ211RndDrawable8DrawType); }
+void n_DrawShowing__6RndDirQ211RndDrawable8DrawType(void) { look_along(A0 + 464, o_DrawShowing__6RndDirQ211RndDrawable8DrawType); }
+void n_func_003d8e08(void) { look_ahead(); o_func_003d8e08(); }
 void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
     const u32 mesh = A0;
+    mesh_kind = U32(mesh + SHOWN_BY);
     const struct Mesh* m = get(PLACE(meshes, U32(mesh + OWNER)));
     if (!m || !m->count || !m->block || !use_camera()) return;
     static struct Constants c;

@@ -10,7 +10,9 @@ struct Vertex { // 32 bytes, read directly by the chip
 };
 // Corners on a 16-byte boundary so that sending them is quick: three to a
 // triangle, or one strip of the same triangles in the same order.
-struct Faces { u16* corners; u32 count, sent, strip, most, users, drawn; };
+struct Faces { u16* corners; u32 count, sent, strip, most, users, drawn;
+    struct Kept { struct Block* block; u32 picture, lap; } kept[3];
+    struct Faces *next, **before; }; // the same as commands the chip reads there itself, and when it last did
 struct Mesh {
     struct Block* block; // vertices
     struct Faces* faces;

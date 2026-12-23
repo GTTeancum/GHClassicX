@@ -176,6 +176,10 @@ DrawShowing__13PsParticleSysQ211RndDrawable8DrawType
 DrawShowing__11PsMultiMeshQ211RndDrawable8DrawType
 +DrawShowing__10WorldCrowdQ211RndDrawable8DrawType
 +DrawShowing__9CharacterQ211RndDrawable8DrawType
+# The lists of things to draw, looked ahead in.
++DrawShowing__8RndGroupQ211RndDrawable8DrawType
++DrawShowing__6RndDirQ211RndDrawable8DrawType
++func_003d8e08
 DrawShowing__6PsMeshQ211RndDrawable8DrawType
 DrawFaces__6PsMesh
 sceMpegInit

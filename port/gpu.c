@@ -104,11 +104,18 @@ static void release(struct Block* b) {
 static void release_waiting(unsigned i) {
     while (waiting[i]) { struct Block* b = waiting[i]; waiting[i] = b->next; release(b); }
 }
+static struct Faces* every; // all there are
+static u32 go_without; // no lists are kept until this picture
+static void drop_kept(void) { // the lists kept for the chip only save time: anything else that needs the room goes first
+    for (struct Faces* f = every; f; f = f->next) for (int i = 0; i < 3; ++i) { gpu_free(f->kept[i].block); f->kept[i].block = 0; }
+    go_without = frame + 600;
+}
 struct Block* gpu_allocate(u32 bytes) {
     const u32 size = (bytes + 127) & ~127u;
     if (!bytes) return 0;
     struct Block* b = find(size);
     if (!b) { // let the chip finish, then everything already let go is free
+        drop_kept();
         while (pb_busy()) {}
         for (int i = 0; i < LAG; ++i) release_waiting(i);
         b = find(size);
@@ -282,6 +289,8 @@ struct Faces* gpu_faces(const u16* corner, u32 count) {
     if (!f) fail("no memory for %u corners", count);
     *f = (struct Faces){.corners = (u16*)(((u32)(f + 1) + 15) & ~15u), .count = count, .sent = sent, .strip = n != 0, .users = 1};
     memcpy(f->corners, n ? joined : corner, sent * 2);
+    if ((f->next = every)) every->before = &f->next;
+    *(f->before = &every) = f;
     free(joined);
     for (u32 i = 0; i < count; ++i) if (corner[i] > f->most) f->most = corner[i];
     return f;
@@ -316,8 +325,44 @@ static void stream(uint32_t* to, const void* from, u32 words) {
     }
 }
 extern uint32_t* ghx_reserve(unsigned words);
+// The chip can go and read a list where it is kept, if that ends with the way
+// back. (Its call and return do not serve: it returns, but refuses the next
+// call.) The way back is written for each drawing, so a list the chip may still
+// have to read cannot be used again yet: up to three are kept, for the
+// pictures that wait at once. Without a free one it is copied as before.
+enum { LONGEST = 2047, WORTH = 16, ROOM_LEFT = 1 << 20 }; // of one command; pairs below which copying is as quick; graphics memory not to be used for this
+static u32 lap, jumped, copied; // lap: goes up when the chip has nothing left to read
+static uint32_t* go_and_read(uint32_t* p, struct Faces* f) { // p after it, or 0
+    const u32 pairs = f->sent / 2, runs = (pairs + LONGEST - 1) / LONGEST, words = pairs + runs + (f->sent & 1) * 2;
+    if (pairs < WORTH || gpu_trial & 256) return 0;
+    struct Kept* k = f->kept;
+    for (;; ++k) {
+        if (k == f->kept + 3) return 0;
+        if (!k->block) {
+            if (arena_size - arena_used < ROOM_LEFT || (s32)(go_without - frame) > 0 || !(k->block = gpu_allocate(words * 4 + 4))) return 0;
+            uint32_t* to = gpu_memory(k->block);
+            for (u32 at = 0; at < pairs;) {
+                const u32 n = pairs - at < LONGEST ? pairs - at : LONGEST;
+                push(to++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
+                memcpy(to, f->corners + at * 2, n * 4);
+                to += n;
+                at += n;
+            }
+            if (f->sent & 1) push1(to, NV097_ARRAY_ELEMENT32, f->corners[f->sent - 1]);
+            break;
+        }
+        if (k->lap != lap || (s32)(k->picture - gpu_finished()) <= 0) break;
+    }
+    k->picture = frame;
+    k->lap = lap;
+    *p++ = (arena_physical + k->block->at) | 1;
+    ((volatile uint32_t*)gpu_memory(k->block))[words] = ((u32)p & 0x3ffffff) | 1;
+    return p;
+}
 void gpu_let_go(struct Faces* f) {
     if (!f || --f->users) return;
+    for (int i = 0; i < 3; ++i) gpu_free(f->kept[i].block);
+    if ((*f->before = f->next)) f->next->before = f->before;
     free(f);
 }
 struct Note { u32 size, shown, count, vertices, format, on; struct State state; float tint[4]; u32 at; float clip[4][4]; } gpu_notes[1024];
@@ -449,7 +494,6 @@ static void draw(const struct Mesh* m, const struct Constants* c, const struct S
         p = raster(p, s);
         if (gpu_trial & 32) { p = texture(p, 0, 0); struct State u = *s; u.image = 0; p = combine(p, &u); }
         if (gpu_trial & 128) p = push1(p, NV097_SET_ALPHA_TEST_ENABLE, 0);
-        if (gpu_trial & 256) p = push1(p, NV097_SET_TEXTURE_FILTER, 0x01012000);
         pb_end(p);
         now.state = *s;
         now.valid = 1;
@@ -464,7 +508,16 @@ static void draw(const struct Mesh* m, const struct Constants* c, const struct S
         now.vertices = at;
     }
     p = push1(p, NV097_SET_BEGIN_END, m->faces && m->faces->strip ? NV097_SET_BEGIN_END_OP_TRIANGLE_STRIP : NV097_SET_BEGIN_END_OP_TRIANGLES);
+    uint32_t* const back = m->faces ? go_and_read(p, m->faces) : 0;
+    if (back) {
+        pb_end(push1(back, NV097_SET_BEGIN_END, NV097_SET_BEGIN_END_OP_END));
+        ++jumped;
+        ++tally.draws;
+        tally.triangles += m->count / 3;
+        return;
+    }
     if (m->faces) {
+        ++copied;
         pb_end(p);
         const u16* from = m->faces->corners;
         const int again = frame == m->faces->drawn; // crowds share their shapes
@@ -731,6 +784,7 @@ static u32 play_tape(u32 trial) { // gives the chip's time in microseconds
     gpu_trial = trial;
     replaying = 1;
     while (pb_busy()) {}
+    ++lap;
     const u64 from = machine_ticks();
     start_drawing(wiped);
     for (u32 at = 0; at < taped;) {
@@ -967,6 +1021,8 @@ void gpu_end(void) {
             (u32)(spent.game / 60 * 1000 / 294912), (u32)(spent.game_worst * 1000 / 294912), (u32)(spent.queue / 60 * 1000 / 294912), tally.disorder, ghx_rescue_count(), ghx_missed_count());
         if (tally.chips) say("chip %u us, worst %u; processor's worst picture %u us\n", tally.chip / tally.chips, tally.chip_worst, tally.step_worst);
         say("left out %u drawings a picture; crowd members %u, not needed %u, with shadow %u, cards %u\n", gpu_left_out / 60, gpu_crowd[0], gpu_crowd[1], gpu_crowd[2], gpu_crowd[3]);
+        say("lists read where they are %u, copied %u\n", jumped / 60, copied / 60);
+        jumped = copied = 0;
         memset(gpu_crowd, 0, sizeof gpu_crowd);
         gpu_left_out = 0;
         tally.chip = tally.chip_worst = tally.chips = tally.step_worst = 0;
@@ -979,7 +1035,18 @@ void gpu_end(void) {
     }
 }
 extern void (*ghx_stuck)(void);
-static void stuck(void) { fail("the graphics chip stopped"); }
+extern volatile uint32_t ghx_reader[4];
+static void stuck(void) {
+    say("its reader gave up %u times: state %x at %x, to come back to %x\n", ghx_reader[0], ghx_reader[1], ghx_reader[2], ghx_reader[3]);
+    #define PFIFO(at) (*(volatile u32*)(0xfd003200 + (at)))
+    const u32 get = PFIFO(0x44), back = PFIFO(0x4c);
+    say("chip reads at %x, told to %x, comes back to %x, state %x, error state %x, busy %x; its memory %x to %x\n", get, PFIFO(0x40), back, PFIFO(0x28), PFIFO(0x20), *(volatile u32*)0xfd400700, arena_physical, arena_physical + arena_size);
+    for (int k = 0; k < 2; ++k) {
+        const u32 at = (k ? back : get) & 0x3fffffc;
+        if (at > 64) for (int i = -8; i < 8; ++i) say("  %x: %08x\n", at + i * 4, *(volatile u32*)(0x80000000 | (at + i * 4)));
+    }
+    fail("the graphics chip stopped");
+}
 extern void pb_assign_tile(int index, DWORD at, DWORD size, DWORD pitch, DWORD tag, DWORD offset, DWORD flags);
 void gpu_start(void) {
     pb_set_color_format(NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8, 0);

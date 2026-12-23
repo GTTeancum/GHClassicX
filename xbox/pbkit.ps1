@@ -58,8 +58,12 @@ static uint32_t *ghx_free, *ghx_told; // room known to be free; how far the chip
 static int ghx_lazy;
 static uint32_t *ghx_reading(DWORD since)
 {
-    if (ghx_stuck && KeTickCount - since > 5000) ghx_stuck();
-    return (uint32_t *)(*(volatile DWORD *)(pb_DmaUserAddr + 0x44 / 4) | 0x80000000);
+    for (;;) {
+        if (ghx_stuck && KeTickCount - since > 5000) ghx_stuck();
+        uint32_t *at = (uint32_t *)(*(volatile DWORD *)(pb_DmaUserAddr + 0x44 / 4) | 0x80000000);
+        if (at >= pb_Head && at <= pb_Tail) return at;
+        // Otherwise it is in a list kept elsewhere, and soon back.
+    }
 }
 static void ghx_tell(void)
 {
@@ -94,6 +98,16 @@ Edit-PbSource "    pb_Put=pEnd;`n`n    pb_start(); //start (or continue) reading
     if (!ghx_lazy || pb_Put < ghx_told || pb_Put - ghx_told >= 1024) ghx_tell();
 '@
 Edit-PbSource "int pb_busy(void)`n{" "static void ghx_tell(void);`nint pb_busy(void)`n{`n    ghx_tell();"
+# What the queue's reader objected to, for the log.
+Edit-PbSource "    if (status&NV_PFIFO_INTR_0_DMA_PUSHER_PENDING)`n    {`n" @'
+    if (status&NV_PFIFO_INTR_0_DMA_PUSHER_PENDING)
+    {
+        if (!ghx_reader[0]++) {
+            ghx_reader[1] = VIDEOREG(NV_PFIFO_CACHE1_DMA_STATE);
+            ghx_reader[2] = VIDEOREG(NV_PFIFO_CACHE1_DMA_GET);
+            ghx_reader[3] = VIDEOREG(NV_PFIFO_CACHE1_DMA_SUBROUTINE);
+        }
+'@
 $process = [System.Diagnostics.ProcessStartInfo]::new()
 $process.WorkingDirectory = $root
 $process.FileName = Join-Path $Msys 'usr\bin\bash.exe'

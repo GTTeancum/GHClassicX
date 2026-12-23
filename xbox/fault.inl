@@ -3,6 +3,7 @@
 #include "scanout.h"
 
 volatile uint32_t ghx_faults;
+volatile uint32_t ghx_reader[4]; // times the reader of the queue gave up; the first time, its state, where, and where it was to come back to
 volatile GhxFault ghx_fault_seen[8];
 
 static int ghx_fault(DWORD status, DWORD source, DWORD method, DWORD data)
