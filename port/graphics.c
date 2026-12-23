@@ -53,24 +53,9 @@ static void drop(struct Table* t, u32 key) {
         if (((i - slot_of(t, t->all[i].key)) & t->mask) >= ((i - gap) & t->mask)) { t->all[gap] = t->all[i]; gap = i; }
     t->all[gap] = (struct Known){0};
 }
-// Models and pictures: two of the processor's cache lines each, and side by side.
-union Line { union Line* next; u8 bytes[64]; };
+#include "lines.h"
 _Static_assert(sizeof(struct Mesh) <= 64 && sizeof(struct Image) <= 64, "fits");
-static union Line* free_lines;
-static void* new_line(void) {
-    if (!free_lines) {
-        enum { MORE = 128 };
-        u8* more = malloc((MORE + 1) * sizeof(union Line));
-        if (!more) fail("no memory for models and pictures");
-        more += -(u32)more & 63;
-        for (int i = MORE; i--;) { union Line* l = (union Line*)more + i; l->next = free_lines; free_lines = l; }
-    }
-    union Line* l = free_lines;
-    free_lines = l->next;
-    memset(l, 0, sizeof *l);
-    return l;
-}
-static void free_line(void* p) { union Line* l = p; l->next = free_lines; free_lines = l; }
+void graphics_tidy(void) { tidy_lines(); }
 // --- Models ---
 static void let_go(struct Mesh* m) {
     if (!m || --m->users) return;

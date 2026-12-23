@@ -82,6 +82,14 @@ static __attribute__((noinline)) void move_program(u8* home) {
     __asm__ volatile("movl %%cr3, %0\n movl %0, %%cr3" : "=r"(v) : : "memory");
 }
 int dlmallopt(int what, int value); // of the toolkit's malloc
+int dlmalloc_trim(size_t spare);
+size_t dlmalloc_footprint(void);
+void machine_tidy(void) {
+    const size_t before = dlmalloc_footprint();
+    const u64 from = machine_ticks();
+    dlmalloc_trim(0);
+    say("tidied: %u KB of the port's own became %u, in %u us\n", (unsigned)(before >> 10), (unsigned)(dlmalloc_footprint() >> 10), (unsigned)((machine_ticks() - from) * 1000 / 294912));
+}
 static void find_big_pages(void) { // first of all, while there is unbroken memory
     if (!NT_SUCCESS(set_aside)) fail("the game's memory is taken, %08x", (u32)set_aside);
     if (program_end() > DATA) fail("this program is too long: it ends at %08x", program_end());
@@ -124,7 +132,6 @@ static volatile u32 robot_alive; // goes up as long as the game looks at its con
 static const char* volatile robot_screen;
 static volatile int robot_leaving;
 struct Pool { size_t arena, pieces, small, mapped, mapped_bytes, most, small_bytes, used, unused, top; } dlmallinfo(void);
-size_t dlmalloc_footprint(void);
 void machine_pool(void) { // this program's own small things, and what is left of the console's memory
     MM_STATISTICS m = {.Length = sizeof m};
     MmQueryStatistics(&m);

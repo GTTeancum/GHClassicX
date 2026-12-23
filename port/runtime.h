@@ -27,6 +27,8 @@ u64 machine_ticks(void); // 294.912 MHz
 void machine_wait_frame(void);
 unsigned machine_memory_wanted(void); // still to be set aside for the game
 unsigned record_memory_wanted(void); // and for recording
+void machine_tidy(void); // give what is no longer used back to the system
+void graphics_tidy(void);
 void* machine_keep(unsigned size); // memory of the machine's own, for good
 void* for_the_system(void* p); // the address the kernel and the hardware know memory of ours by
 int machine_wide(void); // as set in the Xbox's own menu

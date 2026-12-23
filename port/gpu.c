@@ -110,6 +110,19 @@ static void release_waiting(unsigned i) {
     while (waiting[i]) { struct Block* b = waiting[i]; waiting[i] = b->next; release(b); }
 }
 static struct Faces* every; // all there are
+// A hall or a menu has gone when much of the graphics memory was let go, and the next is on its way when
+// it fills again. Between the two, what this program no longer needs itself goes back to the system.
+// In a song it never varies by as much, so this does not happen there.
+static void tidy(void) {
+    enum { GONE = 3 << 20, COMING = 64 << 10 };
+    static u32 high, low;
+    if (arena_used > high) high = low = arena_used;
+    if (arena_used < low) low = arena_used;
+    if (high - low < GONE || arena_used < low + COMING) return;
+    high = low = arena_used;
+    graphics_tidy();
+    machine_tidy();
+}
 static u32 go_without; // no lists are kept until this picture
 static void drop_kept(void) { // the lists kept for the chip only save time: anything else that needs the room goes first
     for (struct Faces* f = every; f; f = f->next) for (int i = 0; i < 3; ++i) { gpu_free(f->kept[i].block); f->kept[i].block = 0; }
@@ -1155,6 +1168,7 @@ void gpu_end(void) {
         }
         late_at = 0;
     }
+    tidy();
     if (++tally.frames == 60) {
         say("picture %u: %u late of 60, drawing took %u us, worst %u us, %u draws, %u triangles, %u KB graphics memory (peak %u), chip behind %u, %u KB free; between pictures %u us, worst %u; waiting to show %u us, out of order %u; refreshes caught late %u, missed %u\n", frame, tally.late,
             (u32)(tally.busy / 60 * 1000 / 294912), (u32)(tally.worst * 1000 / 294912), tally.draws / 60, tally.triangles / 60, arena_used >> 10, arena_peak >> 10, tally.behind, memory_free(),
