@@ -2,6 +2,7 @@
 import os, re, subprocess
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import pack
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "build/port/programs.h"
 SOURCE = ROOT / "port/mesh.vs.cg"
@@ -23,9 +24,10 @@ def build(i):
     path.unlink()
     rows = re.findall(r"^(?:0x[0-9a-f]{8},\s*){4}$", words, re.M)
     assert 0 < len(rows) <= 136, (i, words[:300])
-    return rows, constants
+    rows = pack.pack([[int(v, 16) for v in re.findall(r"0x[0-9a-f]{8}", r)] for r in rows], i)
+    return ["    " + ", ".join(f"0x{v:08x}" for v in r) + "," for r in rows], constants
 
-if not OUT.exists() or OUT.stat().st_mtime < max(SOURCE.stat().st_mtime, Path(__file__).stat().st_mtime):
+if not OUT.exists() or OUT.stat().st_mtime < max(p.stat().st_mtime for p in (SOURCE, Path(__file__), Path(pack.__file__))):
     with ThreadPoolExecutor(8) as pool:
         built = list(pool.map(build, range(60)))
     values = max((c for _, c in built), key=lambda c: sum(len(v) for _, v in c))

@@ -334,7 +334,7 @@ enum { LONGEST = 2047, WORTH = 16, ROOM_LEFT = 1 << 20 }; // of one command; pai
 static u32 lap, jumped, copied; // lap: goes up when the chip has nothing left to read
 static uint32_t* go_and_read(uint32_t* p, struct Faces* f) { // p after it, or 0
     const u32 pairs = f->sent / 2, runs = (pairs + LONGEST - 1) / LONGEST, words = pairs + runs + (f->sent & 1) * 2;
-    if (pairs < WORTH || gpu_trial & 256) return 0;
+    if (pairs < WORTH) return 0;
     struct Kept* k = f->kept;
     for (;; ++k) {
         if (k == f->kept + 3) return 0;
@@ -630,7 +630,7 @@ static void cover(const struct Image* from, float x, float y, float w, float h, 
     }
     memcpy(gpu_memory(m.block), v, sizeof v);
     struct Constants c = {.clip = {{1}, {0, 1}, {0, 0, 1}, {0, 0, 0, 1}}, .tint = {1, 1, 1, 1}, .ambient = {1, 1, 1, 1},
-                          .mode = {1, 1}, .u = {1}, .v = {0, 1}};
+                          .mode = {1, 1, 0, 1}, .u = {1}, .v = {0, 1}};
     const struct State s = {.image = from, .blend = blend, .whole = whole};
     gpu_draw(&m, &c, &s);
     gpu_free(m.block);

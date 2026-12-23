@@ -743,7 +743,10 @@ static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look*
     memcpy(c->tint, m->tint, 16);
     c->mode[0] = m->prelit;
     c->mode[1] = m->scale;
+    c->mode[3] = 1;
     memcpy(c->u, m->uv, 32);
+    c->u[3] = c->u[2]; // the program multiplies the last by 1, and the one before by 0
+    c->v[3] = c->v[2];
     memset(c->direction, 0, sizeof c->direction + sizeof c->light);
     s->point = 0;
     if (!m->lit) for (int i = 0; i < 4; ++i) c->ambient[i] = 1;
@@ -806,7 +809,6 @@ static struct { u32 node, end, next[AHEAD]; } walk;
 static inline int sane(u32 a) { return a - 4096 < (32u << 20) - 8192 && !(a & 3); }
 #define ASK(p) __builtin_prefetch(p, 0, 3)
 static void look_ahead(void) {
-    if (gpu_trial & 256) return;
     u32* q = walk.next;
     for (int i = AHEAD - 1; i; --i) q[i] = q[i - 1];
     q[0] = 0;
@@ -916,7 +918,7 @@ static int flat_crowd(const struct Mesh* m, u32 mesh, u32 list, const Matrix eye
     for (u32 n = U32(list); n != list; n = U32(n), ++k) {
         const float* at = (const float*)AT(n + 16 + 48);
         for (int c = 0; c < 3; ++c) place[c][3] = at[c];
-        const int past_one = sides_past((const float (*)[3])room, (const float (*)[4])place) != 0;
+        const int past_one = sides_past((const float (*)[3])room, (const float (*)[4])place) || behind((const float (*)[3])room, (const float (*)[4])place);
         if (past_one && !keeping) continue;
         for (int i = 0; i < 4; ++i) {
             for (int c = 0; c < 3; ++c) card[i].position[c] = turned[i][c] + at[c];

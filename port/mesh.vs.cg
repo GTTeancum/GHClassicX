@@ -5,7 +5,7 @@ struct Input {
     float4 position : POSITION;
     float3 normal : NORMAL;
     float4 color : DIFFUSE;
-    float2 tex : TEXCOORD0;
+    float4 tex : TEXCOORD0; // two are given: the chip adds 0 and 1
 };
 struct Output {
     float4 position : POSITION;
@@ -18,6 +18,8 @@ float3 turn(float3 n, float4 x, float4 y, float4 z) { return float3(dot(n,x.xyz)
 // UNLIT: for drawings whose light colours are all 0. The rest is the same.
 // k: 0 bones, 12 clip, 16 tint, 17 ambient, 18 directions by axis or the
 // point light, 21 light colours, 24 mode, 25 u and v, 27 texture rows, 31 half.
+// mode: 1 with the corners' own colour, the colours' scale, unused, 1.
+// The chip keeps colours between 0 and 1, so nothing here keeps them above 0.
 Output main(Input v, uniform float4 k[32] : C0) {
     Output o;
     float3 p = v.position.xyz;
@@ -65,13 +67,13 @@ Output main(Input v, uniform float4 k[32] : C0) {
 #endif
     float4 base = lerp(k[16],vertex,k[24].x);
 #if UNLIT
-    float3 rgb = max(min(base.rgb*k[17].rgb,1.0),0.0);
+    float3 rgb = min(base.rgb*k[17].rgb,1.0);
 #else
-    float3 rgb = max(min(base.rgb*k[17].rgb + lit*k[16].rgb,1.0),0.0);
+    float3 rgb = min(base.rgb*k[17].rgb + lit*k[16].rgb,1.0);
 #endif
-    o.color = float4(rgb*k[24].y, base.a);
+    o.color = float4(rgb, base.a)*k[24].yyyw;
 #if TEXGEN == 0
-    float2 t = v.tex;
+    float4 uv = v.tex;
 #elif TEXGEN == 1
     float2 t = p.x*k[27].xy + p.y*k[28].xy + p.z*k[29].xy + k[30].xy;
 #elif TEXGEN == 2
@@ -82,7 +84,9 @@ Output main(Input v, uniform float4 k[32] : C0) {
 #else
     float2 t = n.x*k[27].xy + n.y*k[28].xy + n.z*k[29].xy + k[30].xy;
 #endif
-    float3 uv = float3(t,1.0);
-    o.tex = float4(dot(uv,k[25].xyz),dot(uv,k[26].xyz),0.0,1.0);
+#if TEXGEN != 0
+    float4 uv = float4(t,0.0,1.0);
+#endif
+    o.tex = float4(dot(uv,k[25]),dot(uv,k[26]),0.0,1.0);
     return o;
 }
