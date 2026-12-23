@@ -41,8 +41,9 @@ struct Mesh { // what a drawing needs of it is in its first 32 bytes
 extern u8 gpu_idle;
 enum { IDLE = 1 };
 extern u32 gpu_left_out; // how many drawings that was
-extern u32 gpu_crowd[4]; // crowd members: asked for, not needed, kept for a shadow, and the cards looked at
+void gpu_cut(void); // the camera has jumped
 extern u32 gpu_who; // what is being drawn: any number that is the same from one picture to the next. 0: not known
+extern u32 gpu_crowd[4]; // crowd members: asked for, not needed, kept for a shadow, and the cards looked at
 int gpu_keeping(void); // a picture is being kept for that
 struct Image {
     struct Block* block;
@@ -73,7 +74,8 @@ struct State {
     u8 unseen; // set by gpu_draw: 1 leaves out dots of no strength, 2 those that come out black
     u8 whole; // solid whatever the image says
     u8 mask; // only keeps what is behind it from being drawn
-    u8 rest[2]; // 0: states are compared whole
+    u8 over; // 1: the drawing after this one paints over all of it. 2: paints over the one before, and takes over its depth; 3: its colour only
+    u8 rest; // 0: states are compared whole
 };
 
 void gpu_start(void);
@@ -86,6 +88,7 @@ void gpu_copy_screen(struct Image* to, int x, int y);
 void gpu_draw(const struct Mesh* mesh, const struct Constants* c, const struct State* s);
 struct Block* gpu_allocate(u32 bytes);
 struct Faces* gpu_faces(const u16* corners, u32 count);
+void gpu_layers(const struct Mesh* mesh, struct State* s, struct State* next, int own_colours, float alpha); // of one model, before the first is drawn
 void gpu_let_go(struct Faces* faces);
 void gpu_free(struct Block* block); // once the chip is done with it
 extern volatile u32 gpu_trial;

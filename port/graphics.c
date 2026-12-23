@@ -506,6 +506,17 @@ static int use_camera(void) {
     memcpy(camera.seen, AT(cam + 0xc0), 64);
     memcpy(camera.seen + 64, AT(cam + 0x2c0), 48);
     read_matrix(camera.view, cam + 0xc0);
+    static struct { u32 id; float way[3], eye[3]; } last[16]; // where each looked before
+    const u32 slot = cam >> 4 ^ cam >> 10;
+    float turned = 0, moved = 0;
+    for (int i = 0; i < 3; ++i) {
+        turned += fabsf(last[slot % 16].way[i] - camera.view[i][1]);
+        moved += fabsf(last[slot % 16].eye[i] - camera.eye[i]);
+        last[slot % 16].way[i] = camera.view[i][1];
+        last[slot % 16].eye[i] = camera.eye[i];
+    }
+    if (last[slot % 16].id == cam && (turned > .2f || moved > 100)) gpu_cut();
+    last[slot % 16].id = cam;
     const float n = F32(cam + 0x2c0), f = F32(cam + 0x2c4), fov = F32(cam + 0x2c8), z0 = F32(cam + 0x2cc), z1 = F32(cam + 0x2d0);
     const float *rect = (const float*)AT(cam + 0x2d4);
     const u32 tex = U32(cam + 0x2ec);
@@ -833,12 +844,20 @@ static void draw_pass(const struct Mesh* mesh, struct Constants* on_16, struct L
 }
 static void draw_passes(const struct Mesh* mesh, struct Constants* c, u32 mat, u32 bones, const Matrix w) {
     if (!mat) mat = U32(DEFAULT_MATERIAL);
-    for (int n = 0; mat && n < 16; mat = U32(mat + NEXT_PASS), ++n) {
-        struct Look look;
-        read_look(&look, mat);
-        look.state.bones = bones;
-        draw_pass(mesh, c, &look, w);
+    struct Look looks[2], *look = &looks[0], *next = &looks[1];
+    read_look(look, mat);
+    look->state.bones = bones;
+    for (int n = 0; n < 16; ++n) {
+        mat = U32(mat + NEXT_PASS);
+        if (mat) {
+            read_look(next, mat);
+            next->state.bones = bones;
+            gpu_layers(mesh, &look->state, &next->state, next->prelit, next->tint[3]);
+        }
+        draw_pass(mesh, c, look, w);
+        if (!mat) break;
         if (gpu_who) ++gpu_who;
+        struct Look* const x = look; look = next; next = x;
     }
     gpu_who = 0;
 }

@@ -1,5 +1,6 @@
-"""Make a vertex program shorter with the same results: the compiler neither
-writes a place and a register at once nor uses the chip's second unit.
+"""Make a vertex program quicker with the same results: the compiler neither
+writes a place and a register at once nor uses the chip's second unit, and
+has steps wait for the one before.
 Works on the chip's own words, four to a step; port/shaders.py checks each."""
 import random
 import struct
@@ -171,6 +172,126 @@ def pair(p):  # a step the second unit can do goes along with another
     return False
 
 
+# --- The order of the steps ---
+# A step that needs what the one just before it made waits a step's time for
+# it. The order that waits least does the same sums, only sooner.
+def made(s):  # each thing a step makes: how, in which register, which parts
+    if s["mmask"]: yield "mac", s["r"], bits(s["mmask"])
+    if s["imask"]: yield "ilu", 1 if s["mac"] else s["r"], bits(s["imask"])
+    if s["omask"] and s["out"] == 0: yield "place", 12, bits(s["omask"])
+
+
+def waits(program):
+    parts = lambda s: {(r, q) for _, r, at in made(s) for q in at}
+    return sum(bool(parts(a) & reads(b)) for a, b in zip(program, program[1:]))
+
+
+class Order:
+    def __init__(self, program):
+        self.p, n = program, len(program)
+        self.home, self.makes, self.takes = {}, [], []  # what is read together stays in one register
+        holds, after, self.needs = {}, [set() for _ in range(n)], [set() for _ in range(n)]
+        for j, s in enumerate(program):
+            self.takes.append({})
+            for k in operands(s):
+                if s[k + "m"] != REGISTER: continue
+                from_ = [holds[s[k + "r"], q] for q in set(used(s, k))]
+                for d in from_:
+                    self.needs[j].add(d[0])
+                    self.join(d, from_[0])
+                self.takes[j][k] = from_
+            self.makes.append([(j, how) for how, _, _ in made(s)])
+            for how, r, at in made(s):
+                self.home[j, how] = (j, how)
+                for q in at: holds[r, q] = (j, how)
+        # Within one register the old number must have been read before the next is written.
+        last, readers, wrote = {}, {}, {}
+        for j, s in enumerate(program):
+            for k in self.takes[j]:
+                for q in set(used(s, k)): readers.setdefault((self.find(self.takes[j][k][0]), q), set()).add(j)
+            for how, _, at in made(s):
+                for q in at:
+                    x = self.find((j, how)), q
+                    after[j] |= readers.pop(x, set()) - {j} | ({last[x]} if x in last else set())
+                    last[x] = j
+            for x in outputs(s):
+                if x in wrote: after[j].add(wrote[x])
+                wrote[x] = j
+        self.before = [a | b for a, b in zip(after, self.needs)]
+        self.then = [[j for j in range(n) if i in self.before[j]] for i in range(n)]
+        self.far = [0] * n  # steps' time from here to the end
+        for i in reversed(range(n)):
+            self.far[i] = 1 + max([self.far[j] + (i in self.needs[j]) for j in self.then[i]], default=0)
+
+    def find(self, d):
+        while self.home[d] != d: d = self.home[d]
+        return d
+
+    def join(self, a, b): self.home[self.find(a)] = self.find(b)
+
+    def one(self, pick, spread):
+        left, order = [len(b) for b in self.before], []
+        weight = [f + pick.uniform(0, spread) for f in self.far]
+        ready = [i for i, b in enumerate(left) if not b]
+        while ready:
+            free = [i for i in ready if not order or order[-1] not in self.needs[i]] or ready
+            i = max(free, key=lambda i: weight[i])
+            ready.remove(i)
+            order.append(i)
+            for j in self.then[i]:
+                left[j] -= 1
+                if not left[j]: ready.append(j)
+        return order
+
+    def registers(self, order):  # a program in this order, or None if twelve are too few
+        at = {i: t for t, i in enumerate(order)}
+        spans, fixed = {}, {}
+        ends = {}
+        for j, s in enumerate(self.p):
+            for k, from_ in self.takes[j].items():
+                for q in set(used(s, k)):
+                    d = next(d for d in from_ if any(how == d[1] and q in parts for how, _, parts in made(self.p[d[0]])) and self.holds(d, q, j))
+                    ends[d, q] = max(ends.get((d, q), 0), at[j])
+        for j, s in enumerate(self.p):
+            for how, r, parts in made(s):
+                g = self.find((j, how))
+                if how == "place" or how == "ilu" and s["mac"]: 
+                    if fixed.setdefault(g, r) != r: return None
+                for q in parts: spans.setdefault(g, []).append((q, at[j], max(ends.get(((j, how), q), 0), at[j])))
+        full, place = {}, {}
+        for g in sorted(spans, key=lambda g: (g not in fixed, min(s[1] for s in spans[g]))):
+            for r in [fixed[g]] if g in fixed else [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 0, 1]:
+                taken = full.setdefault(r, [])
+                if all(q != q2 or (a >= e2 and a != a2) or (a2 >= e and a != a2) for q, a, e in spans[g] for q2, a2, e2 in taken):
+                    taken += spans[g]
+                    place[g] = r
+                    break
+            else: return None
+        out = []
+        for i in order:
+            s = dict(self.p[i])
+            for k, from_ in self.takes[i].items(): s[k + "r"] = place[self.find(from_[0])]
+            for how, _, _ in made(self.p[i]):
+                if how == "mac" or how == "ilu" and not s["mac"]: s["r"] = place[self.find((i, how))]
+            out.append(s)
+        return out
+
+    def holds(self, d, q, j):  # d is what step j finds in part q, not something older
+        return not any(d[0] < i < j and self.find((i, how)) == self.find(d) and q in parts for i in range(d[0] + 1, j) for how, _, parts in made(self.p[i]))
+
+
+def reorder(program, pick):
+    o, best = Order(program), program
+    least = max(len(program), max(o.far)) - len(program)
+    for n in range(400):
+        order = o.one(pick, n % 8)
+        cost = sum(a in o.needs[b] for a, b in zip(order, order[1:]))
+        if cost >= waits(best): continue
+        best = o.registers(order) or best
+        if waits(best) <= least: break
+    return best
+
+
 def pack(rows, seed=0):
     before = [decode(r) for r in rows]
     best = None
@@ -179,8 +300,9 @@ def pack(rows, seed=0):
         if other is not None and other != 1: swap(p, 1, other)
         while write_at_once(p) or pair(p): pass
         if best is None or len(p) < len(best): best = p
-    best[-1]["end"] = 1
     pick = random.Random(seed)
+    best = [dict(s) for s in reorder(best, pick)]
+    best[-1]["end"] = 1
     for n in range(300):
         inputs = {i: [pick.uniform(-2, 2) for _ in range(4)] for i in range(16)}
         constants = {i: [pick.uniform(-2, 2) for _ in range(4)] for i in range(192)}
