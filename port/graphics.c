@@ -909,10 +909,13 @@ static int flat_crowd(const struct Mesh* m, u32 mesh, u32 list, const Matrix eye
     float turned[4][3], room[2][3] = {{1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}};
     for (int i = 0; i < 4; ++i) for (int c = 0; c < 3; ++c) {
         turned[i][c] = card[i].position[0] * eye[0][c] + card[i].position[1] * eye[1][c] + card[i].position[2] * eye[2][c];
-        if (turned[i][c] < room[0][c]) room[0][c] = turned[i][c];
-        if (turned[i][c] > room[1][c]) room[1][c] = turned[i][c];
+        if (card[i].position[c] < room[0][c]) room[0][c] = card[i].position[c];
+        if (card[i].position[c] > room[1][c]) room[1][c] = card[i].position[c];
     }
-    float place[3][4] = {{1}, {0, 1}, {0, 0, 1}};
+    // The card's own box, turned with it: the test for its picture has the same
+    // box but larger, so a card is never kept that its picture was left out for.
+    float place[3][4];
+    for (int c = 0; c < 3; ++c) for (int i = 0; i < 3; ++i) place[c][i] = eye[i][c];
     const int keeping = gpu_keeping();
     u32 k = 0, seen = 0, out = 0;
     for (u32 n = U32(list); n != list; n = U32(n), ++k) {

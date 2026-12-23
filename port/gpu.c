@@ -17,7 +17,7 @@ static inline uint32_t* push2(uint32_t* p, u32 m, u32 a, u32 b) { p[0] = HEAD(m,
 static inline uint32_t* push3(uint32_t* p, u32 m, u32 a, u32 b, u32 c) { p[0] = HEAD(m, 3); p[1] = a; p[2] = b; p[3] = c; return p + 4; }
 static inline uint32_t* push4(uint32_t* p, u32 m, u32 a, u32 b, u32 c, u32 d) { p[0] = HEAD(m, 4); p[1] = a; p[2] = b; p[3] = c; p[4] = d; return p + 5; }
 static inline void push(uint32_t* p, u32 m, u32 count) { *p = HEAD(m, count); }
-enum { SPARE_MEMORY = 3328 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21 };
+enum { SPARE_MEMORY = 2688 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21, SHEET_DMA = 22 };
 
 // --- State the chip already holds ---
 static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
@@ -26,6 +26,11 @@ static unsigned program_room;
 static struct Image* target;
 static u32 width = 640, height = 480;
 static u64 frame_began;
+// The picture is drawn on a sheet the chip keeps in blocks of 4 by 4 dots, and
+// copied to the screen's memory when done, which has to lie in plain rows. The
+// chip fills blocks nearly twice as fast, and they come out the same.
+static u32 sheet;
+static int on_sheet = 1; // this picture is; trial bit 256 draws straight to the screen
 static int marked; // something of this picture cleared the stencil bit, which all else sets
 static u32 drawn_before; // by the pictures before this one
 static struct { u32 frames, late, draws, triangles, disorder, behind, chip, chip_worst, chips, step_worst; u64 busy, worst; } tally;
@@ -188,7 +193,7 @@ static uint32_t* texture(uint32_t* p, const struct Image* t, int wrap) {
         p = push4(p, NV097_SET_TEXTURE_OFFSET, at, 0x1002a | t->format << 8, 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE);
         p = push1(p, NV097_SET_TEXTURE_CONTROL1, t->width * 4 << 16);
         p = push1(p, NV097_SET_TEXTURE_IMAGE_RECT, t->width << 16 | t->height);
-        return push1(p, NV097_SET_TEXTURE_FILTER, 0x02022000);
+        return push1(p, NV097_SET_TEXTURE_FILTER, t->linear == 2 ? 0x01012000 : 0x02022000); // 2: each dot as it is
     }
     const u32 format = 0x2a | t->format << 8 | t->levels << 16 | __builtin_ctz(t->width) << 20 | __builtin_ctz(t->height) << 24;
     p = push4(p, NV097_SET_TEXTURE_OFFSET, at, format, wrap ? 0x10101 : 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE | (t->levels - 1) << 14);
@@ -602,7 +607,7 @@ void gpu_target(struct Image* t) {
     if (!depth && w * h > width * height) fail("a picture of %u x %u is drawn to without depth", w, h);
     // The places go to 0 first: one of the old block's could be past the end of the new.
     p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, 0, 0);
-    p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ARENA_DMA : SCREEN_DMA, t && depth ? ARENA_DMA : DEPTH_DMA);
+    p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ARENA_DMA : on_sheet ? SHEET_DMA : SCREEN_DMA, t && depth ? ARENA_DMA : DEPTH_DMA);
     p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, 0x128, w * 4 << 16 | w * 4);
     p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? t->block->at : 0, t && depth ? t->depth->at : 0);
     p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, depth);
@@ -635,6 +640,31 @@ static void cover(const struct Image* from, float x, float y, float w, float h, 
     gpu_draw(&m, &c, &s);
     gpu_free(m.block);
 }
+static struct Image drawn_so_far(void) { // the picture, to be read
+    return (struct Image){.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
+                          .palette = on_sheet ? sheet : MmGetPhysicalAddress(pb_back_buffer())};
+}
+static void hand_over(void) { // the finished picture, to the screen's memory
+    if (!on_sheet) return;
+    struct Image done = drawn_so_far();
+    done.linear = 2;
+    uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
+    p = push1(p, NV097_SET_SURFACE_COLOR_OFFSET, 0);
+    p = push1(p, NV097_SET_CONTEXT_DMA_COLOR, SCREEN_DMA);
+    p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, 0);
+    pb_end(push1(p, NV097_SET_STENCIL_TEST_ENABLE, 0));
+    now.valid = 0;
+    window(0, 0, width, height);
+    const u32 was = gpu_trial, draws = tally.draws, triangles = tally.triangles;
+    gpu_trial = 0;
+    ++inside;
+    cover(&done, 0, 0, width, height, 1, 1);
+    --inside;
+    gpu_trial = was;
+    tally.draws = draws;
+    tally.triangles = triangles;
+    now.valid = 0;
+}
 void gpu_copy_screen(struct Image* to, int x, int y) {
     struct Image* was = target;
     if (was || !to->block) return;
@@ -642,8 +672,7 @@ void gpu_copy_screen(struct Image* to, int x, int y) {
     if (op) { op->image.to = to; op->image.x = x; op->image.y = y; }
     if (gpu_idle) return;
     ++inside;
-    const struct Image screen = {.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
-                                 .palette = MmGetPhysicalAddress(pb_back_buffer())};
+    const struct Image screen = drawn_so_far();
     gpu_target(to);
     cover(&screen, x, y, to->width, to->height, 1, 1); // the screen's own alpha means nothing
     now.valid = 0;
@@ -685,8 +714,7 @@ static void allow(u32 id, u32 at, u32 size) {
 }
 void gpu_recording(u32 at, u32 size) { record_at = at; allow(RECORD_DMA, at, size); }
 static void copy_for_recording(u32 to) { // as 16 bits a dot, dithered
-    const struct Image screen = {.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
-                                 .palette = MmGetPhysicalAddress(pb_back_buffer())};
+    const struct Image screen = drawn_so_far();
     uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
     p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, RECORD_DMA, DEPTH_DMA);
     p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, FILM_WIDTH << 16, FILM_HEIGHT << 16, 0x123, width * 4 << 16 | FILM_WIDTH * 2);
@@ -742,7 +770,10 @@ static void start_drawing(u32 argb) { // the chip as every picture begins with i
     for (int i = 0; i < 60; ++i) loaded[i].start = -1;
     program_room = 0;
     target = 0;
-    uint32_t* p = pb_begin();
+    on_sheet = !(gpu_trial & 256);
+    uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
+    p = push1(p, NV097_SET_SURFACE_COLOR_OFFSET, 0);
+    p = push1(p, NV097_SET_CONTEXT_DMA_COLOR, on_sheet ? SHEET_DMA : SCREEN_DMA);
     p = push2(p, NV097_SET_COMPRESS_ZBUFFER_EN, 1, 0);
     culling = 0;
     p = push1(p, NV097_SET_TRANSFORM_EXECUTION_MODE, NV097_SET_TRANSFORM_EXECUTION_MODE_MODE_PROGRAM |
@@ -802,6 +833,7 @@ static u32 play_tape(u32 trial) { // gives the chip's time in microseconds
         }
     }
     gpu_target(0);
+    hand_over();
     pb_end(push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0));
     while (pb_busy()) {}
     gpu_trial = was;
@@ -977,6 +1009,7 @@ void gpu_end(void) {
     check_picture();
     const u32 to = record_picture(frame);
     if (to) copy_for_recording(to);
+    hand_over();
     const u64 took = machine_ticks() - frame_began;
     tally.busy += took;
     static u32 draws, triangles;
@@ -1055,6 +1088,11 @@ void gpu_start(void) {
     if (failed) fail("the graphics chip did not start (%d)", failed);
     width = pb_back_buffer_width();
     height = pb_back_buffer_height();
+    const u32 most = width * height * 4 + 0x3fff & ~0x3fffu;
+    void* const sheet_at = MmAllocateContiguousMemoryEx(most, 0, 0x3ffffff, 0x4000, PAGE_READWRITE | PAGE_WRITECOMBINE);
+    if (!sheet_at) fail("no memory to draw in");
+    sheet = MmGetPhysicalAddress(sheet_at);
+    pb_assign_tile(3, sheet, most, width * 4, 0, 0, 1); // 1: in blocks
     MM_STATISTICS m = {.Length = sizeof m};
     MmQueryStatistics(&m);
     arena_size = m.AvailablePages * 4096 - machine_memory_wanted() - SPARE_MEMORY;
@@ -1068,6 +1106,7 @@ void gpu_start(void) {
     struct Block* all = new_block();
     all->size = arena_size;
     put_free(all);
+    allow(SHEET_DMA, sheet, width * height * 4);
     say("graphics: %u x %u, %u KB for textures and models\n", width, height, arena_size >> 10);
     ghx_stuck = stuck;
     GhxBuffers unused;

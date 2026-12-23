@@ -168,7 +168,7 @@ def picture(x, path):
 
 def symbol(name):  # in the build last sent
     text = (Path(__file__).resolve().parent.parent / "build/port/xbox/sent.map").read_text(errors="replace")
-    return int(re.search(rf"_{name} +([0-9a-f]+) ", text)[1], 16)
+    return int(re.search(rf"\s_{name} +([0-9a-f]+) ", text)[1], 16)
 
 
 BUTTONS = {"green": 2, "red": 0x20, "yellow": 0x10, "blue": 0x40, "orange": 0x80, "up": 0x1000, "down": 0x4000,
