@@ -1,7 +1,7 @@
 // A pretend game to try the robot player (robot.c) out on, thousands of careers in a minute: the menus of the career as the
 // game's own scripts have them, with everything going wrong now and then that can.
-// The last word may be r, n or a (below).
-//   clang -O2 -Iport port/robot_check.c -o build/port/robot_check.exe && build/port/robot_check.exe [careers] [seed] [trouble 0..] [say 0 or 1] [r|n|a]
+// The last word may be r, h, n or a (below).
+//   clang -O2 -Iport port/robot_check.c -o build/port/robot_check.exe && build/port/robot_check.exe [careers] [seed] [trouble 0..] [say 0 or 1] [r|h|n|a]
 #include "robot.c"
 #include <stdarg.h>
 
@@ -23,7 +23,7 @@ static struct {
     int cash, left, held, surprise, dead_until_road, stuck, last_song_hall, continue_career, talk, counted;
     float trouble;
 } g;
-static char way; // r: the rehearsal; n: the game never counts a song; a: autoplay is never on when a song begins
+static char way; // r: the rehearsal; h: only the beginning of every song; n: the game never counts a song; a: autoplay is never on when a song begins
 static uint32_t seed;
 static uint32_t any(uint32_t n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; }
 static int trouble(float in_a_thousand) { return any(100000) < in_a_thousand * g.trouble * 100; }
@@ -183,7 +183,7 @@ int robot_ask(const char* line, char* answer, int size) {
 }
 
 int main(int argc, char** argv) {
-    const int careers = argc > 1 ? atoi(argv[1]) : 1000, first = argc > 2 ? atoi(argv[2]) : 1, how = argc > 5 && *argv[5] == 'r' ? ROBOT_REHEARSES : ROBOT_PLAYS;
+    const int careers = argc > 1 ? atoi(argv[1]) : 1000, first = argc > 2 ? atoi(argv[2]) : 1, how = argc > 5 && *argv[5] == 'r' ? ROBOT_REHEARSES : argc > 5 && *argv[5] == 'h' ? ROBOT_HURRIES : ROBOT_PLAYS;
     way = argc > 5 ? *argv[5] : 0;
     const float level = argc > 3 ? atof(argv[3]) : 1;
     int bad = 0, surprises = 0, pushes = 0, worst = 0, total = 0;
@@ -215,7 +215,7 @@ int main(int argc, char** argv) {
         }
         int songs_passed = 0;
         for (int h = 0; h < 8; ++h) songs_passed += passed(h);
-        const int minutes = g.ms / MINUTE, good = g.left && !g.unplayed && !g.no_stars && (how == ROBOT_REHEARSES ? bot.songs >= 2 : g.won && songs_passed == 40);
+        const int minutes = g.ms / MINUTE, good = g.left && !g.unplayed && (!g.no_stars || how == ROBOT_HURRIES) && (how == ROBOT_REHEARSES ? bot.songs >= 2 : g.won && songs_passed == 40);
         if (!good) { ++bad; if (bad <= 5) printf("BAD: career %d: %s, %d passed, %d played, %d not by itself, %d without star power, on %s, %d minutes\n", first + c, g.left ? "left" : "never left", songs_passed, g.played, g.unplayed, g.no_stars, g.at, minutes); }
         surprises += bot.no_way; pushes += bot.pushed; total += minutes;
         if (minutes > worst) worst = minutes;

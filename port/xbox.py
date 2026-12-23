@@ -192,8 +192,8 @@ def steer(x, what):
         if w in ("stars", "nostars"):  # use star power as soon as it is earned, until the song's screen goes
             write(at + 528, struct.pack("<I", w == "stars"))
             continue
-        if w in ("rehearse", "career"):  # only a build with the robot player in it knows these (port/robot.h)
-            write(at + 532, struct.pack("<I", 1 if w == "rehearse" else 2))
+        if w in ("rehearse", "career", "hurry"):  # only a build with the robot player in it knows these (port/robot.h)
+            write(at + 532, struct.pack("<I", {"rehearse": 1, "career": 2, "hurry": 3}[w]))
             continue
         to = at + 516 if w[0] == "2" else at  # 2green: the second player's
         w = w.lstrip("2")

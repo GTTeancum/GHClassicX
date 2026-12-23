@@ -9,7 +9,7 @@ struct Sight {
     float song;                  // where the song is, in ms
     uint32_t stars;              // how often star power has gone on
 };
-enum { ROBOT_REHEARSES = 1, ROBOT_PLAYS = 2 };
+enum { ROBOT_REHEARSES = 1, ROBOT_PLAYS = 2, ROBOT_HURRIES = 3 }; // two songs; all of them; the beginning of all of them
 uint32_t robot(const struct Sight* see, int how); // the buttons to hold down now
 // Provided for it:
 int robot_ask(const char* line, char* answer, int size); // the game's own script; 0: the game did not understand

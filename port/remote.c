@@ -89,6 +89,7 @@ static void run_script(void) {
 void machine_robot(const char* screen); // xbox.c: it is alive, and where
 void machine_robot_leave(void);
 void machine_save_log(void);
+void machine_pool(void);
 int robot_ask(const char* line, char* answer, int size) { return tell(line, answer, size); }
 void robot_leave(void) { machine_robot_leave(); }
 static const char* name_at(u32 object) { // of a thing with a name, only read
@@ -109,6 +110,7 @@ void robot_note(int save) { // the game's own memory: how much is free, and the 
         n += snprintf(line + n, sizeof line - n, "%s%u KB in %u pieces, the largest %u KB", i ? "; " : "", all >> 10, pieces, most >> 10);
     }
     say("robot: the game's memory free: %s\n", line);
+    machine_pool();
     if (save) machine_save_log();
 }
 static u32 robot_buttons(void) {

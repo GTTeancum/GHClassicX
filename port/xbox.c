@@ -81,6 +81,7 @@ static __attribute__((noinline)) void move_program(u8* home) {
     }
     __asm__ volatile("movl %%cr3, %0\n movl %0, %%cr3" : "=r"(v) : : "memory");
 }
+int dlmallopt(int what, int value); // of the toolkit's malloc
 static void find_big_pages(void) { // first of all, while there is unbroken memory
     if (!NT_SUCCESS(set_aside)) fail("the game's memory is taken, %08x", (u32)set_aside);
     if (program_end() > DATA) fail("this program is too long: it ends at %08x", program_end());
@@ -122,6 +123,13 @@ void machine_print(const char* text, unsigned n) {
 static volatile u32 robot_alive; // goes up as long as the game looks at its controller
 static const char* volatile robot_screen;
 static volatile int robot_leaving;
+struct Pool { size_t arena, pieces, small, mapped, mapped_bytes, most, small_bytes, used, unused, top; } dlmallinfo(void);
+size_t dlmalloc_footprint(void);
+void machine_pool(void) { // this program's own small things, and what is left of the console's memory
+    MM_STATISTICS m = {.Length = sizeof m};
+    MmQueryStatistics(&m);
+    say("robot: the port's own: %u KB in use of %u KB; %u KB of the console's free\n", (unsigned)(dlmallinfo().used >> 10), (unsigned)(dlmalloc_footprint() >> 10), (unsigned)m.AvailablePages * 4);
+}
 void machine_robot(const char* screen) { robot_screen = screen; ++robot_alive; }
 void machine_save_log(void) { // what is written stays, whatever happens to the power
     write_log();
@@ -443,6 +451,10 @@ int main(void) {
     debugPrint("Starting Guitar Hero II\n");
     memory_left("program loaded");
     find_big_pages();
+    // What is large and soon given back, such as a picture being rearranged, comes from the system and goes
+    // back to it. Among the thousands of small things it found no gap, and the pool grew for it for good.
+    enum { TAKE_ALONE_FROM = -3 };
+    dlmallopt(TAKE_ALONE_FROM, 64 << 10);
     gpu_start();
     helpers_start();
     memory_left("graphics started");

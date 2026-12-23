@@ -55,7 +55,7 @@ static struct {
     uint32_t entered, moving_since, next, release, held; // held: the buttons now down, until `release`
     int tries, presses, roads, visits, pauses, offered;
     // the song
-    int songs, quiet, lost, unfinished, pushed, checked, no_autoplay, no_stars, no_way;
+    int songs, lost, unfinished, pushed, checked, no_autoplay, no_stars, no_way;
     char song[NAME], done[KEPT][NAME];
     uint32_t moved_at, song_began, stars_before, loading_from;
     float last_place;
@@ -114,31 +114,40 @@ static void song_begins(const struct Sight* see) {
     snprintf(bot.song, sizeof bot.song, "%s", ask("{gamecfg get_song}"));
     bot.song_began = bot.moved_at = see->ms;
     bot.last_place = see->song;
-    bot.checked = bot.pauses = bot.quiet = 0;
+    bot.checked = bot.pauses = 0;
     bot.stars_before = see->stars;
     say("robot: song %d begins: %s at %s, difficulty %s, %u s after it was chosen\n", bot.songs + 1, bot.song, ask("{game get_venue}"), ask("{game get_difficulty 0}"),
         (see->ms - bot.loading_from) / SECOND);
 }
+static void song_ends(const struct Sight* see);
 static uint32_t play(const struct Sight* see) {
     const uint32_t now = see->ms, in = now - bot.song_began;
     if (see->song != bot.last_place) { bot.last_place = see->song; bot.moved_at = now; }
-    if (!bot.quiet && in > 40 * SECOND && now - bot.moved_at > SECOND) { // what comes now is the win ending
-        bot.quiet = 1;
-        say("robot: the notes of %s are over\n", bot.song);
-    }
-    // The notes must play themselves: seen to at once, and looked at again as the song goes on.
-    static const uint32_t look[] = {2 * SECOND, 15 * SECOND, 45 * SECOND, 100 * SECOND};
-    if (bot.checked < 4 && in >= look[bot.checked]) {
+    // The notes must play themselves. Every song begins without that, whatever its settings say: seen to
+    // at once, long before the first note, and looked at again as the song goes on.
+    static const uint32_t look[] = {0, SECOND, 2 * SECOND, 15 * SECOND, 45 * SECOND, 100 * SECOND};
+    enum { LOOKS = sizeof look / sizeof *look };
+    if (in >= (bot.checked < LOOKS ? look[bot.checked] : look[LOOKS - 1] + (bot.checked - LOOKS + 1) * MINUTE)) {
         if (atoi(ask("{if_else {exists player_matcher0} {player_matcher0 auto_play} 0}")) != 1) {
-            ++bot.no_autoplay;
-            say("robot: autoplay was off in %s; setting it\n", bot.song);
+            if (bot.checked) { ++bot.no_autoplay; say("robot: autoplay was off in %s; setting it\n", bot.song); }
             ask("{if {exists player_matcher0} {player_matcher0 set_auto_play TRUE}}");
         }
-        if (++bot.checked == 4) say("robot: %s so far: score %s, %s percent hit\n", bot.song, ask("{player0 score}"), ask("{player0 percent_hit}"));
+        if (++bot.checked == LOOKS) say("robot: %s so far: score %s, %s percent hit\n", bot.song, ask("{player0 score}"), ask("{player0 percent_hit}"));
     }
     if (bot.how == ROBOT_REHEARSES && bot.songs >= 2 && in > 25 * SECOND && !bot.roads) { // the way out of a song, tried once
         ++bot.roads;
         say("robot: rehearsing the way out of a song\n");
+        ask("{meta_loading_goto career_screen}");
+        bot.next = now + 10 * SECOND;
+        return 0;
+    }
+    if (bot.how == ROBOT_HURRIES && in > 10 * SECOND && now >= bot.next) { // on to the next one
+        if (bot.song[0]) {
+            char line[96];
+            snprintf(line, sizeof line, "{campaign cheat_beat_song %s 1}", bot.song);
+            ask(line);
+            song_ends(see);
+        }
         ask("{meta_loading_goto career_screen}");
         bot.next = now + 10 * SECOND;
         return 0;
@@ -203,7 +212,7 @@ static void arrive(const struct Sight* see) {
     if (from_song) {
         if (is("lose_screen")) { ++bot.lost; say("robot: LOST %s\n", bot.song); bot.song[0] = 0; }
         else if (is("post_show_screen")) song_ends(see);
-        else if (!is("pause_screen") && !is("pause_controller_screen")) { ++bot.unfinished; say("robot: %s was left before its end\n", bot.song); bot.song[0] = 0; }
+        else if (bot.song[0] && !is("pause_screen") && !is("pause_controller_screen")) { ++bot.unfinished; say("robot: %s was left before its end\n", bot.song); bot.song[0] = 0; }
     }
     if (is("win_game_screen")) bot.won = 1;
     if (is("career_screen")) {
@@ -216,12 +225,17 @@ static void arrive(const struct Sight* see) {
         bot.in_career = 1;
         say("robot: in the career: %s as %s, difficulty %s, $%s\n", ask("{campaign profile_name {campaign profile_slot}}"), ask("{game get_character_outfit}"), ask("{game get_difficulty 0}"), ask("{campaign cash}"));
     }
+    if (bot.how == ROBOT_HURRIES && is("sel_song_screen") && bot.songs >= SONGS && (bot.songs >= KEPT || played(ask("{gamecfg get_song}")))) { // it only offers one again when all are passed
+        finish(see->ms, "every song has been up");
+        return;
+    }
     if (is("sel_song_screen") && !bot.won) song_chosen();
     if (is("sel_song_screen") || is("endgame_encore_screen") || is("loading_screen") || is("game_screen")) ask(play_itself);
     if (is("loading_screen")) bot.loading_from = see->ms;
     if (is("game_screen") && !bot.song[0]) song_begins(see);
     if (is("career_screen") || is("sel_song_screen") || is("main_screen")) { // nothing is under way here: a place to end
         if (bot.how == ROBOT_REHEARSES) { if (bot.songs >= 3 || (bot.songs == 2 && bot.unfinished)) finish(see->ms, "the rehearsal is over"); }
+        else if (bot.how == ROBOT_HURRIES) ;
         else if (bot.won || bot.songs >= KEPT) finish(see->ms, bot.won ? "the career is won" : "enough songs");
     }
     robot_note(is("career_screen"));
@@ -234,7 +248,7 @@ uint32_t robot(const struct Sight* see, int how) {
         memset(&bot, 0, sizeof bot);
         bot.how = how;
         bot.start = bot.next = now ? now : 1;
-        say("robot: here, to %s\n", how == ROBOT_REHEARSES ? "rehearse" : "play the whole career");
+        say("robot: here, to %s\n", how == ROBOT_REHEARSES ? "rehearse" : how == ROBOT_HURRIES ? "look into every song" : "play the whole career");
     }
     if (bot.over) {
         if (bot.over == 1 && now - bot.ended > 8 * SECOND) { bot.over = 2; robot_leave(); }
@@ -249,7 +263,7 @@ uint32_t robot(const struct Sight* see, int how) {
     }
     if (!same(see->screen, bot.screen)) arrive(see);
     if (bot.over) return 0;
-    if (now - bot.start > (how == ROBOT_REHEARSES ? 25u : 300u) * MINUTE) { finish(now, "out of time"); return 0; }
+    if (now - bot.start > (how == ROBOT_PLAYS ? 300u : how == ROBOT_HURRIES ? 45u : 25u) * MINUTE) { finish(now, "out of time"); return 0; }
     if (bot.held) {
         if (now < bot.release) return bot.held;
         bot.held = 0;
