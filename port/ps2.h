@@ -1,5 +1,5 @@
 // What translated GH2 functions are written in. No processor is modelled:
-// R holds only the values the original calling convention passes.
+// R holds the stack pointer, and what passes between the game's functions and those written by hand.
 #pragma once
 #include <stdint.h>
 #include <string.h>
@@ -34,8 +34,7 @@ extern struct Registers R;
 extern unsigned char* ps2_base;
 #define AT(a) (ps2_base + (u32)(a))
 #else
-#define PS2_BASE 0x0f000000u
-#define AT(a) ((unsigned char*)((u32)(a) + PS2_BASE))
+#define AT(a) ((unsigned char*)(u32)(a)) // the game's memory lies where it did on the PS2 (xbox.c)
 #endif
 typedef int8_t __attribute__((may_alias)) m_s8;
 typedef uint8_t __attribute__((may_alias)) m_u8;
@@ -57,10 +56,30 @@ typedef float __attribute__((vector_size(16), may_alias, aligned(4))) m_vecu;
 #define F32(a) (*(m_f32*)AT(a))
 #define VEC(a) (*(m_vec*)AT(a))
 
-struct ps2_entry { u32 address; void (*code)(void); };
-extern const struct ps2_entry ps2_entries[];
+// The game's functions pass what they take and give in the processor's registers. Those that may be called through
+// their address, which could be any of them there, share one pattern; what does not fit it goes through R, and so do
+// their float results.
+#ifdef PS2_HOST
+#define PASS
+#else
+#define PASS __attribute__((regcall))
+#endif
+#ifdef __i386__
+#define NAMED(name) asm("_" name)
+#else
+#define NAMED(name) asm(name)
+#endif
+typedef s32 PASS ps2_code(s32, s32, s32, float, float, float, float);
+#define UNSET ({ s32 u; u; }) // a register nobody looks at (needs -no-enable-noundef-analysis)
+#define UNSET_F ({ float u; u; })
+struct ps2_entry { u32 address; void* code; };
+#ifdef PS2_HOST
+struct ps2_known { u32 address; void (*code)(void); int gives, gives_float; };
+#endif
+extern const struct ps2_entry ps2_entries[]; // in order of address
 extern const unsigned ps2_entry_count;
-void ps2_call(u32 address);
+void* PASS ps2_find(u32 address) __attribute__((const)) NAMED("ps2_find");
+void ps2_call(u32 address); // for code written by hand: arguments and results in R
 _Noreturn void ps2_trap(u32 address);
 _Noreturn void ps2_missing(u32 address);
 _Noreturn void ps2_break(void);
@@ -129,6 +148,8 @@ PS2_INLINE void ps2_swr(u32 a, s64 v) { memcpy(AT(a), &v, 4 - (a & 3)); }
 
 // Vector maths. Lane 0 is x. A write mask names x first, in its top bit.
 #define SPLAT(v, i) __builtin_shufflevector(v, v, i, i, i, i)
+// Will be read soon: port/early.txt. Any address will do, it never faults.
+#define EARLY(a) __builtin_prefetch(AT(a), 0, 3)
 PS2_INLINE vec ps2_splat(float f) { return (vec){f, f, f, f}; }
 #define ps2_lane(m, i) ((m) & (8 >> (i)) ? 4 + (i) : (i))
 #define ps2_blend(a, b, m) __builtin_shufflevector(a, b, ps2_lane(m, 0), ps2_lane(m, 1), ps2_lane(m, 2), ps2_lane(m, 3))

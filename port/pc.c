@@ -177,7 +177,7 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
 #include "sound.h"
 void machine_lock(void) {}
 void machine_unlock(void) {}
-void* sound_memory(unsigned n) { return calloc(1, n); }
+void* sound_memory(unsigned n, int for_good) { (void)for_good; return calloc(1, n); }
 void pc_sound(void) {
     static FILE* out;
     static s16 piece[800 * 2];

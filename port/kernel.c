@@ -34,22 +34,25 @@ void fail(const char* format, ...) {
 }
 
 // --- Finding functions by address ---
-static uint16_t* where; // one slot per 8 bytes of code
-void functions_start(void) {
-    where = calloc((CODE_END - CODE) >> 3, 2);
-    if (!where) fail("no memory for the function index");
-    for (unsigned i = 0; i < ps2_entry_count; ++i)
-        if (!(ps2_entries[i].address & 7)) where[(ps2_entries[i].address - CODE) >> 3] = i + 1;
+// What was looked for lately is kept here, so that a call through an address
+// costs one look at one place.
+static struct Lately { u32 address; void* code; } lately[1024];
+static __attribute__((noinline)) void* PASS look_up(u32 a, struct Lately* l) {
+    unsigned from = 0, to = ps2_entry_count;
+    while (from < to) {
+        const unsigned mid = (from + to) / 2;
+        if (ps2_entries[mid].address < a) from = mid + 1; else to = mid;
+    }
+    if (from == ps2_entry_count || ps2_entries[from].address != a) fail("call to %08x, which nothing said would be called this way", a);
+    l->address = a;
+    return l->code = ps2_entries[from].code;
+}
+void* PASS ps2_find(u32 a) {
+    struct Lately* const l = &lately[(a >> 3 ^ a >> 13) & 1023];
+    return __builtin_expect(l->address == a, 1) ? l->code : look_up(a, l);
 }
 void ps2_call(u32 a) {
-    const u32 slot = (a - CODE) >> 3;
-    if (__builtin_expect(slot < (CODE_END - CODE) >> 3 && !(a & 7) && where[slot], 1)) {
-        ps2_entries[where[slot] - 1].code();
-        return;
-    }
-    for (unsigned i = 0; i < ps2_entry_count; ++i)
-        if (ps2_entries[i].address == a) { ps2_entries[i].code(); return; }
-    fail("call to %08x, which is not a function", a);
+    R.r[2] = ((ps2_code*)ps2_find(a))((s32)R.r[4], (s32)R.r[5], (s32)R.r[6], R.f[12], R.f[13], R.f[14], R.f[15]);
 }
 void ps2_trap(u32 a) { fail("jump out of a function at %08x", a); }
 void ps2_missing(u32 a) { fail("%08x still needs a replacement", a); }
@@ -483,7 +486,6 @@ void n___gt__FRC6SphereRC7Frustum(void) {
 
 void f_00100000(void); // GH2's own main
 void game_start(void) {
-    functions_start();
     machine_float_mode();
     strcpy(TEXT(KERNEL_ARGUMENT), "cdrom0:\\SLUS_214.47;1");
     R.sp = MEMORY_SIZE - 64;

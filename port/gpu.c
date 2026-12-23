@@ -17,7 +17,7 @@ static inline uint32_t* push2(uint32_t* p, u32 m, u32 a, u32 b) { p[0] = HEAD(m,
 static inline uint32_t* push3(uint32_t* p, u32 m, u32 a, u32 b, u32 c) { p[0] = HEAD(m, 3); p[1] = a; p[2] = b; p[3] = c; return p + 4; }
 static inline uint32_t* push4(uint32_t* p, u32 m, u32 a, u32 b, u32 c, u32 d) { p[0] = HEAD(m, 4); p[1] = a; p[2] = b; p[3] = c; p[4] = d; return p + 5; }
 static inline void push(uint32_t* p, u32 m, u32 count) { *p = HEAD(m, count); }
-enum { SPARE_MEMORY = 2688 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21, SHEET_DMA = 22 };
+enum { SPARE_MEMORY = 4096 << 10, LAG = 4, SCREEN_DMA = 9, DEPTH_DMA = 10, ARENA_DMA = 20, RECORD_DMA = 21, SHEET_DMA = 22 };
 
 // --- State the chip already holds ---
 static struct { float k[32][4]; u8 known[32]; struct State state; u32 vertices; int program; int valid; } now;
@@ -135,32 +135,34 @@ void gpu_free(struct Block* b) {
     waiting[frame % LAG] = b;
 }
 void* gpu_memory(struct Block* b) { return arena + b->at; }
+u32 gpu_place(const struct Block* b) { return b ? arena_physical + b->at : 0; }
 
-static int same(const float* a, const float* b) { // 16 bytes
-    const u32 *x = (const u32*)a, *y = (const u32*)b;
-    return !((x[0] ^ y[0]) | (x[1] ^ y[1]) | (x[2] ^ y[2]) | (x[3] ^ y[3]));
-}
-static void constants(unsigned first, const float (*v)[4], unsigned rows) {
-    while (rows) { // only what changed
-        if (now.known[first] && same(now.k[first], *v)) { ++first; ++v; --rows; continue; }
-        unsigned n = 1;
-        while (n < rows && n < 28 && !(now.known[first + n] && same(now.k[first + n], v[n]))) ++n;
-        uint32_t* p = push1(pb_begin(), NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + first);
-        for (unsigned i = 0; i < n; i += 4) {
-            const unsigned m = n - i < 4 ? n - i : 4;
-            push(p++, NV097_SET_TRANSFORM_CONSTANT, m * 4);
-            memcpy(p, v + i, m * 16);
-            p += m * 4;
-        }
-        pb_end(p);
-        memcpy(now.k[first], v, n * 16);
-        memset(now.known + first, 1, n);
-        first += n; v += n; rows -= n;
+// The numbers the chip works with: only what changed. Room for them is there already.
+static inline uint32_t* constants(uint32_t* p, unsigned first, const float (*v)[4], unsigned rows) {
+    for (const unsigned end = first + rows; first < end; ++first, ++v) {
+        if (same(now.k[first], v, 4) && now.known[first]) continue;
+        p = push1(p, NV097_SET_TRANSFORM_CONSTANT_LOAD, 96 + first);
+        do {
+            uint32_t* const head = p++;
+            unsigned n = 0;
+            do {
+                *(m_vecu*)p = *(m_vecu*)now.k[first] = *(const m_vecu*)v;
+                now.known[first] = 1;
+                p += 4;
+                ++n; ++first; ++v;
+            } while (n < 4 && first < end && !(same(now.k[first], v, 4) && now.known[first]));
+            push(head, NV097_SET_TRANSFORM_CONSTANT, n * 4);
+        } while (first < end && !(same(now.k[first], v, 4) && now.known[first]));
+        if (first == end) break;
     }
+    return p;
 }
-static void use_program(int want) {
-    if (now.program == want) return;
+extern uint32_t* ghx_reserve(unsigned words); // of the queue, in one piece
+enum { ENOUGH = 32 * 7 + 200 }; // for all that a drawing sends besides its corners
+static uint32_t* use_program(uint32_t* p, int want) {
+    if (now.program == want) return p;
     if (loaded[want].start < 0) {
+        pb_end(p);
         const unsigned n = programs[want].count;
         if (program_room + n > 136) program_room = 0;
         const unsigned at = program_room;
@@ -178,9 +180,10 @@ static void use_program(int want) {
         loaded[want].start = at;
         loaded[want].count = n;
         program_room = at + n;
+        p = ghx_reserve(ENOUGH);
     }
-    pb_end(push1(pb_begin(), NV097_SET_TRANSFORM_PROGRAM_START, loaded[want].start));
     now.program = want;
+    return push1(p, NV097_SET_TRANSFORM_PROGRAM_START, loaded[want].start);
 }
 static uint32_t* texture(uint32_t* p, const struct Image* t, int wrap) {
     if (!t) {
@@ -188,15 +191,15 @@ static uint32_t* texture(uint32_t* p, const struct Image* t, int wrap) {
         return push1(p, NV097_SET_TEXTURE_CONTROL0, 0);
     }
     p = push1(p, NV097_SET_SHADER_STAGE_PROGRAM, NV097_SET_SHADER_STAGE_PROGRAM_STAGE0_2D_PROJECTIVE);
-    const u32 at = t->block ? arena_physical + t->block->at : t->palette;
-    if (t->linear) {
-        p = push4(p, NV097_SET_TEXTURE_OFFSET, at, 0x1002a | t->format << 8, 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE);
+    const u32 at = t->block ? t->at : t->palette;
+    if (t->linear || (t->scattered && gpu_trial & 256)) {
+        p = push4(p, NV097_SET_TEXTURE_OFFSET, at, 0x1002a | IMAGE_SCREEN << 8, 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE);
         p = push1(p, NV097_SET_TEXTURE_CONTROL1, t->width * 4 << 16);
         p = push1(p, NV097_SET_TEXTURE_IMAGE_RECT, t->width << 16 | t->height);
         return push1(p, NV097_SET_TEXTURE_FILTER, t->linear == 2 ? 0x01012000 : 0x02022000); // 2: each dot as it is
     }
     const u32 format = 0x2a | t->format << 8 | t->levels << 16 | __builtin_ctz(t->width) << 20 | __builtin_ctz(t->height) << 24;
-    p = push4(p, NV097_SET_TEXTURE_OFFSET, at, format, wrap ? 0x10101 : 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE | (t->levels - 1) << 14);
+    p = push4(p, NV097_SET_TEXTURE_OFFSET, at, format, wrap && !t->target ? 0x10101 : 0x30303, NV097_SET_TEXTURE_CONTROL0_ENABLE | (t->levels - 1) << 14);
     if (t->palette) p = push1(p, NV097_SET_TEXTURE_PALETTE, (at + t->palette) | 1);
     return push1(p, NV097_SET_TEXTURE_FILTER, t->levels > 1 ? 0x02062000 : 0x02022000);
 }
@@ -329,7 +332,6 @@ static void stream(uint32_t* to, const void* from, u32 words) {
         __asm__("movntps %1, %0" : "=m"(d[3]) : "x"(e));
     }
 }
-extern uint32_t* ghx_reserve(unsigned words);
 // The chip can go and read a list where it is kept, if that ends with the way
 // back. (Its call and return do not serve: it returns, but refuses the next
 // call.) The way back is written for each drawing, so a list the chip may still
@@ -345,6 +347,7 @@ static uint32_t* go_and_read(uint32_t* p, struct Faces* f) { // p after it, or 0
         if (k == f->kept + 3) return 0;
         if (!k->block) {
             if (arena_size - arena_used < ROOM_LEFT || (s32)(go_without - frame) > 0 || !(k->block = gpu_allocate(words * 4 + 4))) return 0;
+            k->at = gpu_place(k->block);
             uint32_t* to = gpu_memory(k->block);
             for (u32 at = 0; at < pairs;) {
                 const u32 n = pairs - at < LONGEST ? pairs - at : LONGEST;
@@ -360,8 +363,8 @@ static uint32_t* go_and_read(uint32_t* p, struct Faces* f) { // p after it, or 0
     }
     k->picture = frame;
     k->lap = lap;
-    *p++ = (arena_physical + k->block->at) | 1;
-    ((volatile uint32_t*)gpu_memory(k->block))[words] = ((u32)p & 0x3ffffff) | 1;
+    *p++ = k->at | 1;
+    ((volatile uint32_t*)(arena + (k->at - arena_physical)))[words] = ((u32)p & 0x3ffffff) | 1;
     return p;
 }
 void gpu_let_go(struct Faces* f) {
@@ -383,7 +386,8 @@ enum { DRAW, WINDOW, TARGET, CLEAR_DEPTH, COPY_SCREEN, TAPE = 900 << 10 };
 u8 gpu_idle;
 u32 gpu_left_out, gpu_crowd[4];
 static u32 replaying;
-struct Op { u32 kind, size, idle; union {
+static u8 early_now; // this drawing finds its hidden dots early, below
+struct Op { u32 kind, size; u8 idle, early; union {
     struct { struct Mesh mesh; struct Constants constants; struct State state; } draw;
     float window[4];
     struct { struct Image* to; int x, y; } image;
@@ -399,12 +403,99 @@ static struct Op* keep(u32 kind, u32 size) {
     op->kind = kind;
     op->size = size;
     op->idle = gpu_idle;
+    op->early = early_now;
     return op;
 }
 int gpu_keeping(void) { return taping; }
+// --- Hidden dots: found early or late ---
+// The chip can look for them before it reads their picture, or after. That is
+// the same picture but not the same time: early is far quicker for what is
+// mostly hidden, and slower for the rest. So the chip times its drawings now
+// and then, some of them the other way, and each goes on as was quicker.
+u32 gpu_who;
+enum { HABITS = 1024, ROUND = 8, REPORTS = 1000, NOBODY = 0xffff, OFTEN = 1, SELDOM = 4 };
+enum { WORTHWHILE = 20 * 16, TO_LOSE = 700 * 16 }; // in 1/16 of a microsecond: tried from here, and at most this much of a picture at once
+static struct Habit { u32 who; u16 spent[2], then; u8 early, rest; } habits[HABITS]; // spent: finding them late, and early; then: when last compared
+static struct Timed { struct Block* reports; u32 picture, count; u16 habit[REPORTS]; u8 way[REPORTS]; } timed[2];
+static struct Timed* timing; // this picture is
+static u32 to_lose;
+volatile u32 gpu_habits[4]; // drawings that find them early, tried the other way, changed, and pictures timed
+static void report(void) {
+    struct Timed* t = timing;
+    if (t->count >= REPORTS) return;
+    pb_end(push1(pb_begin(), NV097_GET_REPORT, t->reports->at + t->count++ * 16 | NV097_GET_REPORT_TYPE_ZPASS_PIXEL_CNT << 24));
+}
+static struct Habit* habit_of(u32 who) {
+    struct Habit* h = &habits[(who >> 4 ^ who >> 14 ^ who << 6) % HABITS];
+    if (h->who != who) *h = (struct Habit){.who = who};
+    return h;
+}
+static void choose(const struct State* s) {
+    early_now = 0;
+    if (!gpu_who || target || inside || gpu_idle || s->cut) { if (timing && timing->count < REPORTS) timing->habit[timing->count] = NOBODY; return; }
+    struct Habit* h = habit_of(gpu_who);
+    early_now = h->early;
+    if (!timing || timing->count >= REPORTS) return;
+    if (timing == &timed[0] && !h->rest && h->spent[h->early] >= WORTHWHILE) {
+        const u32 risk = h->spent[0] > h->spent[1] ? h->spent[0] : h->spent[1];
+        if (risk <= to_lose) { to_lose -= risk; early_now ^= 1; ++gpu_habits[1]; }
+    }
+    timing->habit[timing->count] = (u16)(h - habits);
+    timing->way[timing->count] = early_now;
+}
+static void read_times(struct Timed* t) {
+    if (frame - t->picture > ROUND) t->count = 0;
+    if (!t->count) return;
+    const volatile u32* r = gpu_memory(t->reports);
+    u32 before = 0;
+    for (u32 i = 0, last = ~0u; i < t->count; ++i) {
+        if (t->habit[i] == NOBODY) continue;
+        struct Habit* h = &habits[t->habit[i]];
+        if (last != i - 1) before = r[(i - 1) * 4];
+        const u32 now_at = r[i * 4], took = (now_at - before) * 2 / 125;
+        before = now_at;
+        last = i;
+        h->spent[t->way[i]] = took > 60000 ? 60000 : (u16)took;
+    }
+}
+static void compare_times(void) { // of two pictures after each other
+    if (timed[1].count && timed[1].picture == timed[0].picture + 1) for (u32 i = 0; i < timed[0].count; ++i) {
+        if (timed[0].habit[i] == NOBODY) continue;
+        struct Habit* h = &habits[timed[0].habit[i]];
+        const u32 as_is = h->spent[h->early], other = h->spent[!h->early];
+        if (timed[0].way[i] == h->early) { // only timed as it is: is it still what it was?
+            if (h->rest) --h->rest;
+            if (as_is * 3 > h->then * 4u + 160 || as_is * 4 + 160 < h->then * 3u) h->rest = 0;
+            continue;
+        }
+        const int better = other + 32 < as_is - as_is / 8;
+        if (better) { h->early ^= 1; ++gpu_habits[2]; }
+        h->then = h->spent[h->early];
+        h->rest = other > as_is * 2 ? SELDOM : OFTEN;
+    }
+    timed[0].count = timed[1].count = 0;
+}
+static void start_timing(void) {
+    timing = 0;
+    const u32 turn = frame % ROUND;
+    if (turn == ROUND - 3) read_times(&timed[0]); // the chip is never that far behind
+    if (turn == ROUND - 2) { read_times(&timed[1]); compare_times(); }
+    if (turn > 1 || taping) return;
+    struct Timed* t = &timed[turn];
+    if (!t->reports && !(t->reports = gpu_allocate(REPORTS * 16))) return;
+    t->picture = frame;
+    t->count = 0;
+    to_lose = TO_LOSE;
+    ++gpu_habits[3];
+    pb_end(push1(pb_begin(), NV097_SET_CONTEXT_DMA_REPORT, ARENA_DMA));
+    timing = t;
+    t->habit[0] = NOBODY;
+    report();
+}
 static void draw(const struct Mesh* m, const struct Constants* c, const struct State* s);
 void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
     static u32 missing;
+    if (!replaying) choose(s);
     if (!gpu_idle && !inside && !replaying && s->image && s->image->unmade && missing++ < 20) say("CROWD PICTURE WRONG: shown, but was left out\n");
     if (taping && m && m->block && m->count) {
         const u32 corners = m->faces ? 0 : m->count * 2;
@@ -418,7 +509,11 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
         }
     }
     if (gpu_idle) return;
-    if (!(gpu_trial & 512)) { draw(m, c, s); return; }
+    if (!(gpu_trial & 512)) {
+        draw(m, c, s);
+        if (timing) report();
+        return;
+    }
     const u32 which = (tally.draws - drawn_before) & 1023;
     while (pb_busy()) {}
     static struct Block* report;
@@ -438,6 +533,11 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
     for (const u64 began = machine_ticks(); said[3] == ~0u && machine_ticks() - began < 294912;) pb_busy();
     gpu_dots[which] = said[2];
 }
+_Static_assert(sizeof(struct State) == 20, "five words, compared as such");
+static inline int same_state(const struct State* a, const struct State* b) {
+    const m_u32 *x = (const m_u32*)a, *y = (const m_u32*)b;
+    return x[4] == y[4] && same(x, y, 4);
+}
 static int culling; // hidden dots are left out early: quicker for cut-out cards behind each other, slower for most else
 static int dark(const struct Constants* c) { // no light has any colour
     const u32* l = (const u32*)c->light;
@@ -447,6 +547,12 @@ static int dark(const struct Constants* c) { // no light has any colour
 }
 static void draw(const struct Mesh* m, const struct Constants* c, const struct State* s) {
     if (!m || !m->block || !m->count || (s->mask && gpu_trial & 64)) return;
+    static struct Constants by_dots __attribute__((aligned(16)));
+    if (gpu_trial & 256 && s->image && s->image->scattered) { // its rows one after the other, and places on it counted in dots
+        by_dots = *c;
+        for (int i = 0; i < 4; ++i) { by_dots.u[i] *= s->image->width; by_dots.v[i] *= s->image->height; }
+        c = &by_dots;
+    }
     struct State solid;
     if (!(gpu_trial & 4) && (s->blend == 3 || s->cut) && !s->highlight && (c->mode[0] == 0 ? c->tint[3] >= 1 : s->bones || m->solid) && (!s->image || s->image->solid)) {
         // Nothing shows through: the same picture without reading the screen back.
@@ -477,34 +583,32 @@ static void draw(const struct Mesh* m, const struct Constants* c, const struct S
         struct Note* n = &gpu_notes[(tally.draws - drawn_before) & 1023];
         *n = (struct Note){.size = s->image ? s->image->width << 16 | s->image->height : 0, .count = m->count, .vertices = m->vertices,
             .format = s->image ? s->image->format | s->image->levels << 8 | s->image->linear << 16 : 0, .state = *s, .tint = {c->tint[0], c->tint[1], c->tint[2], c->tint[3]},
-            .on = target != 0, .at = arena_physical + m->block->at, .shown = s->image ? s->image->shown_width << 16 | s->image->shown_height : 0};
+            .on = target != 0, .at = m->at, .shown = s->image ? s->image->shown_width << 16 | s->image->shown_height : 0};
     }
     if (gpu_trial & 512) memcpy(gpu_notes[(tally.draws - drawn_before) & 1023].clip, c->clip, 64);
     const float (*k)[4] = (const float (*)[4])c;
-    if (s->bones) constants(0, k, 12);
-    constants(12, k + 12, 15);
-    if (s->generate) constants(27, k + 27, 5);
+    uint32_t* p = ghx_reserve(ENOUGH);
+    if (s->bones) p = constants(p, 0, k, 12);
+    p = constants(p, 12, k + 12, 15);
+    if (s->generate) p = constants(p, 27, k + 27, 5);
     int program = s->bones + 5 * s->point + 10 * s->generate;
     if (!(gpu_trial & 8192) && dark(c)) { // the same without the lights' part, and without bones' normals where nothing asks for them
         const int bones = s->bones && !s->generate ? 4 : s->bones > 1 && s->generate == 1 ? 4 : s->bones;
         program = 40 + bones + 5 * s->generate;
     }
-    use_program(program);
-    const int cull = gpu_trial & 16 || (!(gpu_trial & 2) && s->cut);
-    if (cull != culling) pb_end(push1(pb_begin(), NV097_SET_COMPRESS_ZBUFFER_EN + 4, culling = cull));
-    if (!now.valid || memcmp(&now.state, s, sizeof *s)) {
-        uint32_t* p = pb_begin();
+    p = use_program(p, program);
+    const int cull = gpu_trial & 16 || s->cut || (early_now && !(gpu_trial & 2));
+    if (cull != culling) p = push1(p, NV097_SET_COMPRESS_ZBUFFER_EN + 4, culling = cull);
+    if (!now.valid || !same_state(&now.state, s)) {
         p = texture(p, s->image, s->wrap);
         p = combine(p, s);
         p = raster(p, s);
         if (gpu_trial & 32) { p = texture(p, 0, 0); struct State u = *s; u.image = 0; p = combine(p, &u); }
         if (gpu_trial & 128) p = push1(p, NV097_SET_ALPHA_TEST_ENABLE, 0);
-        pb_end(p);
         now.state = *s;
         now.valid = 1;
     }
-    uint32_t* p = pb_begin();
-    const u32 at = arena_physical + m->block->at;
+    const u32 at = m->at;
     if (now.vertices != at) {
         enum { ARRAY = NV097_SET_VERTEX_DATA_ARRAY_OFFSET };
         p = push1(p, ARRAY, at);
@@ -544,8 +648,10 @@ static void draw(const struct Mesh* m, const struct Constants* c, const struct S
         tally.triangles += m->count / 3;
         return;
     }
+    pb_end(p);
+    p = pb_begin();
     const u16* index = m->indices;
-    unsigned pairs = m->count / 2, room = 108;
+    unsigned pairs = m->count / 2, room = 120;
     while (pairs) {
         const unsigned n = pairs > room ? room : pairs;
         push(p++, 0x40000000u | NV097_ARRAY_ELEMENT16, n);
@@ -583,10 +689,19 @@ void gpu_window(float x, float y, float w, float h) {
     if (r - l < 1 || b - t < 1) { l = t = 0; r = b = 1; }
     window(l + .5f, t + .5f, (u32)(r + .5f) - (u32)(l + .5f), (u32)(b + .5f) - (u32)(t + .5f));
 }
+// How an image that is drawn into lies in memory: by rows, or scattered as the
+// chip likes to read it.
+enum { BY_ROWS = NV097_SET_SURFACE_FORMAT_COLOR_LE_A8R8G8B8 | NV097_SET_SURFACE_FORMAT_ZETA_Z24S8 << 4 | NV097_SET_SURFACE_FORMAT_TYPE_PITCH << 8,
+       SCATTERED = BY_ROWS ^ (NV097_SET_SURFACE_FORMAT_TYPE_PITCH ^ NV097_SET_SURFACE_FORMAT_TYPE_SWIZZLE) << 8 };
 static void clear(u32 color, u32 what) {
+    const int scattered = target && target->scattered && !(gpu_trial & 256);
     uint32_t* p = pb_begin();
+    // The chip refuses to wipe a scattered one, but one value everywhere is the same in rows.
+    if (scattered) p = push1(push1(p, NV097_WAIT_FOR_IDLE, 0), NV097_SET_SURFACE_FORMAT, BY_ROWS);
     p = push2(p, NV097_SET_CLEAR_RECT_HORIZONTAL, target_width() - 1 << 16, target_height() - 1 << 16);
-    pb_end(push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what)); // 0 is farthest
+    p = push3(p, NV097_SET_ZSTENCIL_CLEAR_VALUE, 0, color, what); // 0 is farthest
+    if (scattered) p = push1(push1(p, NV097_WAIT_FOR_IDLE, 0), NV097_SET_SURFACE_FORMAT, SCATTERED | __builtin_ctz(target->width) << 16 | __builtin_ctz(target->height) << 24);
+    pb_end(p);
 }
 void gpu_clear_depth(void) {
     keep(CLEAR_DEPTH, 0);
@@ -608,7 +723,7 @@ void gpu_target(struct Image* t) {
     // The places go to 0 first: one of the old block's could be past the end of the new.
     p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, 0, 0);
     p = push2(p, NV097_SET_CONTEXT_DMA_COLOR, t ? ARENA_DMA : on_sheet ? SHEET_DMA : SCREEN_DMA, t && depth ? ARENA_DMA : DEPTH_DMA);
-    p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, 0x128, w * 4 << 16 | w * 4);
+    p = push4(p, NV097_SET_SURFACE_CLIP_HORIZONTAL, w << 16, h << 16, BY_ROWS, w * 4 << 16 | w * 4);
     p = push2(p, NV097_SET_SURFACE_COLOR_OFFSET, t ? t->block->at : 0, t && depth ? t->depth->at : 0);
     p = push1(p, NV097_SET_DEPTH_TEST_ENABLE, depth);
     p = push1(p, NV097_SET_STENCIL_TEST_ENABLE, depth);
@@ -623,6 +738,7 @@ static void cover(const struct Image* from, float x, float y, float w, float h, 
     static const s16 white[4] = {32767, 32767, 32767, 32767};
     static u16 order[] = {0, 1, 2, 2, 1, 3};
     struct Mesh m = {.block = gpu_allocate(4 * sizeof(struct Vertex)), .indices = order, .vertices = 4, .count = 6};
+    m.at = gpu_place(m.block);
     if (!m.block) return;
     struct Vertex v[4] = {0};
     for (int i = 0; i < 4; ++i) {
@@ -770,7 +886,7 @@ static void start_drawing(u32 argb) { // the chip as every picture begins with i
     for (int i = 0; i < 60; ++i) loaded[i].start = -1;
     program_room = 0;
     target = 0;
-    on_sheet = !(gpu_trial & 256);
+    on_sheet = 1;
     uint32_t* p = push1(pb_begin(), NV097_WAIT_FOR_IDLE, 0);
     p = push1(p, NV097_SET_SURFACE_COLOR_OFFSET, 0);
     p = push1(p, NV097_SET_CONTEXT_DMA_COLOR, on_sheet ? SHEET_DMA : SCREEN_DMA);
@@ -829,6 +945,7 @@ static u32 play_tape(u32 trial) { // gives the chip's time in microseconds
         else {
             struct Mesh m = op->draw.mesh;
             if (!m.faces) m.indices = (const u16*)(&op->draw + 1);
+            early_now = op->early;
             gpu_draw(&m, &op->draw.constants, &op->draw.state);
         }
     }
@@ -851,18 +968,19 @@ static void draw_curve(u32 whole, int whole_only) { // or each drawing after the
         for (int i = 0; i < 3; ++i) { drawn_before = tally.draws; const u32 t = play_tape(way[k]); if (t < least) least = t; }
         say("way %x: %u us\n", way[k], least);
     }
-    static u32 cost[2][1024];
+    static u32 cost[4][1024];
     memset(cost, 255, sizeof cost);
     u32 many = 0;
-    for (int k = 0; k < 6; ++k) { // each by itself, without and with hidden dots left out early
+    for (int k = 0; k < 12; ++k) { // each by itself: without its picture, its corners only, hidden dots left out early, as it is
+        static const u32 way[4] = {512 | 32, 512 | 1, 512 | 16, 512};
         drawn_before = tally.draws;
-        play_tape(k & 1 ? 512 | 16384 : 512);
+        play_tape(way[k & 3]);
         many = tally.draws - drawn_before;
-        for (u32 i = 0; i < many && i < 1024; ++i) if (gpu_costs[i] < cost[k & 1][i]) cost[k & 1][i] = gpu_costs[i];
+        for (u32 i = 0; i < many && i < 1024; ++i) if (gpu_costs[i] < cost[k & 3][i]) cost[k & 3][i] = gpu_costs[i];
     }
     for (u32 i = 0; i < many && i < 1024; ++i) {
         const struct Note* q = &gpu_notes[i];
-        say("dots %u: %u in %u or %u, mix %u%u cut %u un %u to %u, %u corners %u sent, l%u b%u g%u, %x lv %x wa%u ta%u\n", i, gpu_dots[i], cost[0][i], cost[1][i], q->state.blend, q->state.depth, q->state.cut,
+        say("dots %u: %u in %u; no picture %u, corners %u, early %u, mix %u%u cut %u un %u to %u, %u corners %u sent, l%u b%u g%u, %x lv %x wa%u ta%u\n", i, gpu_dots[i], cost[3][i], cost[0][i], cost[1][i], cost[2][i], q->state.blend, q->state.depth, q->state.cut,
             q->state.unseen, q->on, q->vertices, q->count, q->state.point, q->state.bones, q->state.generate, q->size, q->format, q->state.write_alpha, q->state.test_alpha);
         if (i % 8 == 7) Sleep(3); // the log is written by another thread
     }
@@ -1002,10 +1120,12 @@ void gpu_begin(const float color[4]) {
     for (int i = 0; i < 3; ++i) argb = argb << 8 | (u32)((color[i] < 0 ? 0 : color[i] > 1 ? 1 : color[i]) * 255 + .5f);
     start_drawing(argb);
     start_tape(argb);
+    start_timing();
 }
 void gpu_end(void) {
     gpu_idle = 0;
     gpu_target(0);
+    timing = 0;
     check_picture();
     const u32 to = record_picture(frame);
     if (to) copy_for_recording(to);
@@ -1095,7 +1215,7 @@ void gpu_start(void) {
     pb_assign_tile(3, sheet, most, width * 4, 0, 0, 1); // 1: in blocks
     MM_STATISTICS m = {.Length = sizeof m};
     MmQueryStatistics(&m);
-    arena_size = m.AvailablePages * 4096 - machine_memory_wanted() - SPARE_MEMORY;
+    arena_size = m.AvailablePages * 4096 - machine_memory_wanted() - record_memory_wanted() - SPARE_MEMORY;
     for (;; arena_size -= 256 << 10) {
         if ((s32)arena_size < 4 << 20) fail("no room for graphics memory");
         arena = MmAllocateContiguousMemoryEx(arena_size, 0, 0x3ffffff, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);

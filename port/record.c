@@ -77,15 +77,18 @@ static DWORD WINAPI writer(LPVOID unused) {
             HANDLE f = CreateFileA("D:\\times.raw", GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
             const u64 head[2] = {KeQueryPerformanceFrequency(), sound_from};
             WriteFile(f, head, 16, &n, 0);
-            WriteFile(f, times, written * 8, &n, 0);
+            WriteFile(f, for_the_system(times), written * 8, &n, 0);
             CloseHandle(f);
             say("recorded %u pictures, %u left out\n", written, left_out);
             recorder = 0;
         }
     }
 }
-void record_start(void) { // only when asked for: it takes 2.6 MB
-    if (GetFileAttributesA("D:\\record.txt") == INVALID_FILE_ATTRIBUTES) return;
+unsigned record_memory_wanted(void) { // only when asked for
+    return GetFileAttributesA("D:\\record.txt") == INVALID_FILE_ATTRIBUTES ? 0 : BUFFERS * PICTURE + SOUND + (64 << 10);
+}
+void record_start(void) {
+    if (!record_memory_wanted()) return;
     pictures = MmAllocateContiguousMemoryEx(BUFFERS * PICTURE, 0, 0x3ffffff, 4096, PAGE_READWRITE | PAGE_WRITECOMBINE);
     sound = MmAllocateContiguousMemoryEx(SOUND, 0, 0x3ffffff, 4096, PAGE_READWRITE);
     if (!pictures || !sound) { say("no memory for recording\n"); return; }

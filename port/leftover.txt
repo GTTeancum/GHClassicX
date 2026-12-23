@@ -1,0 +1,5 @@
+# Words on the stack that GH2 reads without ever having set them. On the PS2 they are whatever ran before left there,
+# the sound's interrupts and the disc's included, so no value is the original's. Here they are always the same, or two
+# runs of the same song would differ.
+#   function  where, from the stack it starts with  value
+00275060 -132 0   # AnimateFromPreset__9Spotlight: the fourth number of a colour. It only decides which lights of one colour are added first

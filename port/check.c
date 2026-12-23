@@ -1,5 +1,6 @@
 // Compare every translated function with a plain step-by-step reading of the
-// original instructions, on random inputs. Written apart from translate.py.
+// original instructions, on random inputs or, with REPLAY=<folder>, on calls the
+// game really made, over a copy of its memory. Written apart from translate.py.
 #include "functions.h"
 #include <windows.h>
 #include <setjmp.h>
@@ -11,7 +12,7 @@ struct Registers R;
 unsigned char *base_a, *base_b; // reference memory, translated memory
 #undef AT
 extern unsigned char* ps2_base;
-enum { MEMORY = 32 << 20, ARENA = 0x1000000, ARENA_SIZE = 0x40000, STACK = 0x1f00000, RETURN = 0xdead0000u };
+enum { MEMORY = 32 << 20, ARENA = 0x1000000, ARENA_SIZE = 0x40000, RETURN = 0xdead0000u };
 
 typedef union { u64 d[2]; s64 sd[2]; u32 w[4]; s32 sw[4]; float f[4]; } Q;
 static Q r[32], vf[32], vacc, hilo;
@@ -19,7 +20,7 @@ static float fr[32], facc, q, vi;
 static int cond;
 static s64 hi1, lo1;
 static u32 pc, steps, text_end = 0x3d9080;
-static u32 journal[1 << 18], journaled;
+static u32 journal[1 << 20], journaled, step_limit = 40000;
 static const char* why;
 static jmp_buf out;
 #define SKIP(t) do { why = t; longjmp(out, 1); } while (0)
@@ -28,7 +29,7 @@ static unsigned char* at(u32 a, unsigned n, int write) {
     if (a >= MEMORY - 16 || a < 0x100000 || a % n) SKIP("address");
     if (write) {
         if (a < text_end) SKIP("writes code");
-        if (journaled == 1 << 18) SKIP("too many writes");
+        if (journaled == 1 << 20) SKIP("too many writes");
         journal[journaled++] = a & ~15u;
     }
     return base_a + a;
@@ -218,7 +219,7 @@ static void reference(u32 start) {
     pc = start;
     r[31].sd[0] = (s32)RETURN;
     for (steps = 0; pc != RETURN; ++steps) {
-        if (steps > 40000) SKIP("too long");
+        if (steps > step_limit) SKIP("too long");
         if (pc < 0x100000 || pc >= text_end || pc & 3) SKIP("wild jump");
         const u32 w = *(u32*)(base_a + pc);
         const unsigned op = w >> 26, s = w >> 21 & 31, t = w >> 16 & 31, f = w & 63;
@@ -256,11 +257,13 @@ static LONG CALLBACK fault(EXCEPTION_POINTERS* e) {
     inside = 0;
     longjmp(crash, 1);
 }
-static void (**entries)(void);
-void ps2_call(u32 a) {
+static void** entries;
+void* PASS ps2_find(u32 a) {
     if (a >= text_end || !entries[a >> 2]) { crash_code = 1; crash_at = a; inside = 0; longjmp(crash, 1); }
-    entries[a >> 2]();
+    return entries[a >> 2];
 }
+extern const struct ps2_known ps2_all[]; // every function, called with what it takes in R
+extern const unsigned ps2_all_count;
 void ps2_trap(u32 a) { crash_code = 2; crash_at = a; inside = 0; longjmp(crash, 1); }
 void ps2_missing(u32 a) { crash_code = 3; crash_at = a; inside = 0; longjmp(crash, 1); }
 void ps2_break(void) { crash_code = 4; inside = 0; longjmp(crash, 1); }
@@ -278,6 +281,20 @@ static u32 value(void) {
     }
 }
 
+struct Call { u32 address, sp; s32 r[8]; float f[8]; }; // as build/port/snap.py writes them, by address
+static struct Call* calls;
+static unsigned call_count;
+static void replay_from(const char* folder) {
+    char path[300];
+    sprintf(path, "%s/memory.bin", folder);
+    FILE* f = fopen(path, "rb");
+    fseek(f, text_end, SEEK_SET); fread(base_a + text_end, 1, MEMORY - text_end, f); fclose(f); // the code itself stays the disc's
+    sprintf(path, "%s/calls.bin", folder);
+    f = fopen(path, "rb"); fseek(f, 0, SEEK_END); call_count = ftell(f) / sizeof *calls; rewind(f);
+    calls = malloc(call_count * sizeof *calls); fread(calls, sizeof *calls, call_count, f); fclose(f);
+    step_limit = 300000;
+}
+
 int main(int argc, char** argv) {
     const int part = atoi(argv[1]), parts = atoi(argv[2]), rounds = atoi(argv[3]);
     base_a = VirtualAlloc(0, MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
@@ -289,38 +306,45 @@ int main(int argc, char** argv) {
     entries = calloc(text_end >> 2, sizeof *entries);
     for (unsigned i = 0; i < ps2_entry_count; ++i) entries[ps2_entries[i].address >> 2] = ps2_entries[i].code;
     seed = 12345;
-    for (u32 a = ARENA; a < ARENA + ARENA_SIZE; a += 4) *(u32*)(base_a + a) = value();
+    if (getenv("REPLAY")) replay_from(getenv("REPLAY"));
+    else for (u32 a = ARENA; a < ARENA + ARENA_SIZE; a += 4) *(u32*)(base_a + a) = value();
     memcpy(base_b, base_a, MEMORY);
+    unsigned char* clean = VirtualAlloc(0, MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    memcpy(clean, base_a, MEMORY);
     AddVectoredExceptionHandler(1, fault);
     _mm_setcsr(0x1f80 | 0x6000 | 0x8000); // toward zero, tiny results to zero
     unsigned leftovers = 0, tested = 0, runs = 0, bad = 0, skipped = 0;
     unsigned long long total_steps = 0;
-    for (unsigned i = part; i < ps2_entry_count; i += parts) {
-        const u32 a = ps2_entries[i].address;
+    for (unsigned i = part; i < ps2_all_count; i += parts) {
+        const u32 a = ps2_all[i].address;
         if (argc > 4 && a != strtoul(argv[4], 0, 16)) continue;
-        unsigned good = 0;
-        for (int n = argc > 5 ? atoi(argv[5]) : 0; n < rounds; ++n) {
+        unsigned good = 0, first = 0;
+        while (calls && first < call_count && calls[first].address != a) ++first;
+        for (int n = argc > 5 ? atoi(argv[5]) : 0; calls ? first + n < call_count && calls[first + n].address == a : n < rounds; ++n) {
+            const struct Call* c = calls ? &calls[first + n] : 0;
+            const u32 STACK = c ? c->sp : 0x1f00000;
             seed = a * 2654435761u + n * 7919u + 1;
             memset(r, 0, sizeof r); memset(fr, 0, sizeof fr); memset(vf, 0, sizeof vf); memset(&R, 0, sizeof R);
             memset(&vacc, 0, sizeof vacc); memset(&hilo, 0, sizeof hilo); vf[0].f[3] = 1; q = vi = facc = 0; cond = 0; hi1 = lo1 = 0;
             for (int k = 4; k < 12; ++k) R.r[k] = r[k].sd[0] = (s32)(k == 4 && n % 4 ? ARENA + (rnd() % 0x20000 & ~15u) : value());
             for (int k = 12; k < 20; ++k) R.f[k] = fr[k] = (float)(s32)(rnd() % 4001 - 2000) / 64.f;
+            if (c) for (int k = 0; k < 8; ++k) { R.r[4 + k] = r[4 + k].sd[0] = c->r[k]; R.f[12 + k] = fr[12 + k] = c->f[k]; }
             r[29].sd[0] = R.sp = STACK; r[28].sd[0] = GP_VALUE;
             journaled = 0; why = 0;
             if (!setjmp(out)) reference(a);
             int failed = 0, unset = 0;
             if (!why) {
                 total_steps += steps;
-                if (!setjmp(crash)) { inside = 1; ps2_entries[i].code(); inside = 0; } else failed = 1;
+                if (!setjmp(crash)) { inside = 1; ps2_all[i].code(); inside = 0; } else failed = 1;
                 _mm_setcsr(0x1f80 | 0x6000 | 0x8000);
                 char text[200] = "";
                 if (failed) sprintf(text, "stopped %x at %x", crash_code, crash_at);
                 else {
                     if (R.sp != STACK) failed = 1, sprintf(text, "stack %x", R.sp);
-                    if ((s32)R.r[2] != r[2].sw[0] && R.r[2]) failed = 1, sprintf(text, "result %x, expected %x", (u32)R.r[2], r[2].w[0]);
-                    else if ((s32)R.r[2] != r[2].sw[0]) unset = 1;
-                    if (!R.f[0] && fr[0]) unset = 1;
-                    else if (ps2_bits(R.f[0]) != ps2_bits(fr[0]) && !(fabsf(fr[0]) > 1e38f)) failed = 1, sprintf(text, "float %g, expected %g", R.f[0], fr[0]);
+                    // Functions that are known to give nothing may leave anything there.
+                    if (!ps2_all[i].gives) unset = r[2].sw[0] != 0;
+                    else if ((s32)R.r[2] != r[2].sw[0]) failed = 1, sprintf(text, "result %x, expected %x", (u32)R.r[2], r[2].w[0]);
+                    if (ps2_all[i].gives_float && ps2_bits(R.f[0]) != ps2_bits(fr[0]) && !(fabsf(fr[0]) > 1e38f)) failed = 1, sprintf(text, "float %g, expected %g", R.f[0], fr[0]);
                     for (unsigned k = 0; k < journaled; ++k) {
                         const u32 at = journal[k];
                         if (at >= STACK - 0x100000 && at < STACK) continue;
@@ -339,10 +363,6 @@ int main(int argc, char** argv) {
             // Put both memories back.
             for (unsigned k = 0; k < journaled; ++k) {
                 const u32 at = journal[k];
-                static unsigned char* clean;
-                if (!clean) { clean = VirtualAlloc(0, MEMORY, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-                    f = fopen("build/port/image.bin", "rb"); fread(clean + 0x100000, 1, MEMORY - 0x100000, f); fclose(f);
-                    u32 keep = seed; seed = 12345; for (u32 x = ARENA; x < ARENA + ARENA_SIZE; x += 4) *(u32*)(clean + x) = value(); seed = keep; }
                 memcpy(base_a + at, clean + at, 16); memcpy(base_b + at, clean + at, 16);
             }
             if (failed) { memcpy(base_b + 0x3d0000, base_a + 0x3d0000, MEMORY - 0x3d0000); break; }
@@ -350,9 +370,11 @@ int main(int argc, char** argv) {
         if (good) {
             ++tested;
             // A translated function must not write anywhere the original did not.
-            if (tested % 16 == 0 && (memcmp(base_a + 0x100000, base_b + 0x100000, STACK - 0x200000))) {
+            // (Below the stack pointer it may: that is where it keeps things.)
+            const unsigned span = calls ? 0x1ea0000 : 0x1d00000;
+            if ((calls || tested % 16 == 0) && memcmp(clean + 0x100000, base_b + 0x100000, span)) {
                 printf("STRAY write at or before %08x\n", a); ++bad;
-                memcpy(base_b + 0x100000, base_a + 0x100000, STACK - 0x100000);
+                memcpy(base_b + 0x100000, clean + 0x100000, span);
             }
         } else ++skipped;
     }

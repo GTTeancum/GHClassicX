@@ -19,6 +19,75 @@ const char* function_name(u32 a) {
     sprintf(text, "%08x", (unsigned)a);
     return text;
 }
+// --- Memory ---
+// GH2's memory lies at the addresses it had on the PS2, so that the translated
+// code needs no reckoning to get at it. This program lies where the PS2's own
+// machine code was, which nothing reads any more: it has to end before the
+// game's data begins. Both are mapped in 4 MB pages: the processor remembers
+// where 64 small pages of data and 32 of code are, and the game's are spread
+// over thousands.
+// The kernel only expects small ones, so it and the disk and the sound chip get
+// the other address the same memory has.
+enum { BIG = 4 << 20, BIGS = MEMORY_SIZE / BIG, DATA = 0x3d0000 }; // small tables stand among the last functions
+static u8* big[BIGS];
+static u8 *left_over, *left_over_end; // where this program was loaded, before it moved
+void* for_the_system(void* p) { return (u32)p < MEMORY_SIZE && big[(u32)p / BIG] ? big[(u32)p / BIG] + (u32)p % BIG : p; }
+static u32 program_end(void) { return 0x10000 + *(const u32*)0x1010c; } // from its header
+static void reserve(u32 at, u32 size, u32 how) {
+    PVOID base = (PVOID)at;
+    SIZE_T n = size;
+    const NTSTATUS s = NtAllocateVirtualMemory(&base, 0, &n, how, PAGE_READWRITE);
+    if (!NT_SUCCESS(s) || (u32)base != at || n < size) fail("memory block %08x refused, %08x", at, (u32)s);
+}
+// Before anything else runs, or it would be given to whoever asks first.
+extern void WinMainCRTStartup(void);
+static NTSTATUS set_aside;
+void program_entry(void) {
+    PVOID base = (PVOID)((program_end() + 0xffff) & ~0xffffu);
+    SIZE_T n = MEMORY_SIZE - (u32)base;
+    set_aside = NtAllocateVirtualMemory(&base, 0, &n, MEM_RESERVE, PAGE_READWRITE);
+    WinMainCRTStartup();
+}
+#define DIRECTORY ((volatile u32*)0xc0300000)
+#define PAGES ((volatile u32*)0xc0000000)
+// Moves this program, as it runs, into one big page of its own with the first
+// of the game's data. Nothing else may happen meanwhile.
+static __attribute__((noinline)) void move_program(u8* home) {
+    const u32 there = MmGetPhysicalAddress(home) | 0xe3, end = program_end(); // there, writable, used, big
+    memset(home, 0, 0x10000);
+    memset(home + end, 0, BIG - end);
+    u32 v, was;
+    __asm__ volatile("cli");
+    for (u32 at = 0x10000; at < end; at += 4096) {
+        const u32* from = (const u32*)at;
+        u32* to = (u32*)(home + at);
+        const int known = PAGES[at >> 12] & 1;
+        for (int i = 0; i < 1024; ++i) to[i] = known ? from[i] : 0;
+    }
+    was = DIRECTORY[0];
+    __asm__ volatile("movl %%cr4, %0\n orl $0x10, %0\n movl %0, %%cr4" : "=r"(v) : : "memory");
+    DIRECTORY[0] = there;
+    // Changing the bit for lasting pages, and back, forgets those as well.
+    __asm__ volatile("movl %%cr4, %0\n xorl $0x80, %0\n movl %0, %%cr4\n xorl $0x80, %0\n movl %0, %%cr4\n"
+                     "movl %%cr3, %0\n movl %0, %%cr3\n sti" : "=r"(v) : : "memory");
+    // The pages it came in are still good for something.
+    enum { OLD = 0x0e000000 };
+    reserve(OLD, BIG, MEM_RESERVE);
+    DIRECTORY[OLD >> 22] = was;
+    left_over = left_over_end = (u8*)OLD + 0x11000; // after the header
+    for (u32 at = OLD + 0x11000; at + 4096 <= OLD + end && PAGES[at >> 12] & 1; at += 4096) {
+        PAGES[at >> 12] |= 2; // code could not be written to
+        left_over_end = (u8*)at + 4096;
+    }
+    __asm__ volatile("movl %%cr3, %0\n movl %0, %%cr3" : "=r"(v) : : "memory");
+}
+static void find_big_pages(void) { // first of all, while there is unbroken memory
+    if (!NT_SUCCESS(set_aside)) fail("the game's memory is taken, %08x", (u32)set_aside);
+    if (program_end() > DATA) fail("this program is too long: it ends at %08x", program_end());
+    for (int i = 0; i < BIGS; ++i) big[i] = MmAllocateContiguousMemoryEx(BIG, 0, 0x3ffffff, BIG, PAGE_READWRITE);
+    if (!big[0]) fail("no unbroken memory for the program");
+    move_program(big[0]);
+}
 // The log goes to the disk from a thread of its own, so nobody waits for it.
 enum { LOG = 16 << 10 };
 static char log_text[LOG];
@@ -32,7 +101,7 @@ static void write_log(void) {
         u32 n = log_in - log_out;
         if (n > LOG - at) n = LOG - at;
         DWORD done;
-        WriteFile(journal, log_text + at, n, &done, 0);
+        WriteFile(journal, for_the_system(log_text + at), n, &done, 0);
         log_out += n;
     }
     log_lock = 0;
@@ -97,15 +166,6 @@ int machine_open(const char* name, u64* size) {
     CloseHandle(h);
     return -1;
 }
-// GH2's memory above its first 4 MB is mapped in 4 MB pages: the processor
-// remembers where 64 small pages are, and the game's data is spread over 7000.
-// The kernel only expects small ones, so the disk writes by the other address
-// the same memory has.
-enum { BIG = 4 << 20, BIGS = MEMORY_SIZE / BIG };
-static u8* big[BIGS];
-static void find_big_pages(void) { // first of all, while there is unbroken memory
-    for (int i = 1; i < BIGS; ++i) big[i] = MmAllocateContiguousMemoryEx(BIG, 0, 0x3ffffff, BIG, PAGE_READWRITE);
-}
 unsigned machine_memory_wanted(void) {
     u32 n = 0;
     for (int i = 0; i < BIGS; ++i) if (!big[i]) n += BIG;
@@ -117,7 +177,7 @@ static u32 use_big_pages(void) { // how many
     u32 v;
     __asm__ volatile("movl %%cr4, %0\n orl $0x10, %0\n movl %0, %%cr4" : "=r"(v));
     for (int i = 1; i < BIGS; ++i) if (big[i]) {
-        ((volatile u32*)0xc0300000)[(PS2_BASE >> 22) + i] = MmGetPhysicalAddress(big[i]) | 0xe3; // there, writable, used, big
+        DIRECTORY[i] = MmGetPhysicalAddress(big[i]) | 0xe3;
         ++n;
     }
     __asm__ volatile("movl %%cr3, %0\n movl %0, %%cr3" : "=r"(v));
@@ -129,14 +189,9 @@ static int read_part(int f, u64 at, void* to, unsigned size);
 int machine_read(int f, u64 at, void* to, unsigned size) {
     int done = 0;
     while (size) {
-        const u32 offset = (u32)to - PS2_BASE, i = offset / BIG;
-        u8* real = to;
         unsigned n = size;
-        if (offset < MEMORY_SIZE) {
-            if (n > BIG - offset % BIG) n = BIG - offset % BIG;
-            if (big[i]) real = big[i] + offset % BIG;
-        }
-        const int got = read_part(f, at, real, n);
+        if ((u32)to < MEMORY_SIZE && n > BIG - (u32)to % BIG) n = BIG - (u32)to % BIG;
+        const int got = read_part(f, at, for_the_system(to), n);
         if (got < 0) return got;
         done += got;
         if ((unsigned)got < n) break;
@@ -234,7 +289,8 @@ static RTL_CRITICAL_SECTION sound_guard;
 static s16 (*pieces)[PIECE * 2];
 void machine_lock(void) { RtlEnterCriticalSection(&sound_guard); }
 void machine_unlock(void) { RtlLeaveCriticalSection(&sound_guard); }
-void* sound_memory(unsigned n) {
+void* sound_memory(unsigned n, int for_good) { // the rest is given back with free
+    if (for_good && ((n + 63) & ~63u) <= left_over_end - left_over) return memset(left_over_end -= (n + 63) & ~63u, 0, n);
     void* p = malloc(n);
     if (!p) fail("no memory for sound, %u bytes", n);
     return p;
@@ -291,12 +347,6 @@ static void sound_begin(void) {
     SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
 }
 
-static void reserve(u32 at, u32 size, u32 how) {
-    PVOID base = (PVOID)at;
-    SIZE_T n = size;
-    const NTSTATUS s = NtAllocateVirtualMemory(&base, 0, &n, how, PAGE_READWRITE);
-    if (!NT_SUCCESS(s) || (u32)base != at || n < size) fail("memory block %08x refused, %08x", at, (u32)s);
-}
 static void memory_left(const char* when) {
     MM_STATISTICS m = {.Length = sizeof m};
     MmQueryStatistics(&m);
@@ -345,17 +395,9 @@ int main(void) {
     gpu_start();
     helpers_start();
     memory_left("graphics started");
-    // The PS2's own machine code stays out, and the system area it never uses:
-    // the translated code does not read them, and touching them stops the game.
-    reserve(PS2_BASE, MEMORY_SIZE, MEM_RESERVE);
-    reserve(PS2_BASE, 0x10000, MEM_COMMIT);
-    reserve(PS2_BASE + KERNEL_ARGUMENT, 0x1000, MEM_COMMIT);
-    const u32 data = 0x3d0000; // small tables stand among the last functions, and in the first page
-    reserve(PS2_BASE + CODE, 0x1000, MEM_COMMIT);
-    reserve(PS2_BASE + data, BIG - data, MEM_COMMIT);
-    for (int i = 1; i < BIGS; ++i) if (!big[i]) reserve(PS2_BASE + i * BIG, BIG, MEM_COMMIT);
-    say("%u of %u big pages\n", use_big_pages(), BIGS - 1);
-    reserve(PS2_BASE + 0x70000000u, 0x4000, MEM_RESERVE | MEM_COMMIT);
+    for (int i = 1; i < BIGS; ++i) if (!big[i]) reserve(i * BIG, BIG, MEM_COMMIT);
+    say("%u of %u big pages; the program ends at %08x, %u KB left over\n", 1 + use_big_pages(), BIGS, program_end(), (left_over_end - left_over) >> 10);
+    reserve(0x70000000u, 0x4000, MEM_RESERVE | MEM_COMMIT);
     memory_left("game memory set aside");
     sound_begin();
     memory_left("sound started");
@@ -363,7 +405,8 @@ int main(void) {
     u64 size;
     const int f = machine_open("program.bin", &size);
     if (f < 0 || size > HEAP_START - 0x100000) fail("program.bin is missing or too big");
-    if (machine_read(f, 0, AT(CODE), 0x1000) != 0x1000 || machine_read(f, data - 0x100000, AT(data), (unsigned)size - (data - 0x100000)) != (int)(size - (data - 0x100000))) fail("program.bin could not be read");
+    const unsigned before = DATA - CODE; // the PS2's machine code
+    if (machine_read(f, before, AT(DATA), (unsigned)size - before) != (int)size - (int)before) fail("program.bin could not be read");
     machine_close(f);
     machine_switch(machine_thread(begin));
     return 0;

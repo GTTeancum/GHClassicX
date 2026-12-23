@@ -6,6 +6,8 @@
 #include "gpu.h"
 #include <math.h>
 #include <stdlib.h>
+#define fabsf(f) __builtin_fabsf(f)
+#define sqrtf(f) __builtin_sqrtf(f)
 
 #define A0 ((u32)R.r[4])
 #define GIVE(v) (R.r[2] = (s32)(v))
@@ -15,90 +17,137 @@ enum { CAMERA_NOW = 0x3de348, DEFAULT_MATERIAL = 0x3da4f0, STRIPS = 0x471dd8, SP
        SWIZZLE8 = 0x3de1c8, SWIZZLE4 = 0x3de248, RENDERER = 0x46cb20 };
 // The renderer.
 enum { CLEAR = 48, WIDTH = 64, HEIGHT = 68, DEPTH = 72, ASPECT = 212, SHADOW = 240, INTERLACE = 1288, PROGRESSIVE = 1292 };
-typedef float Matrix[4][4]; // row vectors
-struct Things { u32 key; void* value; struct Things* next; };
-static struct Things *meshes[1024], *images[256];
+typedef float Matrix[4][4] __attribute__((aligned(16))); // row vectors
+// What the Xbox has made of a thing of the game's, by its address.
+struct Known { u32 key; void* value; };
+static struct Table { struct Known* all; u32 mask, count; } meshes, images;
 static struct { u32 unknown_images, fog; } noted;
 
-static struct Things** place(struct Things** table, u32 buckets, u32 key) {
-    struct Things** t = &table[(key >> 4 ^ key >> 14) & (buckets - 1)];
-    while (*t && (*t)->key != key) t = &(*t)->next;
-    return t;
+static u32 slot_of(const struct Table* t, u32 key) { return (key >> 4 ^ key >> 14) & t->mask; }
+static void* get(const struct Table* t, u32 key) {
+    if (t->all && key) for (u32 i = slot_of(t, key); t->all[i].key; i = (i + 1) & t->mask) if (t->all[i].key == key) return t->all[i].value;
+    return 0;
 }
-#define PLACE(table, key) place(table, sizeof table / sizeof *table, key)
-static void* get(struct Things** t) { return *t ? (*t)->value : 0; }
-static void put(struct Things** t, u32 key, void* value) {
-    if (!*t) {
-        if (!(*t = malloc(sizeof **t))) fail("no memory to remember a drawing");
-        **t = (struct Things){.key = key};
+static void put(struct Table* t, u32 key, void* value) {
+    if (!key) return;
+    if (2 * t->count >= t->mask) { // half of it stays free, so that most are where they are first looked for
+        const struct Table was = *t;
+        t->mask = was.all ? was.mask * 2 + 1 : 1023;
+        t->count = 0;
+        if (!(t->all = calloc(t->mask + 1, sizeof *t->all))) fail("no memory to remember a drawing");
+        if (was.all) for (u32 i = 0; i <= was.mask; ++i) if (was.all[i].key) put(t, was.all[i].key, was.all[i].value);
+        free(was.all);
     }
-    (*t)->value = value;
+    u32 i = slot_of(t, key);
+    while (t->all[i].key && t->all[i].key != key) i = (i + 1) & t->mask;
+    t->count += !t->all[i].key;
+    t->all[i] = (struct Known){key, value};
 }
-static void drop(struct Things** t) { struct Things* gone = *t; if (gone) { *t = gone->next; free(gone); } }
-
+static void drop(struct Table* t, u32 key) {
+    if (!t->all || !key) return;
+    u32 gap = slot_of(t, key);
+    while (t->all[gap].key && t->all[gap].key != key) gap = (gap + 1) & t->mask;
+    if (!t->all[gap].key) return;
+    --t->count;
+    for (u32 i = (gap + 1) & t->mask; t->all[i].key; i = (i + 1) & t->mask) // those that had to make way for it move up
+        if (((i - slot_of(t, t->all[i].key)) & t->mask) >= ((i - gap) & t->mask)) { t->all[gap] = t->all[i]; gap = i; }
+    t->all[gap] = (struct Known){0};
+}
+// Models and pictures: two of the processor's cache lines each, and side by side.
+union Line { union Line* next; u8 bytes[64]; };
+_Static_assert(sizeof(struct Mesh) <= 64 && sizeof(struct Image) <= 64, "fits");
+static union Line* free_lines;
+static void* new_line(void) {
+    if (!free_lines) {
+        enum { MORE = 128 };
+        u8* more = malloc((MORE + 1) * sizeof(union Line));
+        if (!more) fail("no memory for models and pictures");
+        more += -(u32)more & 63;
+        for (int i = MORE; i--;) { union Line* l = (union Line*)more + i; l->next = free_lines; free_lines = l; }
+    }
+    union Line* l = free_lines;
+    free_lines = l->next;
+    memset(l, 0, sizeof *l);
+    return l;
+}
+static void free_line(void* p) { union Line* l = p; l->next = free_lines; free_lines = l; }
 // --- Models ---
 static void let_go(struct Mesh* m) {
     if (!m || --m->users) return;
     gpu_free(m->block);
     gpu_let_go(m->faces);
     free(m->slots);
-    free(m);
+    free_line(m);
 }
 static s16 whole(float f) { return f >= 1 ? 32767 : f <= -1 ? -32768 : (s16)(f * 32767.f + (f < 0 ? -.5f : .5f)); }
-static u32 pack_normal(const float* n) {
-    s32 v[3];
-    for (int i = 0; i < 3; ++i) {
-        const float f = n[i] > 1 ? 1 : n[i] < -1 ? -1 : n[i], most = i == 2 ? 511 : 1023;
-        v[i] = (s32)(f * most + (f < 0 ? -.5f : .5f));
-    }
-    return (v[0] & 2047) | (v[1] & 2047) << 11 | (u32)(v[2] & 1023) << 22;
+static struct Block* hold(struct Mesh* m, struct Block* b) {
+    m->at = gpu_place(b);
+    return m->block = b;
 }
 static struct Mesh* new_mesh(u32 vertices) {
-    struct Mesh* m = calloc(1, sizeof *m);
-    if (!m) fail("no memory for a model");
+    struct Mesh* m = new_line();
     m->users = 1;
     m->vertices = vertices;
-    if (vertices) m->block = gpu_allocate(vertices * sizeof(struct Vertex));
+    if (vertices) hold(m, gpu_allocate(vertices * sizeof(struct Vertex)));
     return m;
 }
+// The corners as the chip reads them, and what box they fill. Some models change
+// shape every picture, so this does each corner's numbers at once.
 static void write_vertices(struct Mesh* m, u32 at) {
     if (!m->block) return;
-    struct Vertex* to = gpu_memory(m->block);
-    m->solid = 1;
-    float slots[4][2][3];
-    for (int b = 0; b < 4; ++b) for (int k = 0; k < 3; ++k) { slots[b][0][k] = 1e30f; slots[b][1][k] = -1e30f; }
-    for (int k = 0; k < 3; ++k) { m->box[0][k] = 1e30f; m->box[1][k] = -1e30f; }
+    const __m128 one = _mm_set1_ps(1), minus = _mm_set1_ps(-1), half = _mm_set1_ps(.5f), sign = _mm_set1_ps(-0.f), far = _mm_set1_ps(1e8f), nothing = _mm_setzero_ps(),
+                 colors = _mm_set1_ps(32767), normals = _mm_setr_ps(1023, 1023, 511, 0);
+    static const u32 bits_11[2] __attribute__((aligned(8))) = {2047, 2047};
+    u8* to = gpu_memory(m->block);
+    __m128 low = _mm_set1_ps(1e30f), high = _mm_set1_ps(-1e30f), slots[4][2];
+    for (int b = 0; b < 4; ++b) { slots[b][0] = low; slots[b][1] = high; }
     int weights = m->vertices != 0; // are the colours that: none below 0, together 1
-    m->boxed = 1;
-    for (u32 i = 0; i < m->vertices; ++i, at += 64) {
-        const float *f = (const float*)AT(at);
+    int solid = 1, boxed = 7;
+    for (u32 i = 0; i < m->vertices; ++i, at += 64, to += sizeof(struct Vertex)) {
+        const float* f = (const float*)AT(at);
         __builtin_prefetch(f + 64, 0, 0);
         __builtin_prefetch(f + 72, 0, 0);
-        struct Vertex v = {.position = {f[0], f[1], f[2]}, .normal = pack_normal(f + 4), .uv = {f[12], f[13]}};
-        for (int c = 0; c < 4; ++c) v.color[c] = whole(f[8 + c]);
-        if (v.color[3] != 32767) m->solid = 0;
-        to[i] = v;
-        for (int k = 0; k < 3; ++k) {
-            if (!(fabsf(f[k]) < 1e8f)) m->boxed = 0;
-            if (f[k] < m->box[0][k]) m->box[0][k] = f[k];
-            if (f[k] > m->box[1][k]) m->box[1][k] = f[k];
-        }
+        const __m128 place = _mm_loadu_ps(f), color = _mm_loadu_ps(f + 8);
+        // Between -1 and 1, to whole numbers, halves away from 0. A colour of -1 is -32768.
+        __m128 n = _mm_max_ps(minus, _mm_min_ps(one, _mm_loadu_ps(f + 4)));
+        n = _mm_add_ps(_mm_mul_ps(n, normals), _mm_or_ps(_mm_and_ps(n, sign), half));
+        __m128 c = _mm_max_ps(minus, _mm_min_ps(one, _mm_and_ps(color, _mm_cmpeq_ps(color, color))));
+        c = _mm_add_ps(_mm_add_ps(_mm_mul_ps(c, colors), _mm_or_ps(_mm_and_ps(c, sign), half)), _mm_and_ps(_mm_cmple_ps(c, minus), minus));
+        u32 alpha, none; // none: two bits for each colour that came out 0
+        _mm_storeu_ps((float*)to, place);
+        __asm__("cvttps2pi %[c], %%mm0\n movhlps %[c], %[c]\n cvttps2pi %[c], %%mm1\n packssdw %%mm1, %%mm0\n"
+                "cvttps2pi %[n], %%mm2\n movhlps %[n], %[n]\n cvttps2pi %[n], %%mm3\n pand %[eleven], %%mm2\n"
+                "movq %%mm2, %%mm4\n psrlq $21, %%mm4\n pslld $22, %%mm3\n por %%mm4, %%mm2\n por %%mm3, %%mm2\n"
+                "movd %%mm2, 12(%[to])\n movq %%mm0, 16(%[to])\n pextrw $3, %%mm0, %[alpha]\n"
+                "pxor %%mm5, %%mm5\n pcmpeqw %%mm0, %%mm5\n pmovmskb %%mm5, %[none]"
+                : [c] "+x"(c), [n] "+x"(n), [alpha] "=r"(alpha), [none] "=r"(none) : [to] "r"(to), [eleven] "m"(bits_11)
+                : "mm0", "mm1", "mm2", "mm3", "mm4", "mm5", "memory");
+        ((u32*)to)[6] = ((const u32*)f)[12];
+        ((u32*)to)[7] = ((const u32*)f)[13];
+        solid &= alpha == 32767;
+        boxed &= _mm_movemask_ps(_mm_cmplt_ps(_mm_andnot_ps(sign, place), far));
+        low = _mm_min_ps(place, low);
+        high = _mm_max_ps(place, high);
         if (!weights) continue;
-        if (!(f[8] >= 0 && f[9] >= 0 && f[10] >= 0 && f[11] >= 0 && fabsf(f[8] + f[9] + f[10] + f[11] - 1) < 1e-3f)) { weights = 0; continue; }
-        for (int b = 0; b < 4; ++b) if (v.color[b]) for (int k = 0; k < 3; ++k) {
-            if (f[k] < slots[b][0][k]) slots[b][0][k] = f[k];
-            if (f[k] > slots[b][1][k]) slots[b][1][k] = f[k];
+        if (_mm_movemask_ps(_mm_cmpge_ps(color, nothing)) != 15 || !(__builtin_fabsf(f[8] + f[9] + f[10] + f[11] - 1) < 1e-3f)) { weights = 0; continue; }
+        for (int b = 0; b < 4; ++b) if (!(none >> b * 2 & 1)) {
+            slots[b][0] = _mm_min_ps(place, slots[b][0]);
+            slots[b][1] = _mm_max_ps(place, slots[b][1]);
         }
     }
-    if (weights && m->boxed && (m->slots = malloc(sizeof slots))) memcpy(m->slots, slots, sizeof slots);
+    __asm__("emms");
+    m->solid = solid;
+    m->boxed = boxed == 7;
+    for (int k = 0; k < 3; ++k) { m->box[0][k] = ((const float*)&low)[k]; m->box[1][k] = ((const float*)&high)[k]; }
+    if (weights && m->boxed && (m->slots = malloc(4 * sizeof *m->slots)))
+        for (int b = 0; b < 4; ++b) for (int e = 0; e < 2; ++e) for (int k = 0; k < 3; ++k) m->slots[b][e][k] = ((const float*)&slots[b][e])[k];
 }
 enum { TRACK = 92, TRACK_SURFACE = 96 }; // of a track: groups
 enum { SHOWING = 8, VERTS = 256, VERT_COUNT = 260, FACES = 264, FACES_END = 268, MATERIAL = 288, GROUPS = 296, OWNER = 312, BONES = 316 };
 void n_Sync__6PsMeshi(void) {
     const u32 mesh = A0, flags = (u32)R.r[5];
     if (U32(mesh + OWNER) == mesh && flags & 0x3f) {
-        struct Things** at = PLACE(meshes, mesh);
-        struct Mesh* old = get(at);
+        struct Mesh* old = get(&meshes, mesh);
         const u32 begin = U32(mesh + FACES), end = U32(mesh + FACES_END), from = U32(mesh + VERTS);
         const s32 n = S32(mesh + VERT_COUNT);
         const int verts = flags & 0x1f || !old, faces = flags & 0x20 || !old;
@@ -110,14 +159,14 @@ void n_Sync__6PsMeshi(void) {
             m->boxed = old->boxed;
             memcpy(m->box, old->box, sizeof m->box);
             if (old->slots && (m->slots = malloc(4 * sizeof *m->slots))) memcpy(m->slots, old->slots, 4 * sizeof *m->slots);
-            if (old->users == 1) { m->block = old->block; old->block = 0; }
-            else if (old->block && (m->block = gpu_allocate(old->vertices * sizeof(struct Vertex))))
+            if (old->users == 1) { hold(m, old->block); old->block = 0; }
+            else if (old->block && hold(m, gpu_allocate(old->vertices * sizeof(struct Vertex))))
                 memcpy(gpu_memory(m->block), gpu_memory(old->block), old->vertices * sizeof(struct Vertex));
         }
         if (!faces) { if ((m->faces = old->faces)) ++m->faces->users; }
         else if (end > begin) m->faces = gpu_faces((const u16*)AT(begin), (end - begin) / 6 * 3);
         if (m->faces && m->faces->most < m->vertices) m->count = m->faces->count;
-        put(at, mesh, m);
+        put(&meshes, mesh, m);
         let_go(old);
         R.r[4] = (s32)mesh;
         R.r[5] = (s32)flags;
@@ -144,18 +193,16 @@ void n_Copy__6PsMeshPCQ23Hmx6ObjectQ33Hmx6Object8CopyType(void) {
     const u32 mesh = A0, from = (u32)R.r[5];
     o_Copy__6PsMeshPCQ23Hmx6ObjectQ33Hmx6Object8CopyType();
     if (!from || U32(mesh + OWNER) != mesh) return;
-    struct Mesh* source = get(PLACE(meshes, from + S16(U32(from))));
-    struct Things** at = PLACE(meshes, mesh);
-    struct Mesh* own = get(at);
+    struct Mesh* source = get(&meshes, from + S16(U32(from)));
+    struct Mesh* own = get(&meshes, mesh);
     if (!source || (own && own->vertices)) return;
     ++source->users;
-    put(at, mesh, source);
+    put(&meshes, mesh, source);
     let_go(own);
 }
 void n__$_6PsMesh(void) {
-    struct Things** at = PLACE(meshes, A0);
-    let_go(get(at));
-    drop(at);
+    let_go(get(&meshes, A0));
+    drop(&meshes, A0);
     o__$_6PsMesh();
 }
 
@@ -165,7 +212,7 @@ static void forget_image(struct Image* t) {
     if (!t) return;
     gpu_free(t->block);
     gpu_free(t->depth);
-    free(t);
+    free_line(t);
 }
 static u32 up(u32 n) { u32 p = 1; while (p < n) p *= 2; return p; }
 struct Bitmap { u32 width, height, row, bits, order, pixels, palette; };
@@ -256,9 +303,9 @@ static struct Image* read_picture(u32 at) {
     if (w != level->width || h != level->height) levels = 1;
     for (u32 i = 0; i < levels; ++i) bytes += (w >> i ? w >> i : 1) * (h >> i ? h >> i : 1) * size;
     const u32 palette = size == 1 ? (bytes + 63) & ~63u : 0;
-    struct Image* t = calloc(1, sizeof *t);
+    struct Image* t = new_line();
     u8* work = calloc(1, bytes);
-    if (!t || !work) fail("no memory to rearrange a picture of %u KB", bytes >> 10);
+    if (!work) fail("no memory to rearrange a picture of %u KB", bytes >> 10);
     t->width = w;
     t->height = h;
     t->levels = levels;
@@ -267,6 +314,7 @@ static struct Image* read_picture(u32 at) {
     t->shown_width = level->width;
     t->shown_height = level->height;
     t->block = gpu_allocate(palette ? palette + 1024 : bytes);
+    t->at = gpu_place(t->block);
     if (t->block) {
         u8* to = gpu_memory(t->block);
         u8* p = work;
@@ -294,14 +342,12 @@ static struct Image* read_picture(u32 at) {
     return t;
 }
 static struct Image* drawn_image(u32 tex, int depth) { // one that is drawn into
-    struct Things** at = PLACE(images, tex);
-    struct Image* t = get(at);
+    struct Image* t = get(&images, tex);
     u32 w = U32(tex + TEX_WIDTH), h = U32(tex + TEX_HEIGHT);
     if (t && t->target && t->asked_width == w && t->asked_height == h && (!depth || t->depth)) return t;
     forget_image(t);
-    if (!w || !h || w > 1024 || h > 1024) { drop(at); return 0; }
-    t = calloc(1, sizeof *t);
-    if (!t) fail("no memory for a drawn picture");
+    if (!w || !h || w > 1024 || h > 1024) { drop(&images, tex); return 0; }
+    t = new_line();
     t->asked_width = w;
     t->asked_height = h;
     if (!depth) { // for a copy of the screen, which has more dots than the game's
@@ -312,29 +358,30 @@ static struct Image* drawn_image(u32 tex, int depth) { // one that is drawn into
     t->shown_height = h;
     t->width = (w + 15) & ~15u; // rows of 64 bytes
     t->height = h;
-    t->levels = t->linear = t->target = 1;
-    t->format = IMAGE_SCREEN;
+    t->levels = t->target = 1;
+    t->scattered = depth && w == t->width && !(w & w - 1) && !(h & h - 1);
+    t->linear = !t->scattered;
+    t->format = t->scattered ? IMAGE_A8R8G8B8 : IMAGE_SCREEN;
     t->block = gpu_allocate(t->width * h * 4);
+    t->at = gpu_place(t->block);
     if (depth) t->depth = gpu_allocate(t->width * h * 4);
-    put(at, tex, t);
+    put(&images, tex, t);
     return t;
 }
 void n_SyncBitmap__5PsTex(void) {
     const u32 tex = A0;
-    struct Things** at = PLACE(images, tex);
-    forget_image(get(at));
-    drop(at);
+    forget_image(get(&images, tex));
+    drop(&images, tex);
     if (!(U32(tex + TYPE) & 14)) {
         struct Image* t = read_picture(tex + BITMAP);
-        if (t) put(PLACE(images, tex), tex, t);
+        if (t) put(&images, tex, t);
     }
     R.r[4] = (s32)tex;
     o_SyncBitmap__5PsTex();
 }
 void n__$_5PsTex(void) {
-    struct Things** at = PLACE(images, A0);
-    forget_image(get(at));
-    drop(at);
+    forget_image(get(&images, A0));
+    drop(&images, A0);
     o__$_5PsTex();
 }
 void n_MakeDrawTarget__5PsTex(void) { gpu_target(drawn_image(A0, 1)); }
@@ -351,13 +398,13 @@ void n_CopyFromScreen__5PsTexii(void) {
 
 // --- Cameras and lights ---
 static void times(Matrix out, const Matrix a, const Matrix b) {
-    Matrix m;
+    const vec b0 = *(const m_vecu*)b[0], b1 = *(const m_vecu*)b[1], b2 = *(const m_vecu*)b[2], b3 = *(const m_vecu*)b[3];
+    vec m[4];
     for (int r = 0; r < 4; ++r) {
-        const vec v = ps2_splat(a[r][0]) * *(const m_vecu*)b[0] + ps2_splat(a[r][1]) * *(const m_vecu*)b[1] +
-                      ps2_splat(a[r][2]) * *(const m_vecu*)b[2] + ps2_splat(a[r][3]) * *(const m_vecu*)b[3];
-        *(m_vecu*)m[r] = v;
+        const vec v = *(const m_vecu*)a[r];
+        m[r] = SPLAT(v, 0) * b0 + SPLAT(v, 1) * b1 + SPLAT(v, 2) * b2 + SPLAT(v, 3) * b3;
     }
-    memcpy(out, m, sizeof m);
+    for (int r = 0; r < 4; ++r) *(m_vecu*)out[r] = m[r];
 }
 static void read_matrix(Matrix m, u32 at) {
     static const vec zero = {0}, one = {1, 1, 1, 1};
@@ -445,7 +492,7 @@ static int use_camera(void) {
     const u32 cam = U32(CAMERA_NOW);
     if (!cam) return 0;
     for (int i = 0; i < 3; ++i) camera.eye[i] = F32(cam + 0x90 + i * 4);
-    if (cam == camera.id && !memcmp(camera.seen, AT(cam + 0xc0), 64) && !memcmp(camera.seen + 64, AT(cam + 0x2c0), 48)) return 1;
+    if (cam == camera.id && same(camera.seen, AT(cam + 0xc0), 16) && same(camera.seen + 64, AT(cam + 0x2c0), 12)) return 1;
     if (clock_hold) { // a picture is being compared with itself: without the shaking of the camera
         static struct { u32 id; u8 place[64]; } stood[8];
         static u32 many;
@@ -549,10 +596,10 @@ void n_Select__9PsEnviron(void) {
 }
 
 // --- Materials ---
-struct Look { struct State state; float tint[4], rows[4][4], uv[2][4], scale; u8 lit, prelit; };
+struct Look { float tint[4], rows[4][4], uv[2][4]; struct State state; float scale; u8 lit, prelit; } __attribute__((aligned(16)));
 enum { NEXT_PASS = 176 };
 static void read_look(struct Look* m, u32 mat) {
-    memset(m, 0, sizeof *m);
+    for (u32 i = 0; i < sizeof *m; i += 16) _mm_store_ps((float*)((u8*)m + i), _mm_setzero_ps());
     struct State* s = &m->state;
     const u32 blend = U32(mat + 44), depth = U32(mat + 68), generate = U32(mat + 72);
     s->blend = blend < 6 ? blend : 3;
@@ -569,7 +616,7 @@ static void read_look(struct Look* m, u32 mat) {
     const u32 tex = s->blend ? U32(mat + 152) : 0;
     if (!tex) return;
     const u32 type = U32(tex + TYPE);
-    struct Image* image = get(PLACE(images, tex));
+    struct Image* image = get(&images, tex);
     if (!image && noted.unknown_images++ < 10) say("no picture for texture %08x of type %u\n", tex, type);
     s->image = image && image->block ? image : 0;
     s->highlight = !(type & 8) && s->blend == 2 && !m->prelit;
@@ -704,7 +751,7 @@ static void place_fronts(void) { // the picture has just begun
         struct Front* f = &fronts[i];
         f->placed = f->seen = 0;
         if (f->good < SETTLED || f->drawn + 1 != pictures || !f->mesh || U32(f->cam) != f->kind) continue;
-        if (get(PLACE(meshes, U32(f->mesh + OWNER))) != f->shape || f->shape->block != f->block) { f->good = 0; continue; }
+        if (get(&meshes, U32(f->mesh + OWNER)) != f->shape || f->shape->block != f->block) { f->good = 0; continue; }
         // The whole track and what lies on its surface can be hidden: the end of a won song blows it up.
         if (!U32(U32(f->track + TRACK) + 16 + SHOWING) || !U32(U32(f->track + TRACK_SURFACE) + 16 + SHOWING) || !U32(f->mesh + SHOWING) || !hides(U32(f->mesh + MATERIAL))) { f->good = 0; continue; } // taken away, or fading
         const u32 was = U32(CAMERA_NOW);
@@ -724,7 +771,7 @@ static void place_fronts(void) { // the picture has just begun
         const float top = f->window[1] > copied + 2 ? f->window[1] : copied + 2, bottom = f->window[1] + f->window[3];
         if (bottom - top < 32) continue;
         for (int r = 0; r < 4; ++r) clip[r][2] = clip[r][3] * f->depth;
-        static struct Constants c;
+        static struct Constants c __attribute__((aligned(16)));
         memcpy(c.clip, clip, sizeof clip);
         c.tint[0] = c.tint[1] = c.tint[2] = c.tint[3] = 1;
         for (int k = 0; k < 4; ++k) c.ambient[k] = 1;
@@ -738,7 +785,9 @@ static void place_fronts(void) { // the picture has just begun
         if (!told++) say("the highway hides what is behind it from row %d\n", (int)top);
     }
 }
-static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look* m, const Matrix w) {
+static inline void no_rows(float (*to)[4], int n) { for (int i = 0; i < n; ++i) *(m_vecu*)to[i] = (vec){0}; }
+static void draw_pass(const struct Mesh* mesh, struct Constants* on_16, struct Look* m, const Matrix w) {
+    struct Constants* const c = __builtin_assume_aligned(on_16, 16);
     struct State* s = &m->state;
     memcpy(c->tint, m->tint, 16);
     c->mode[0] = m->prelit;
@@ -747,7 +796,8 @@ static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look*
     memcpy(c->u, m->uv, 32);
     c->u[3] = c->u[2]; // the program multiplies the last by 1, and the one before by 0
     c->v[3] = c->v[2];
-    memset(c->direction, 0, sizeof c->direction + sizeof c->light);
+    no_rows(c->direction, 3);
+    no_rows(c->light, 3);
     s->point = 0;
     if (!m->lit) for (int i = 0; i < 4; ++i) c->ambient[i] = 1;
     else {
@@ -764,7 +814,7 @@ static void draw_pass(const struct Mesh* mesh, struct Constants* c, struct Look*
             c->direction[r][i] = w[r][0] * lights.toward[i][0] + w[r][1] * lights.toward[i][1] + w[r][2] * lights.toward[i][2];
     }
     if (s->generate) {
-        memset(c->generate, 0, sizeof c->generate);
+        no_rows(c->generate, 4);
         rotate(c->generate, w, m->rows);
         if (s->generate == 1) for (int i = 0; i < 3; ++i)
             c->generate[3][i] = w[3][0] * m->rows[0][i] + w[3][1] * m->rows[1][i] + w[3][2] * m->rows[2][i] + m->rows[3][i];
@@ -788,7 +838,9 @@ static void draw_passes(const struct Mesh* mesh, struct Constants* c, u32 mat, u
         read_look(&look, mat);
         look.state.bones = bones;
         draw_pass(mesh, c, &look, w);
+        if (gpu_who) ++gpu_who;
     }
+    gpu_who = 0;
 }
 
 // --- What the game asks to be drawn ---
@@ -803,36 +855,70 @@ static int leave_out(int unseen) { // 1: nothing more to do. Undone by setting g
 // processor would wait for each in turn. They are asked for a few ahead, in
 // steps, as each says where the next part is. Only asked for: nothing depends
 // on it, and an address that makes no sense is let be.
-enum { SHOWN_BY = 52, AHEAD = 6 }; // the routines of a drawable
-static u32 mesh_kind; // those of a model
-static struct { u32 node, end, next[AHEAD]; } walk;
+enum { SHOWN_BY = 52, AHEAD = 5, TEXTURE = 152 }; // the routines of a drawable; steps; a material's picture
+static u32 mesh_kind; // the routines of a model
+static struct { u32 node, end, at; struct Ahead { u32 object, owner, material, bones, texture; } things[AHEAD]; } walk;
 static inline int sane(u32 a) { return a - 4096 < (32u << 20) - 8192 && !(a & 3); }
 #define ASK(p) __builtin_prefetch(p, 0, 3)
+static inline void ask_known(const struct Table* t, u32 key) { if (t->all) ASK(t->all + slot_of(t, key)); }
+static inline void* known(const struct Table* t, u32 key) { // if it is where it is first looked for
+    if (!t->all) return 0;
+    const struct Known* k = t->all + slot_of(t, key);
+    return k->key == key ? k->value : 0;
+}
 static void look_ahead(void) {
-    u32* q = walk.next;
-    for (int i = AHEAD - 1; i; --i) q[i] = q[i - 1];
-    q[0] = 0;
+    #define STEP(n) (&walk.things[walk.at + (n) < AHEAD ? walk.at + (n) : walk.at + (n) - AHEAD])
+    walk.at = walk.at ? walk.at - 1 : AHEAD - 1;
+    struct Ahead* a = STEP(0);
+    a->object = 0;
     if (walk.node != walk.end && sane(walk.node)) {
         const u32 o = U32(walk.node + 8);
         walk.node = U32(walk.node);
         if (sane(walk.node)) ASK(AT(walk.node));
-        if (sane(o)) { q[0] = o; ASK(AT(o)); ASK(AT(o + 32)); }
+        if (sane(o)) { a->object = o; ASK(AT(o)); ASK(AT(o + 32)); }
     }
-    if (q[1]) {
-        const u32 o = q[1];
-        if (!U32(o + SHOWING) || U32(o + SHOWN_BY) != mesh_kind) q[1] = 0;
+    a = STEP(1);
+    if (a->object) {
+        const u32 o = a->object;
+        if (!U32(o + SHOWING) || U32(o + SHOWN_BY) != mesh_kind) a->object = 0;
         else for (u32 i = 64; i < 320; i += 32) ASK(AT(o + i));
     }
-    if (q[2]) { const u32 key = U32(q[2] + OWNER); q[2] = (u32)&meshes[(key >> 4 ^ key >> 14) & 1023]; ASK((void*)q[2]); }
-    if (q[3]) { q[3] = *(u32*)q[3]; if (q[3]) ASK((void*)q[3]); }
-    if (q[4]) { const char* m = ((struct Things*)q[4])->value; if (m) { ASK(m); ASK(m + 32); } }
+    a = STEP(2);
+    if (a->object) {
+        const u32 o = a->object, mat = U32(o + MATERIAL), bones = U32(o + BONES);
+        ask_known(&meshes, a->owner = U32(o + OWNER));
+        a->material = sane(mat) ? mat : 0;
+        if (a->material) { for (u32 i = 32; i < 192; i += 32) ASK(AT(mat + i)); ASK(AT(mat + 288)); }
+        a->bones = sane(bones) ? bones : 0;
+        if (a->bones) for (u32 i = 0; i < 304; i += 32) ASK(AT(bones + i));
+    }
+    a = STEP(3);
+    if (a->object) {
+        const void* m = known(&meshes, a->owner);
+        if (m) { ASK(m); ASK((const char*)m + 32); }
+        const u32 tex = a->material ? U32(a->material + TEXTURE) : 0;
+        a->texture = sane(tex) ? tex : 0;
+        if (a->texture) { ASK(AT(tex + TYPE)); ask_known(&images, tex); }
+        if (a->bones) for (u32 b = 0; b < 4; ++b) {
+            const u32 bone = U32(a->bones + 8 + b * 12);
+            if (sane(bone)) { ASK(AT(bone + 96)); ASK(AT(bone + 128)); ASK(AT(bone + 160)); }
+        }
+    }
+    a = STEP(4);
+    if (a->object) {
+        const struct Mesh* m = known(&meshes, a->owner);
+        if (m && m->faces) { ASK(m->faces); ASK((const char*)m->faces + 32); }
+        const char* i = a->texture ? known(&images, a->texture) : 0;
+        if (i) { ASK(i); ASK(i + 32); }
+    }
+    #undef STEP
 }
 static void look_along(u32 list, void (*go)(void)) {
     const __typeof__(walk) was = walk;
     memset(&walk, 0, sizeof walk);
     walk.end = list;
     walk.node = U32(list);
-    for (int i = 0; i < AHEAD - 2; ++i) look_ahead();
+    for (int i = 0; i < AHEAD - 1; ++i) look_ahead();
     go();
     walk = was;
 }
@@ -842,9 +928,9 @@ void n_func_003d8e08(void) { look_ahead(); o_func_003d8e08(); }
 void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
     const u32 mesh = A0;
     mesh_kind = U32(mesh + SHOWN_BY);
-    const struct Mesh* m = get(PLACE(meshes, U32(mesh + OWNER)));
+    const struct Mesh* m = get(&meshes, U32(mesh + OWNER));
     if (!m || !m->count || !m->block || !use_camera()) return;
-    static struct Constants c;
+    static struct Constants c __attribute__((aligned(16)));
     const u32 bones = U32(mesh + BONES);
     Matrix w;
     if (!bones) {
@@ -855,6 +941,7 @@ void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
         }
         const u8 was = gpu_idle;
         if (leave_out(moved_out(m, w))) return;
+        gpu_who = mesh;
         draw_passes(m, &c, U32(mesh + MATERIAL), 0, w);
         gpu_idle = was;
         return;
@@ -884,6 +971,7 @@ void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
     memcpy(c.clip, camera.clip, 64);
     const u8 was = gpu_idle;
     if (leave_out(out_of_view(m, (const float (*)[3][4])c.bones, 4))) return;
+    gpu_who = mesh;
     draw_passes(m, &c, U32(mesh + MATERIAL), count, count > 1 ? unit : bone[0]);
     gpu_idle = was;
 }
@@ -901,8 +989,8 @@ static int flat_crowd(const struct Mesh* m, u32 mesh, u32 list, const Matrix eye
     u32 count = 0;
     for (u32 n = U32(list); n != list; n = U32(n)) if (++count > MOST) return 0;
     if (count < 2) return 0;
-    struct Mesh all = {.block = gpu_allocate(count * 4 * sizeof(struct Vertex)), .vertices = count * 4, .solid = m->solid};
-    if (!all.block) return 0;
+    struct Mesh all = {.vertices = count * 4, .solid = m->solid};
+    if (!hold(&all, gpu_allocate(count * 4 * sizeof(struct Vertex)))) return 0;
     static u16 order[MOST * 6], gone[MOST * 6];
     struct Vertex card[4], *to = gpu_memory(all.block);
     memcpy(card, gpu_memory(m->block), sizeof card);
@@ -931,7 +1019,7 @@ static int flat_crowd(const struct Mesh* m, u32 mesh, u32 list, const Matrix eye
         for (int i = 0; i < 6; ++i) order[seen * 6 + i] = (u16)(k * 4 + m->faces->corners[i]);
         ++seen;
     }
-    static struct Constants c;
+    static struct Constants c __attribute__((aligned(16)));
     memcpy(c.clip, camera.clip, 64);
     const u8 was = gpu_idle;
     if (!seen) ++gpu_left_out;
@@ -996,9 +1084,9 @@ void n_DrawShowing__9CharacterQ211RndDrawable8DrawType(void) {
 }
 void n_DrawShowing__11PsMultiMeshQ211RndDrawable8DrawType(void) {
     const u32 multi = A0, mesh = U32(multi + 72), list = multi + 80;
-    const struct Mesh* m = mesh ? get(PLACE(meshes, U32(mesh + OWNER))) : 0;
+    const struct Mesh* m = mesh ? get(&meshes, U32(mesh + OWNER)) : 0;
     if (!m || !m->count || !m->block || U32(list) == list || !use_camera()) return;
-    static struct Constants c;
+    static struct Constants c __attribute__((aligned(16)));
     Matrix eye, w;
     world_of(eye, U32(CAMERA_NOW));
     const int faces = U32(mesh + 0xe4) == 8;
@@ -1070,8 +1158,8 @@ void n_DrawShowing__13PsParticleSysQ211RndDrawable8DrawType(void) {
     else for (u32 p = first; p; p = U32(p + 0x6c)) { ++count; __builtin_prefetch(AT(p), 0, 3); __builtin_prefetch(AT(p + 32), 0, 3); }
     if (!count) return;
     if (count > 16000) count = 16000;
-    struct Mesh m = {.block = gpu_allocate(count * 4 * sizeof(struct Vertex)), .indices = quads(count), .vertices = count * 4, .count = count * 6};
-    if (!m.block) return;
+    struct Mesh m = {.indices = quads(count), .vertices = count * 4, .count = count * 6};
+    if (!hold(&m, gpu_allocate(count * 4 * sizeof(struct Vertex)))) return;
     struct Vertex* to = gpu_memory(m.block);
     if (kept) {
         for (u32 at = start, n = 0; at + 48 <= end && n < count;) {
@@ -1087,7 +1175,7 @@ void n_DrawShowing__13PsParticleSysQ211RndDrawable8DrawType(void) {
         for (u32 p = first; p && n < count; p = U32(p + 0x6c), ++n)
             sprite(to + n * 4, (float*)AT(p), (float*)AT(p + 32), F32(p + 0x60) * .5f, world, lit);
     }
-    static struct Constants c;
+    static struct Constants c __attribute__((aligned(16)));
     memcpy(c.clip, camera.clip, 64);
     for (int n = 0; mat && n < 16; mat = U32(mat + NEXT_PASS), ++n) {
         struct Look look;
@@ -1110,8 +1198,8 @@ void n_DrawRect__5PsRndRCQ23Hmx4RectRCQ23Hmx5ColorP6RndMatPCQ23Hmx5ColorT4(void)
     if (mat && !U32(mat + 156)) for (int i = 0; i < 4; ++i) corner[i] = mat + 48;
     else if (right) corner[2] = corner[3] = right;
     else if (below) corner[1] = corner[3] = below;
-    struct Mesh m = {.block = gpu_allocate(4 * sizeof(struct Vertex)), .indices = quads(1), .vertices = 4, .count = 6};
-    if (!m.block) return;
+    struct Mesh m = {.indices = quads(1), .vertices = 4, .count = 6};
+    if (!hold(&m, gpu_allocate(4 * sizeof(struct Vertex)))) return;
     float sx, sy;
     pixel_scale(&sx, &sy);
     struct Vertex* to = gpu_memory(m.block);
@@ -1121,7 +1209,7 @@ void n_DrawRect__5PsRndRCQ23Hmx4RectRCQ23Hmx5ColorP6RndMatPCQ23Hmx5ColorT4(void)
         for (int c = 0; c < 4; ++c) v.color[c] = whole(F32(corner[i] + c * 4));
         to[i] = v;
     }
-    static struct Constants c;
+    static struct Constants c __attribute__((aligned(16)));
     memcpy(c.clip, unit, 64);
     gpu_window(0, 0, 4096, 4096); // the whole screen, whatever the camera
     camera.id = 0;

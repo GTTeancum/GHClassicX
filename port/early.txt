@@ -1,0 +1,32 @@
+# What the game is about to read, asked for early so that the processor need
+# not wait for it. Nothing depends on it: it changes when memory comes, never
+# what is worked out. At this instruction: the register's address, moved and
+# followed (+8* is what lies 8 further on), then which places from there.
+
+# WorldXfm__16RndTransformable: whether it moved, and the matrix all callers
+# want. When it has to be made again, the rest of it and its parent's.
+003d8eb4 r17 : 96 128
+003d8ec0 r17 : 32 64 96 128
+003d8ef0 r4 : 160 96 128
+
+# UpdateActive__14RndParticleSysf: the next particle, all of it.
+001d0768 r16 +108* : 0 32 64 96 128
+# Allocate__15RndParticlePool: the one that will be given out next.
+001cdd1c r2 +108* : 0 32 64 96 128
+
+# Poll__6RndDir, SetFrame__8RndGroupff: the next thing on the list, and the
+# place on the list after that.
+001b3c8c r2 +0* +8* : 0
+001b3c8c r2 +0* +0* : 0
+001ba8d4 r3 +0* +8* : 0
+001ba8d4 r3 +0* +0* : 0
+
+# ScaleAdd, ScaleDown__9CharBonesR9CharBonesf: along the lists of bones.
+00168370 r6 : 64
+00168370 r5 : 96
+00168370 r4 : 96
+00168420 r6 : 64
+00168420 r5 : 96
+00168420 r7 : 96
+00168028 r7 : 96
+001680a0 r7 : 96

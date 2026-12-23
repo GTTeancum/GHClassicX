@@ -15,7 +15,7 @@ int sound_answer(u32* command, u8 data[16]);
 void sound_render(s16* stereo, unsigned frames); // 48 kHz, on the machine's sound thread
 void machine_lock(void); // between the game and that thread
 void machine_unlock(void);
-void* sound_memory(unsigned size);
+void* sound_memory(unsigned size, int for_good); // or until freed
 #ifdef __cplusplus
 }
 #endif

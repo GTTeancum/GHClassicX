@@ -13,6 +13,9 @@ strncat
 strncmp
 strncpy
 __muldi3
+# Those that mostly wait for memory (ahead.c).
+SetDirty__16RndTransformable
+InterpVerts__FRCQ211stlpmtx_stdt6vector2Z7Vector3ZQ211stlpmtx_stdt12StlNodeAlloc1Z7Vector3T0fRQ27RndMesh10VertVectorf
 # Kernel: threads, semaphores, memory, console output.
 CreateThread
 StartThread

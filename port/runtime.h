@@ -3,10 +3,11 @@
 #include "ps2.h"
 
 // The PS2 kernel owns everything below 1 MB and the game never touches it.
-// This is the only place that hands any of it out.
+// This is the only place that hands any of it out. On the Xbox only the first
+// 64 KB of it exist; from there on the Xbox's own program lies (xbox.c).
 enum {
     CODE = 0x100000, CODE_END = 0x3d9000, // the PS2's own machine code, not kept on the Xbox
-    KERNEL_ARGUMENT = 0x80000, // the program's own name, 64 bytes
+    KERNEL_ARGUMENT = 0xff00, // the program's own name, 64 bytes
     MEMORY_SIZE = 32 << 20,
     STACK_SIZE = 0x80000,      // what the original start-up code asks for
     HEAP_START = 0x5374b4,     // end of the program, from the same code
@@ -25,7 +26,9 @@ _Noreturn void machine_stop(int code);
 u64 machine_ticks(void); // 294.912 MHz
 void machine_wait_frame(void);
 unsigned machine_memory_wanted(void); // still to be set aside for the game
+unsigned record_memory_wanted(void); // and for recording
 void* machine_keep(unsigned size); // memory of the machine's own, for good
+void* for_the_system(void* p); // the address the kernel and the hardware know memory of ours by
 int machine_wide(void); // as set in the Xbox's own menu
 int machine_progressive(int want); // switch to it, or -1 to ask
 int machine_open(const char* name, u64* size);

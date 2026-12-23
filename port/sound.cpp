@@ -300,7 +300,7 @@ void open_stream(const u8* d) {
         c.speed = c.slip_speed = ONE;
         c.adsr1 = 0x8f1f;
         c.adsr2 = 0x03c7;
-        c.ring = static_cast<u8*>(sound_memory(RING));
+        c.ring = static_cast<u8*>(sound_memory(RING, 0));
         c.blocks = c.slip ? 2 * (slip_ms * c.rate / 1000 / 512 / 7) + 4 : 2;
         for (u32 b = 0, run = 0; b < block_count; ++b) {
             run = block_used[b] ? 0 : run + 1;
@@ -399,7 +399,7 @@ struct Lock { Lock() { machine_lock(); } ~Lock() { machine_unlock(); } };
 void sound_start(void) {
     for (int i = 0; i < 255; ++i) curve[i] = int(floor(255. * sin(i * 3.14159265358979323846 / 508.) + .5));
     all_voices_free();
-    spu = new (sound_memory(sizeof(Spu))) Spu();
+    spu = new Spu(static_cast<u8*>(sound_memory(Spu::kRamBytes, 1)));
 }
 void sound_command(u32 command, const u8* d, u32 size) {
     Lock lock;

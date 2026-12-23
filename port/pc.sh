@@ -4,10 +4,10 @@ cd "$(dirname "$0")/.." && mkdir -p build/port/pc
 one() {
     o=build/port/pc/$(basename "$1" .c).o
     [ -f "$o" ] && [ "$o" -nt "$1" ] && [ "$o" -nt port/ps2.h ] && [ "$o" -nt port/runtime.h ] && [ "$o" -nt build/port/gen/functions.h ] && return 0
-    clang -O1 -DPS2_HOST -fno-strict-aliasing -fwrapv -ffp-contract=off -frounding-math -w -Iport -Ibuild/port/gen -c "$1" -o "$o"
+    clang -O1 -DPS2_HOST -fno-strict-aliasing -fwrapv -Xclang -no-enable-noundef-analysis -ffp-contract=off -frounding-math -w -Iport -Ibuild/port/gen -c "$1" -o "$o"
 }
 export -f one
-(ls port/kernel.c port/strings.c port/graphics.c port/remote.c port/pc.c; ls build/port/gen/*.c) | xargs -P 14 -I{} bash -c 'one {}' || exit 1
+(ls port/kernel.c port/strings.c port/ahead.c port/graphics.c port/remote.c port/pc.c; ls build/port/gen/*.c) | xargs -P 14 -I{} bash -c 'one {}' || exit 1
 for f in port/sound.cpp src/synth/spu.cpp src/synth/reverb.cpp; do clang++ -O1 -std=c++20 -DPS2_HOST -w -Iport -Isrc -c $f -o build/port/pc/$(basename $f .cpp).o || exit 1; done
 clang++ -Wl,--stack,16777216 build/port/pc/*.o -o build/port/pc/gh2.exe || exit 1
 timeout 60 build/port/pc/gh2.exe ${1:-15} $2 > build/port/pc.log 2>&1

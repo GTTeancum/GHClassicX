@@ -2,6 +2,17 @@
 #pragma once
 #include "ps2.h"
 
+// Are these the same, bit for bit? Four at a time, without the compiler making single bytes of it.
+static inline int same(const void* a, const void* b, u32 words) {
+    const m_u32 *x = a, *y = b;
+    for (; words; words -= 4, x += 4, y += 4) {
+        u32 d = x[0] ^ y[0], e = x[1] ^ y[1], f = x[2] ^ y[2], g = x[3] ^ y[3];
+        __asm__("orl %1, %0\n orl %3, %2\n orl %2, %0" : "+r"(d), "+r"(e), "+r"(f), "+r"(g) : : "cc");
+        if (d) return 0;
+    }
+    return 1;
+}
+
 struct Vertex { // 32 bytes, read directly by the chip
     float position[3];
     u32 normal; // 11, 11 and 10 bits
@@ -11,10 +22,11 @@ struct Vertex { // 32 bytes, read directly by the chip
 // Corners on a 16-byte boundary so that sending them is quick: three to a
 // triangle, or one strip of the same triangles in the same order.
 struct Faces { u16* corners; u32 count, sent, strip, most, users, drawn;
-    struct Kept { struct Block* block; u32 picture, lap; } kept[3];
+    struct Kept { struct Block* block; u32 at, picture, lap; } kept[3];
     struct Faces *next, **before; }; // the same as commands the chip reads there itself, and when it last did
-struct Mesh {
+struct Mesh { // what a drawing needs of it is in its first 32 bytes
     struct Block* block; // vertices
+    u32 at; // where that is in the chip's memory
     struct Faces* faces;
     const u16* indices; // without faces: sent with the drawing
     u32 vertices, count; // count: indices, three to a triangle
@@ -30,9 +42,11 @@ extern u8 gpu_idle;
 enum { IDLE = 1 };
 extern u32 gpu_left_out; // how many drawings that was
 extern u32 gpu_crowd[4]; // crowd members: asked for, not needed, kept for a shadow, and the cards looked at
+extern u32 gpu_who; // what is being drawn: any number that is the same from one picture to the next. 0: not known
 int gpu_keeping(void); // a picture is being kept for that
 struct Image {
     struct Block* block;
+    u32 at;
     u32 width, height, format, levels;
     u32 shown_width, shown_height; // the part that is the game's picture
     u32 asked_width, asked_height; // of one drawn into: the size the game gave it
@@ -40,6 +54,7 @@ struct Image {
     u8 linear, target;
     u8 solid; // no dot of it can be seen through
     u8 unmade; // drawn into, but left out as nothing shows it
+    u8 scattered; // drawn into, and kept as the chip likes to read pictures: much quicker where it is shown smaller
     struct Block* depth; // for an image that is drawn into
 };
 enum { IMAGE_A1R5G5B5 = 2, IMAGE_A8R8G8B8 = 6, IMAGE_I8 = 11, IMAGE_SCREEN = 0x12 };
@@ -58,6 +73,7 @@ struct State {
     u8 unseen; // set by gpu_draw: 1 leaves out dots of no strength, 2 those that come out black
     u8 whole; // solid whatever the image says
     u8 mask; // only keeps what is behind it from being drawn
+    u8 rest[2]; // 0: states are compared whole
 };
 
 void gpu_start(void);
@@ -79,4 +95,5 @@ enum { FILM_WIDTH = 512, FILM_HEIGHT = 384 }; // as many dots as the disk takes 
 void gpu_recording(u32 physical, u32 size); // where it may copy pictures
 u32 record_picture(u32 frame);
 void* gpu_memory(struct Block* block);
+u32 gpu_place(const struct Block* block); // where the chip finds it; 0 for none
 _Static_assert(sizeof(struct Vertex) == 32, "the chip's stride");
