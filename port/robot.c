@@ -255,6 +255,8 @@ static void arrive(const struct Sight* see) {
 
 uint32_t robot(const struct Sight* see, int how) {
     const uint32_t now = see->ms;
+    const int shape = how > ROBOT_DUETS ? how - ROBOT_DUETS : 0; // of the television's picture
+    how -= shape;
     if (!how || !see->screen) return 0;
     if (!bot.start) {
         memset(&bot, 0, sizeof bot);
@@ -270,6 +272,11 @@ uint32_t robot(const struct Sight* see, int how) {
         if (now - bot.start < 8 * SECOND || see->moving) return 0;
         bot.begun = 1;
         ask(no_saving);
+        if (how == ROBOT_DUETS) {
+            ask(shape & 1 ? "{options set_widescreen TRUE}" : "{options set_widescreen FALSE}");
+            ask(shape & 2 ? "{options set_pscan FALSE}" : "{options set_pscan TRUE}");
+            say("robot: the picture is to be 480%c, %s\n", shape & 2 ? 'i' : 'p', shape & 1 ? "16:9" : "4:3");
+        }
         ask("{ui goto_screen main_screen}");
         return 0;
     }

@@ -212,7 +212,7 @@ int main(int argc, char** argv) {
             }
             snprintf(g.item, sizeof g.item, "%s", g.count ? g.items[g.lit] : "");
             struct Sight see = {.screen = g.at, .button = g.item[0] ? g.item : 0, .moving = g.arrives && !g.wait, .ms = g.ms, .song = g.song, .stars = g.stars};
-            const uint32_t held = robot(&see, how);
+            const uint32_t held = robot(&see, how == ROBOT_DUETS ? how + c % 4 : how);
             if (held & ~was && !g.arrives) down(held & ~was);
             was = held;
         }
