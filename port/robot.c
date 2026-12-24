@@ -47,6 +47,12 @@ static const struct Place {
 };
 static const char no_saving[] = "{set $autosave FALSE}", play_itself[] = "{{game get_player_config 0} set autoplay TRUE}";
 
+// Two players' Free Bird at Stonehenge, by the values the two-player menus would leave behind.
+static const char* const duet[] = {
+    "{gamecfg set mode multi_coop}", "{game set_venue stone}", "{game set_song freebird}", "{gamecfg set_track 0 0}", "{gamecfg set_track 1 1}",
+    "{{game get_player_config 0} set_difficulty kDifficultyExpert}", "{{game get_player_config 1} set_difficulty kDifficultyExpert}",
+    play_itself, "{{game get_player_config 1} set autoplay TRUE}", "{ui goto_screen loading_screen}"};
+
 static struct {
     int how, begun, over, in_career, won;
     uint32_t start, ended;
@@ -132,6 +138,10 @@ static uint32_t play(const struct Sight* see) {
             if (bot.checked) { ++bot.no_autoplay; say("robot: autoplay was off in %s; setting it\n", bot.song); }
             ask("{if {exists player_matcher0} {player_matcher0 set_auto_play TRUE}}");
         }
+        if (bot.how == ROBOT_DUETS && atoi(ask("{if_else {exists player_matcher1} {player_matcher1 auto_play} 0}")) != 1) {
+            if (bot.checked) { ++bot.no_autoplay; say("robot: autoplay was off for the second player; setting it\n"); }
+            ask("{if {exists player_matcher1} {player_matcher1 set_auto_play TRUE}}");
+        }
         if (++bot.checked == LOOKS) say("robot: %s so far: score %s, %s percent hit\n", bot.song, ask("{player0 score}"), ask("{player0 percent_hit}"));
     }
     if (bot.how == ROBOT_REHEARSES && bot.songs >= 2 && in > 25 * SECOND && !bot.roads) { // the way out of a song, tried once
@@ -167,11 +177,12 @@ static uint32_t play(const struct Sight* see) {
 }
 static void song_ends(const struct Sight* see) {
     if (!bot.song[0]) return;
+    if (bot.how == ROBOT_DUETS) say("robot: the second player: %s percent, longest streak %s; the band: score %s\n", ask("{player1 percent_hit}"), ask("{player1 longest_streak}"), ask("{band score}"));
     const uint32_t stars = see->stars - bot.stars_before;
     if (!stars) ++bot.no_stars;
     if (bot.songs < KEPT) strcpy(bot.done[bot.songs], bot.song);
     ++bot.songs;
-    say("robot: SONG %d OF %d DONE: %s at %s; %s stars, %s percent, score %s, star power %u times, %u s; %u minutes since the start\n", bot.songs, bot.how == ROBOT_REHEARSES ? 2 : SONGS, bot.song,
+    say("robot: SONG %d OF %d DONE: %s at %s; %s stars, %s percent, score %s, star power %u times, %u s; %u minutes since the start\n", bot.songs, bot.how == ROBOT_REHEARSES ? 2 : bot.how == ROBOT_DUETS ? 1 : SONGS, bot.song,
         ask("{game get_venue}"), ask("{player0 num_stars}"), ask("{player0 percent_hit}"), ask("{player0 score}"), stars, (see->ms - bot.song_began) / SECOND, (see->ms - bot.start) / MINUTE);
     bot.song[0] = 0;
     bot.roads = bot.visits = 0;
@@ -211,7 +222,7 @@ static void arrive(const struct Sight* see) {
     bot.held = 0;
     if (from_song) {
         if (is("lose_screen")) { ++bot.lost; say("robot: LOST %s\n", bot.song); bot.song[0] = 0; }
-        else if (is("post_show_screen")) song_ends(see);
+        else if (is("post_show_screen") || !strncmp(bot.screen, "multi_compete", 13)) song_ends(see);
         else if (bot.song[0] && !is("pause_screen") && !is("pause_controller_screen")) { ++bot.unfinished; say("robot: %s was left before its end\n", bot.song); bot.song[0] = 0; }
     }
     if (is("win_game_screen")) bot.won = 1;
@@ -233,9 +244,10 @@ static void arrive(const struct Sight* see) {
     if (is("sel_song_screen") || is("endgame_encore_screen") || is("loading_screen") || is("game_screen")) ask(play_itself);
     if (is("loading_screen")) bot.loading_from = see->ms;
     if (is("game_screen") && !bot.song[0]) song_begins(see);
+    if (bot.how == ROBOT_DUETS && bot.songs && !is("post_show_screen")) finish(see->ms, "the duet is over");
     if (is("career_screen") || is("sel_song_screen") || is("main_screen")) { // nothing is under way here: a place to end
         if (bot.how == ROBOT_REHEARSES) { if (bot.songs >= 3 || (bot.songs == 2 && bot.unfinished)) finish(see->ms, "the rehearsal is over"); }
-        else if (bot.how == ROBOT_HURRIES) ;
+        else if (bot.how == ROBOT_HURRIES || bot.how == ROBOT_DUETS) ;
         else if (bot.won || bot.songs >= KEPT) finish(see->ms, bot.won ? "the career is won" : "enough songs");
     }
     robot_note(is("career_screen"));
@@ -248,7 +260,7 @@ uint32_t robot(const struct Sight* see, int how) {
         memset(&bot, 0, sizeof bot);
         bot.how = how;
         bot.start = bot.next = now ? now : 1;
-        say("robot: here, to %s\n", how == ROBOT_REHEARSES ? "rehearse" : how == ROBOT_HURRIES ? "look into every song" : "play the whole career");
+        say("robot: here, to %s\n", how == ROBOT_REHEARSES ? "rehearse" : how == ROBOT_HURRIES ? "look into every song" : how == ROBOT_DUETS ? "play Free Bird for two" : "play the whole career");
     }
     if (bot.over) {
         if (bot.over == 1 && now - bot.ended > 8 * SECOND) { bot.over = 2; robot_leave(); }
@@ -279,6 +291,12 @@ uint32_t robot(const struct Sight* see, int how) {
     if (bot.moving_since) { bot.moving_since = 0; if (bot.next < now + SETTLE / 2) bot.next = now + SETTLE / 2; }
     if (bot.at->kind == PLAY) return play(see);
     if (now < bot.next) return 0;
+    if (how == ROBOT_DUETS && is("main_screen")) {
+        if (++bot.offered > 6) { finish(now, "the duet does not begin"); return 0; }
+        for (unsigned i = 0; i < sizeof duet / sizeof *duet; ++i) ask(duet[i]);
+        bot.next = now + 10 * SECOND;
+        return 0;
+    }
     if (bot.at->kind == WAIT) {
         if (now - bot.entered < (uint32_t)bot.at->patience * SECOND) return 0;
         if (bot.tries < TRIES) bot.tries = TRIES;

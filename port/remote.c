@@ -113,6 +113,7 @@ void robot_note(int save) { // the game's own memory: how much is free, and the 
     machine_pool();
     if (save) machine_save_log();
 }
+static u32 robot_holds;
 static u32 robot_buttons(void) {
     if (!remote.robot) return 0;
     struct Sight see = {.ms = (u32)(machine_ticks() / 294912), .song = song_clock.ms, .stars = stars};
@@ -125,7 +126,8 @@ static u32 robot_buttons(void) {
         if (lit >= CODE && lit < MEMORY_SIZE - 64) see.button = name_at(U32(lit));
     }
     machine_robot(see.screen);
-    return robot(&see, remote.robot);
+    if (remote.robot == ROBOT_DUETS) remote.second = 1;
+    return robot_holds = robot(&see, remote.robot);
 }
 #endif
 
@@ -145,6 +147,7 @@ void n_scePadRead(void) {
     if (!port && remote.script && SCREEN) run_script();
 #ifdef ROBOT
     if (!port) buttons |= robot_buttons();
+    else if (remote.robot == ROBOT_DUETS) buttons |= robot_holds & SELECT; // the two share their star power and have to ask for it together
 #endif
     // The guitar holds "left" down at all times, which is how the game knows it.
     const u16 up = (u16)~(buttons | 0x8000);

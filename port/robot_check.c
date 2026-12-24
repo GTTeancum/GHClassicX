@@ -1,7 +1,7 @@
 // A pretend game to try the robot player (robot.c) out on, thousands of careers in a minute: the menus of the career as the
 // game's own scripts have them, with everything going wrong now and then that can.
-// The last word may be r, h, n or a (below).
-//   clang -O2 -Iport port/robot_check.c -o build/port/robot_check.exe && build/port/robot_check.exe [careers] [seed] [trouble 0..] [say 0 or 1] [r|h|n|a]
+// The last word may be r, h, d, n or a (below).
+//   clang -O2 -Iport port/robot_check.c -o build/port/robot_check.exe && build/port/robot_check.exe [careers] [seed] [trouble 0..] [say 0 or 1] [r|h|d|n|a]
 #include "robot.c"
 #include <stdarg.h>
 
@@ -19,11 +19,11 @@ static struct {
     char item[NAME];
     uint32_t arrives, came, ms, song_ends, song_stands, wait;
     float song;
-    int autosave, letters, difficulty, hall, one, passed[8][5], open, encore, bird, won, new_hall, guitars, autoplay, autoplay_now, played, unplayed, no_stars, stars, star_pressed;
+    int autosave, letters, difficulty, hall, one, passed[8][5], open, encore, bird, won, new_hall, guitars, autoplay, autoplay_now, autoplay_second, played, unplayed, no_stars, stars, star_pressed;
     int cash, left, held, surprise, dead_until_road, stuck, last_song_hall, continue_career, talk, counted;
     float trouble;
 } g;
-static char way; // r: the rehearsal; h: only the beginning of every song; n: the game never counts a song; a: autoplay is never on when a song begins
+static char way; // r: the rehearsal; h: only the beginning of every song; d: Free Bird for two; n: the game never counts a song; a: autoplay is never on when a song begins
 static uint32_t seed;
 static uint32_t any(uint32_t n) { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return seed % n; }
 static int trouble(float in_a_thousand) { return any(100000) < in_a_thousand * g.trouble * 100; }
@@ -74,7 +74,7 @@ static void enter(void) {
     else if (up("career_screen")) LIGHT(career_items, 0);
     else if (up("sel_venue_screen")) g.hall = g.open;
     else if (up("sel_song_screen")) career_song();
-    else if (up("loading_screen")) { g.arrives = g.ms + 12000 + any(20000); strcpy(g.to, "game_screen"); g.autoplay_now = g.autoplay && way != 'a'; }
+    else if (up("loading_screen")) { g.arrives = g.ms + 12000 + any(20000); strcpy(g.to, "game_screen"); g.autoplay_now = g.autoplay && way != 'a'; g.autoplay_second = 0; }
     else if (up("game_screen")) {
         if (!g.song_ends) {
             g.song_ends = g.ms + 10000 + seconds[g.hall][g.one] * 1000 / (g.talk ? 1 : 1);
@@ -86,7 +86,7 @@ static void enter(void) {
     }
     else if (up("post_show_screen")) {
         ++g.played;
-        if (!g.autoplay_now) ++g.unplayed;
+        if (!g.autoplay_now || (way == 'd' && !g.autoplay_second)) ++g.unplayed;
         if (!g.star_pressed) ++g.no_stars;
         g.last_song_hall = g.hall;
         g.new_hall = 0;
@@ -96,7 +96,7 @@ static void enter(void) {
         g.encore = before == 3 && passed(g.hall) == 4;
         if (g.new_hall) g.continue_career = 1;
         g.song_ends = 0;
-        go(g.won ? "win_game_screen" : g.encore ? "endgame_encore_screen" : "endgame_screen");
+        go(way == 'd' ? "multi_compete_coop_screen" : g.won ? "win_game_screen" : g.encore ? "endgame_encore_screen" : "endgame_screen");
     }
     else if (up("endgame_encore_screen")) LIGHT(encore_items, 0);
     else if (up("endgame_encore_unload_screen")) go("loading_screen");
@@ -171,6 +171,9 @@ int robot_ask(const char* line, char* answer, int size) {
     else if (SAYS("{gamecfg get_song}")) snprintf(answer, size, "%s", songs[g.hall][g.one]);
     else if (SAYS("{game get_venue}")) snprintf(answer, size, "%s", halls[g.hall]);
     else if (SAYS("{game get_difficulty 0}")) snprintf(answer, size, "%d", g.difficulty);
+    else if (strstr(line, "player_matcher1 auto_play")) snprintf(answer, size, "%d", g.autoplay_second);
+    else if (strstr(line, "player_matcher1 set_auto_play TRUE")) g.autoplay_second = 1;
+    else if (SAYS("{game set_song freebird}")) { g.hall = 7; g.one = 4; }
     else if (strstr(line, "player_matcher0 auto_play")) snprintf(answer, size, "%d", g.autoplay_now);
     else if (strstr(line, "set_auto_play TRUE")) g.autoplay_now = 1;
     else if (sscanf(line, "{campaign cheat_beat_song %31s 1}", word) == 1) { for (n = 0; n < 40; ++n) if (!strcmp(word, songs[n / 5][n % 5])) counts(n / 5, n % 5); }
@@ -183,7 +186,7 @@ int robot_ask(const char* line, char* answer, int size) {
 }
 
 int main(int argc, char** argv) {
-    const int careers = argc > 1 ? atoi(argv[1]) : 1000, first = argc > 2 ? atoi(argv[2]) : 1, how = argc > 5 && *argv[5] == 'r' ? ROBOT_REHEARSES : argc > 5 && *argv[5] == 'h' ? ROBOT_HURRIES : ROBOT_PLAYS;
+    const int careers = argc > 1 ? atoi(argv[1]) : 1000, first = argc > 2 ? atoi(argv[2]) : 1, how = argc > 5 && *argv[5] == 'r' ? ROBOT_REHEARSES : argc > 5 && *argv[5] == 'h' ? ROBOT_HURRIES : argc > 5 && *argv[5] == 'd' ? ROBOT_DUETS : ROBOT_PLAYS;
     way = argc > 5 ? *argv[5] : 0;
     const float level = argc > 3 ? atof(argv[3]) : 1;
     int bad = 0, surprises = 0, pushes = 0, worst = 0, total = 0;
@@ -215,7 +218,7 @@ int main(int argc, char** argv) {
         }
         int songs_passed = 0;
         for (int h = 0; h < 8; ++h) songs_passed += passed(h);
-        const int minutes = g.ms / MINUTE, good = g.left && !g.unplayed && (!g.no_stars || how == ROBOT_HURRIES) && (how == ROBOT_REHEARSES ? bot.songs >= 2 : g.won && songs_passed == 40);
+        const int minutes = g.ms / MINUTE, good = g.left && !g.unplayed && (!g.no_stars || how == ROBOT_HURRIES) && (how == ROBOT_REHEARSES ? bot.songs >= 2 : how == ROBOT_DUETS ? bot.songs == 1 && !strcmp(bot.done[0], "freebird") : g.won && songs_passed == 40);
         if (!good) { ++bad; if (bad <= 5) printf("BAD: career %d: %s, %d passed, %d played, %d not by itself, %d without star power, on %s, %d minutes\n", first + c, g.left ? "left" : "never left", songs_passed, g.played, g.unplayed, g.no_stars, g.at, minutes); }
         surprises += bot.no_way; pushes += bot.pushed; total += minutes;
         if (minutes > worst) worst = minutes;
