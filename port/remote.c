@@ -76,6 +76,29 @@ static int tell(const char* line, char* answer, int size) {
     if (!U16(script + 10)) { R.r[4] = (s32)script; R.r[5] = 3; f_002b07d0(); }
     return 1;
 }
+int run_quietly(const char* line, u32* made, int most) { // how many objects it made
+    const u32 n = (u32)strlen(line) + 1;
+    int count = 0;
+    R.r[4] = n;
+    f_002cf138();
+    const u32 text = (u32)R.r[2];
+    memcpy(AT(text), line, n);
+    R.r[4] = (s32)text;
+    f_002b28d0();
+    const u32 script = (u32)R.r[2];
+    R.r[4] = (s32)text;
+    f_002cf160();
+    if (!script) return -1;
+    for (int i = 0; i < S16(script + 8); ++i) {
+        R.r[4] = (s32)(U32(script) + i * 8);
+        f_002b7d38();
+        const u32 value = (u32)R.r[2];
+        if (U32(value + 4) == 4 && count < most) made[count++] = U32(value);
+    }
+    U16(script + 10) = (u16)(S16(script + 10) - 1);
+    if (!U16(script + 10)) { R.r[4] = (s32)script; R.r[5] = 3; f_002b07d0(); }
+    return count;
+}
 static void run_script(void) {
     char line[sizeof remote.line], answer[256];
     memcpy(line, (const char*)remote.line, sizeof line);
@@ -133,24 +156,38 @@ static u32 robot_buttons(void) {
 
 #define ANSWER(name, v) void n_##name(void) { R.r[2] = v; }
 #define PORT ((u32)R.r[4])
-#define THERE (PORT == 0 || (PORT == 1 && remote.second))
+// A player's own guitar or gamepad counts from its first press; the tests' buttons take over when they come.
+static int tested;
+static struct { int kind; u32 buttons; u8 sticks[4]; } pad[2];
+int playing_by_itself(void) { return remote.robot != 0; }
+static void look(u32 port) {
+    pad[port].kind = machine_pad((int)port, &pad[port].buttons, pad[port].sticks);
+    if (remote.robot || remote.mash || remote.star || (port ? remote.buttons2 : remote.buttons)) tested = 1;
+    else if (pad[port].kind && pad[port].buttons) tested = 0;
+    if (tested) pad[port].kind = 0;
+}
+#define THERE (PORT == 0 || (PORT == 1 && (remote.second || pad[1].kind)))
 ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)
 ANSWER(scePadEnterPressMode, 0) ANSWER(scePadSetActAlign, 0) ANSWER(scePadSetActDirect, 0)
 ANSWER(scePadGetState, THERE ? 6 : 0)
 ANSWER(scePadInfoMode, !THERE ? 0 : R.r[6] == 1 || R.r[6] == 2 ? analogue[PORT] ? 7 : 4 : 1)
 void n_scePadSetMainMode(void) { if (PORT < 2) analogue[PORT] = R.r[6] != 0; R.r[2] = 1; }
 void n_scePadRead(void) {
+    if (PORT < 2) look(PORT);
     if (!THERE) { R.r[2] = 0; return; }
     u8 sticks[4] = {128, 128, 128, 128};
     u32 buttons = (PORT ? remote.buttons2 : remote.buttons) | mash(PORT, sticks) | star(PORT);
     const u32 to = (u32)R.r[6], port = PORT;
+    static int set_up;
+    if (!port && SCREEN && !set_up) { set_up = 1; setup_begin(); }
     if (!port && remote.script && SCREEN) run_script();
 #ifdef ROBOT
     if (!port) buttons |= robot_buttons();
     else if (remote.robot >= ROBOT_DUETS) buttons |= robot_holds & SELECT; // the two share their star power and have to ask for it together
 #endif
     // The guitar holds "left" down at all times, which is how the game knows it.
-    const u16 up = (u16)~(buttons | 0x8000);
+    if (pad[port].kind) { buttons |= pad[port].buttons; memcpy(sticks, pad[port].sticks, sizeof sticks); }
+    const u16 up = (u16)~(buttons | (pad[port].kind == 1 ? 0 : 0x8000));
     const u8 data[8] = {0, 0x73, (u8)(up >> 8), (u8)up, sticks[0], sticks[1], sticks[2], sticks[3]};
     memset(AT(to), 0, 32);
     memcpy(AT(to), data, sizeof data);

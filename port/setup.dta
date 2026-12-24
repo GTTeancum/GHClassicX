@@ -1,0 +1,193 @@
+; The screen that sets up the television and the speakers. Its own panel over GH2's lag screen: the same scene, sounds,
+; and lateness arithmetic. Two readings instead of one: first notes to see and none to hear, then clicks and nothing
+; that moves. {$this latency ...} is answered by port/saves.c, which also keeps the two numbers.
+{new LagPanel setup_panel
+ (file "ui/lag.milo")
+ (focus calibrate.btn)
+ (state browse) ; browse, picture, sound, video, audio
+ (result none) ; of the last calibration: none, success, picture, sound (which of them failed)
+ (beat 0)
+ (hits ())
+ (seconds ())
+ (impact 0.6) ; the note lands this long after it sets off
+ (period 0.733)
+ (seen 0)
+ (previewing FALSE)
+ (last_tick -100.0)
+ (measuring {'||' {== [state] picture} {== [state] sound}})
+ (add_calibrate
+  {if {! {exists calibrate.btn}}
+   {do
+    ($vx 0) ($vy 0) ($vz 0) ($ax 0) ($ay 0) ($az 0)
+    {autocalibrate.btn get_local_pos $vx $vy $vz}
+    {reset_to_zero.btn get_local_pos $ax $ay $az}
+    {new {autocalibrate.btn class_name} calibrate.btn}
+    {calibrate.btn copy autocalibrate.btn 0}
+    {calibrate.btn set trans_parent {autocalibrate.btn get trans_parent}}
+    {calibrate.btn set_local_pos $vx $vy $vz}
+    {autocalibrate.btn set_local_pos $ax $ay $az}
+    {reset_to_zero.btn set_local_pos {'-' {'*' 2 $ax} $vx} {'-' {'*' 2 $ay} $vy} {'-' {'*' 2 $az} $vz}}
+    {calibrate.btn set nav_down autocalibrate.btn}
+    {reset_to_zero.btn set nav_down calibrate.btn} ; it went round to the first of the two
+    {buttons.grp insert (objects {buttons.grp size (objects)}) calibrate.btn}
+    {{$this loaded_dir} sync_objects}}})
+ (update_text
+  {calibrate.btn set text_token {if_else {== [result] none} lag_button_calibrate lag_button_recalibrate}}
+  {autocalibrate.btn set text_token {sprintf "Video: %d ms" {$this latency get video}}}
+  {reset_to_zero.btn set text_token {sprintf "Audio: %d ms" {$this latency get audio}}}
+  {setting.lbl set_localized ""}
+  {if {! {$this measuring}} {countdown.lbl set_localized ""}}
+  {switch [state]
+   (picture
+    {instructions.lbl set_localized "First, your picture.  There is nothing to hear."}
+    {instructions2.lbl set_localized "Strum each time a note crosses the target."})
+   (sound
+    {instructions.lbl set_localized "Now, your sound.  There is nothing to see."}
+    {instructions2.lbl set_localized "Strum each time you hear the click."})
+   (video
+    {instructions.lbl set_localized "How late your TV shows the picture."}
+    {instructions2.lbl set_localized "Strum up or down to change it."})
+   (audio
+    {instructions.lbl set_localized "How late your TV or speakers play the sound."}
+    {instructions2.lbl set_localized "Strum up or down to change it."})
+   (browse
+    {switch [result]
+     (none
+      {instructions.lbl set_localized
+       {if_else {== {$this latency from} 0}
+        "Let's get your TV and speakers in time before the first show."
+        "Set how late your TV and speakers are."}}
+      {instructions2.lbl set_localized "Calibrate, or set Video and Audio yourself until the note and the click land together."})
+     (success
+      {instructions.lbl set text_token lag_success}
+      {instructions2.lbl set_localized "The note and the click should now land together."})
+     (picture
+      {instructions.lbl set_localized "We couldn't get a good reading of your picture."}
+      {instructions2.lbl set_localized "Let's do another take.  Strum once for every note."})
+     (sound
+      {instructions.lbl set_localized "We couldn't get a good reading of your sound."}
+      {instructions2.lbl set_localized "Let's do another take.  Strum once for every click."})})})
+ (update_helpbar
+  {switch [state]
+   (browse
+    {helpbar set_display
+     {if_else {== {$this latency from} 0}
+      ((fret1 help_select) (fret2 help_continue) (strum help_updown))
+      ((fret1 help_select) (fret2 help_back) (strum help_updown))}})
+   (video {helpbar set_display ((fret1 help_confirm) (fret2 help_back) (strum help_adjsync))})
+   (audio {helpbar set_display ((fret1 help_confirm) (fret2 help_back) (strum help_adjsync))})
+   {helpbar set_display ((strum help_hitonchange))}})
+ (set_state
+  ($s)
+  {set [state] $s}
+  {buttons.grp set showing {! {$this measuring}}}
+  {$this update_helpbar}
+  {$this update_text})
+ (enter
+  {$this add_calibrate}
+  {$this set_focus calibrate.btn}
+  {set [hits] {array 0}}
+  {set [seconds] {array 0}}
+  {set [result] none}
+  {$this set_state browse}
+  {$this resume_preview})
+ (exit {set [previewing] FALSE} {set [state] browse} {$this latency keep})
+ (nudge
+  ($d)
+  {$this latency set [state] {'+' {$this latency get [state]} $d}}
+  {synth play_sequence button_toggle}
+  {$this update_text})
+ (leave
+  {synth play_sequence button_back.cue}
+  {switch {$this latency from}
+   (0 {ui goto_screen splash_screen})
+   (1 {ui goto_screen video_settings_screen})
+   {ui goto_screen pause_video_settings_screen}})
+ (SELECT_START_MSG
+  {cond
+   ({$this measuring} kDataUnhandled)
+   ({!= [state] browse} {$this set_state browse})
+   (TRUE
+    {switch $component
+     (calibrate.btn {$this start_measuring picture})
+     (autocalibrate.btn {$this set_state video})
+     (reset_to_zero.btn {$this set_state audio})})})
+ (BUTTON_DOWN_MSG
+  {cond
+   ({$this measuring}
+    {if {'||' {== $button kPad_DDown} {== $button kPad_DUp}} {push_back [hits] {taskmgr ui_seconds}}})
+   ({== [state] browse} {if_else {== $button kPad_Tri} {$this leave} kDataUnhandled})
+   ({== $button kPad_DUp} {$this nudge 5})
+   ({== $button kPad_DDown} {$this nudge -5})
+   ({== $button kPad_Tri} {synth play_sequence button_back.cue} {$this set_state browse})
+   (TRUE kDataUnhandled)})
+ (play_sync_animation {lag animate})
+ ; GH2's own beat: four to count in, eleven that are measured. A note sets off before its beat, to land on it.
+ (start_measuring
+  ($what)
+  {set [previewing] FALSE}
+  {set [beat] 0}
+  {resize [hits] 0}
+  {resize [seconds] 0}
+  {$this set_state $what}
+  {thread_task
+   (units kTaskUISeconds)
+   (script
+    {if {! {$this measuring}} {$task exit}}
+    {if {== [beat] 0} {countdown.lbl set_localized ""}}
+    {$task sleep {if_else {== [beat] 0} 1.5 0.0}}
+    {if {== [beat] 15} {do {$this finish_measuring} {$task exit}}}
+    {if {< [beat] 4} {countdown.lbl set text_token {elem (lag_3 lag_2 lag_1 lag_go) [beat]}}}
+    {if {== [beat] 4} {countdown.lbl set_localized ""}}
+    {if_else {== [state] picture}
+     {if {&& {>= [beat] 3} {< [beat] 14}}
+      {do
+       {$this play_sync_animation}
+       {if {== [beat] 3} {resize [hits] 0}}
+       {push_back [seconds] {'+' {taskmgr ui_seconds} [impact]}}}}
+     {if_else {< [beat] 4}
+      {do {practice_hat play} {if {== [beat] 3} {resize [hits] 0}}}
+      {do {sync_click.cue play} {push_back [seconds] {taskmgr ui_seconds}}}}}
+    {$task sleep [period]}
+    {set [beat] {'+' [beat] 1}}
+    {$task loop})})
+ (finish_measuring
+  {do
+   ($late {$this calculate_lag 50 7 [hits] [seconds]})
+   ($good {&& {> $late -100} {< $late 250}})
+   {cond
+    ({! $good} {set [result] [state]} {$this done_measuring})
+    ({== [state] picture} {set [seen] $late} {$this start_measuring sound})
+    (TRUE
+     {$this latency set video {int [seen]}}
+     {$this latency set audio {int $late}}
+     {set [result] success}
+     {$this done_measuring})}})
+ (done_measuring {$this set_state browse} {$this resume_preview})
+ ; Meanwhile a note and a click go round, each as much early as it will be late.
+ (resume_preview
+  {set [previewing] TRUE}
+  {if {> {'-' {taskmgr ui_seconds} [last_tick]} {'*' 2 [period]}} {$this start_preview}})
+ (start_preview
+  {set [last_tick] {taskmgr ui_seconds}}
+  {thread_task
+   (units kTaskUISeconds)
+   (script
+    {if {! [previewing]} {do {set [last_tick] -100.0} {$task exit}}}
+    {set [last_tick] {taskmgr ui_seconds}}
+    {set $setup_note {$this latency at video}}
+    {set $setup_click {$this latency at audio}}
+    {set $setup_first {< $setup_note $setup_click}}
+    {$task sleep {if_else $setup_first $setup_note $setup_click}}
+    {if [previewing] {if_else $setup_first {$this play_sync_animation} {sync_click.cue play}}}
+    {$task sleep {if_else $setup_first {'-' $setup_click $setup_note} {'-' $setup_note $setup_click}}}
+    {if [previewing] {if_else $setup_first {sync_click.cue play} {$this play_sync_animation}}}
+    {$task sleep {'-' [period] {if_else $setup_first $setup_click $setup_note}}}
+    {$task loop})})}
+{new GHScreen setup_screen (panels setup_panel helpbar) (focus setup_panel) (allow_back FALSE)}
+{new GHScreen pause_setup_screen
+ (panels GAME_PANELS setup_panel helpbar)
+ (focus setup_panel)
+ (allow_back FALSE)
+ (clear_vram TRUE)
+ (enter {hud set_showing FALSE} {track_panel set_showing FALSE} {world_panel set_showing FALSE})}

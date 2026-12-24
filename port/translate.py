@@ -1809,7 +1809,7 @@ def load(image):
     return Program(data), names
 
 
-BY_HAND = ("ahead.c", "strings.c", "kernel.c", "graphics.c", "gpu.c", "remote.c", "record.c", "xbox.c")
+BY_HAND = ("ahead.c", "strings.c", "kernel.c", "graphics.c", "gpu.c", "remote.c", "saves.c", "record.c", "xbox.c")
 WHOLE_ARGUMENTS = {"__muldi3": (4, 5), "sceLseek64": (5,), "SetRegister__5PsRndiUlUl": (6, 7)}  # others hold 32 bits
 
 

@@ -3,6 +3,7 @@
 #include "gpu.h"
 #include "sound.h"
 #include <hal/audio.h>
+#include <nxdk/mount.h>
 #include <hal/debug.h>
 #include <hal/video.h>
 #include <pbkit/pbkit.h>
@@ -194,9 +195,7 @@ static void television(void) {
 }
 void machine_wait_frame(void) {} // handing over a picture waits when the chip is behind
 
-int machine_open(const char* name, u64* size) {
-    char path[160];
-    snprintf(path, sizeof path, "D:\\%s", name);
+static int open_path(const char* path, u64* size) {
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, 0);
     if (h == INVALID_HANDLE_VALUE) return -1;
     LARGE_INTEGER n;
@@ -205,6 +204,11 @@ int machine_open(const char* name, u64* size) {
     for (int i = 0; i < HANDLES; ++i) if (!handles[i]) { handles[i] = h; return i; }
     CloseHandle(h);
     return -1;
+}
+int machine_open(const char* name, u64* size) {
+    char path[160];
+    snprintf(path, sizeof path, "D:\\%s", name);
+    return open_path(path, size);
 }
 unsigned machine_memory_wanted(void) {
     u32 n = 0;
@@ -285,6 +289,95 @@ static void helpers_start(void) {
 void* machine_keep(unsigned size) { return MmAllocateContiguousMemory(size); }
 void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
 
+// --- The save folder ---
+// UDATA is where the Xbox keeps what its games save, a folder for each by its number. The makers' numbers begin with
+// two capital letters; this one is "ghCx", in small ones, so it is nobody else's.
+#define SAVE_FOLDER "E:\\UDATA\\67684378"
+#define SAVE_PLACE SAVE_FOLDER "\\000000000001"
+static const unsigned char save_picture[] = {
+#include "icon.h"
+};
+static int ready_to_save; // 1 yes, -1 no
+static int put_file(const char* path, const void* const* parts, const unsigned* sizes, int n) {
+    const HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int fine = 1;
+    for (int i = 0; i < n; ++i)
+        for (unsigned at = 0, piece; at < sizes[i] && fine; at += piece) {
+            const u8* from = (const u8*)parts[i] + at;
+            piece = sizes[i] - at;
+            if ((u32)from < MEMORY_SIZE && piece > BIG - (u32)from % BIG) piece = BIG - (u32)from % BIG;
+            DWORD done = 0;
+            fine = WriteFile(h, for_the_system((void*)from), piece, &done, 0) && done == piece;
+        }
+    IO_STATUS_BLOCK io;
+    fine = fine && NT_SUCCESS(NtFlushBuffersFile(h, &io));
+    CloseHandle(h);
+    return fine;
+}
+static void put_words(const char* path, const char* text) { // the Xbox's own menus read these, in two bytes a letter
+    u16 wide[80];
+    unsigned n = 0;
+    wide[n++] = 0xfeff;
+    while (*text && n < 80) wide[n++] = (u8)*text++;
+    const void* const parts[] = {wide};
+    const unsigned sizes[] = {n * 2};
+    if (!put_file(path, parts, sizes, 1)) say("saves: %s refused\n", path);
+}
+int machine_save_ready(void) {
+    if (ready_to_save) return ready_to_save > 0;
+    ready_to_save = -1;
+    if (!nxIsDriveMounted('E') && !nxMountDrive('E', "\\Device\\Harddisk0\\Partition1\\")) { say("saves: no drive E\n"); return 0; }
+    CreateDirectoryA("E:\\UDATA", 0);
+    const int new = CreateDirectoryA(SAVE_FOLDER, 0);
+    CreateDirectoryA(SAVE_PLACE, 0);
+    const DWORD is = GetFileAttributesA(SAVE_PLACE);
+    if (is == INVALID_FILE_ATTRIBUTES || !(is & FILE_ATTRIBUTE_DIRECTORY)) { say("saves: no folder\n"); return 0; }
+    if (new || GetFileAttributesA(SAVE_PLACE "\\SaveMeta.xbx") == INVALID_FILE_ATTRIBUTES) {
+        const void* const parts[] = {save_picture};
+        const unsigned sizes[] = {sizeof save_picture};
+        put_words(SAVE_FOLDER "\\TitleMeta.xbx", "TitleName=Guitar Hero Classic X\r\n");
+        if (sizeof save_picture > 1) put_file(SAVE_FOLDER "\\TitleImage.xbx", parts, sizes, 1);
+        put_words(SAVE_PLACE "\\SaveMeta.xbx", "Name=Guitar Hero Classic X\r\n");
+    }
+    ready_to_save = 1;
+    return 1;
+}
+u32 machine_save_room(void) {
+    ULARGE_INTEGER mine, all, spare;
+    if (!machine_save_ready() || !GetDiskFreeSpaceExA("E:\\", &mine, &all, &spare)) return 0;
+    return mine.QuadPart > 0x7ffffc00 ? 0x7ffffc00 : (u32)mine.QuadPart;
+}
+static void save_path(char* to, unsigned n, const char* name, const char* kind) { snprintf(to, n, SAVE_PLACE "\\%s.%s", name, kind); }
+int machine_saved(const char* name, int older, void* head, unsigned head_size, void* rest, unsigned rest_size) {
+    char path[80];
+    u64 size;
+    if (!machine_save_ready()) return -1;
+    save_path(path, sizeof path, name, older ? "old" : "bin");
+    const int f = open_path(path, &size);
+    if (f < 0) return -1;
+    int n = machine_read(f, 0, head, head_size);
+    if (n == (int)head_size && rest_size) { const int m = machine_read(f, head_size, rest, rest_size); n = m < 0 ? 0 : n + m; }
+    machine_close(f);
+    return n < 0 ? 0 : size > head_size + (u64)rest_size && rest_size ? 0 : n;
+}
+int machine_save(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) {
+    char new[80], now[80], old[80];
+    if (!machine_save_ready()) return 0;
+    save_path(new, sizeof new, name, "new");
+    save_path(now, sizeof now, name, "bin");
+    save_path(old, sizeof old, name, "old");
+    const void* const parts[] = {head, rest};
+    const unsigned sizes[] = {head_size, rest_size};
+    if (!put_file(new, parts, sizes, 2)) { DeleteFileA(new); return 0; }
+    // Whatever moment the power goes at, one whole file is there under one of the two names.
+    if (GetFileAttributesA(now) != INVALID_FILE_ATTRIBUTES) {
+        DeleteFileA(old);
+        if (!MoveFileA(now, old)) return 0;
+    }
+    return MoveFileA(new, now) != 0;
+}
+
 // --- Switching between GH2's threads: one native stack each ---
 struct Stack { u32 esp, base, limit, chain; };
 static struct Stack first, *running = &first;
@@ -305,12 +398,19 @@ void machine_switch(void* to) {
 static void unreachable_return(void) { fail("a thread's first function returned"); }
 void* machine_thread(void (*entry)(void)) {
     struct Stack* s = calloc(1, sizeof *s);
+    int* system_top;
     char* memory = malloc(HOST_STACK);
     if (!s || !memory) fail("no memory for a thread");
     s->limit = (u32)memory;
     s->base = ((u32)memory + HOST_STACK) & ~15u;
     s->chain = ~0u;
-    u32* top = (u32*)s->base - 8;
+    // The toolkit finds a thread's own variables, such as the last error, by a word a fixed way from where its stack
+    // begins. GH2's threads are all one to the system, so they share them; without the word it wrote to anywhere.
+    extern int _tls_index; // in words, below zero
+    __asm__ volatile("movl %%fs:4, %0" : "=r"(system_top));
+    if (_tls_index >= 0 || _tls_index < -1024) fail("the toolkit keeps a thread's variables elsewhere, %d", _tls_index);
+    ((int*)s->base)[_tls_index] = system_top[_tls_index];
+    u32* top = (u32*)((s->base + _tls_index * 4) & ~15u) - 8;
     top[4] = (u32)entry; // under the four saved registers
     top[5] = (u32)unreachable_return;
     s->esp = (u32)top;
@@ -387,6 +487,7 @@ static void sound_begin(void) {
     SetThreadPriority(t, THREAD_PRIORITY_TIME_CRITICAL);
 }
 
+void pads_start(void); // pads.c
 static void memory_left(const char* when) {
     MM_STATISTICS m = {.Length = sizeof m};
     MmQueryStatistics(&m);
@@ -471,6 +572,7 @@ int main(void) {
     memory_left("game memory set aside");
     sound_begin();
     memory_left("sound started");
+    pads_start();
     record_start();
     u64 size;
     const int f = machine_open("program.bin", &size);

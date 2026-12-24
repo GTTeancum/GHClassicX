@@ -1294,3 +1294,4 @@ NOTHING(FlushPacket__5PsRnd) NOTHING(Select__5PsMatRUl)
 NOTHING(Select__5PsTexQ25PsTex5Blend) NOTHING(LoadImage__5PsTexiiiiiPv) NOTHING(LoadMovie__5PsTexP5QWordiiiii)
 NOTHING(LoadVram__5PsTex) NOTHING(ClearVram__5PsTexb) NOTHING(DrawFaces__6PsMesh)
 NOTHING(sceMpegInit) NOTHING(sceIpuInit)
+void n_OnPlayMovie__9MetaPanelG6Symbol(void) { say("movie %s: left out, not written yet\n", (const char*)AT((u32)R.r[4])); }

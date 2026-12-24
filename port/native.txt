@@ -201,3 +201,15 @@ SPUStartSend__FPvii
 +SetUsing__9StarPowerb
 # The highway hides what is behind it (graphics.c).
 +Draw__5Track
+# Saving to the hard drive, the television's and the speakers' lateness, and the screen that sets it (saves.c).
+MCGetInfo__FiRi
+SaveData1__Fv
+LoadData1__Fv
++SetSyncOffset__7Optionsf
++__9BeatMatch
++GetSongMs__13PlayerMatcher
++AddTask__7TaskMgrP4TaskQ24Task5Unitsf
++Handle__8LagPanelP9DataArrayb
++GotoScreen__9UIManagerP8UIScreenbT2
++Localize__C6LocaleG6Symbolb
+OnPlayMovie__9MetaPanelG6Symbol
