@@ -582,6 +582,38 @@ namespace prepare
             s_venues.push_back(name);
         }
 
+        // The help bar's yellow fret. GH2's is a flat placeholder with nothing
+        // see-through, which none of its own screens shows: the red one with
+        // its colour turned instead, as on the PC (src/ui/help_bar.cpp).
+        void addYellowFret()
+        {
+            const std::string path = "ui/gen/helpbar.milo_ps2", image = "../image/helpbar_fret2.png";
+            const auto file = ark::readFile(0u, path);
+            auto scene = file ? milo::read(*file) : std::nullopt;
+            const auto red = scene ? milo::find(*scene, "hb_fret2.tex") : std::nullopt, yellow = scene ? milo::find(*scene, "hb_fret3.tex") : std::nullopt;
+            if (!red || !yellow)
+                throw Failure(L"Guitar Hero II's help bar is not as expected.");
+            milo::Bytes tex = scene->bodies[*red];
+            const auto name = std::search(tex.begin(), tex.end(), image.begin(), image.end());
+            // 9 bytes, the bitmap's 32 of which the second is its depth, and 256 colours.
+            const size_t palette = static_cast<size_t>(name - tex.begin()) + image.size() + 9u + 32u;
+            if (name == tex.end() || palette + 1024u > tex.size() || tex[palette - 31u] != 8u)
+                throw Failure(L"Guitar Hero II's help bar is not as expected.");
+            for (size_t c = 0u; c < 256u; ++c)
+            {
+                uint8_t *rgb = tex.data() + palette + 4u * c;
+                const float max = std::max({rgb[0], rgb[1], rgb[2]}), min = std::min({rgb[0], rgb[1], rgb[2]});
+                if (max <= 0.0f || (max - min) / max <= 0.15f)
+                    continue; // the grey rim
+                const float bright = std::min(255.0f, max * 1.35f), depth = bright * (max - min) / max;
+                rgb[0] = static_cast<uint8_t>(std::lround(bright));
+                rgb[1] = static_cast<uint8_t>(std::lround(bright - depth * (1.0f - 55.0f / 60.0f)));
+                rgb[2] = static_cast<uint8_t>(std::lround(bright - depth));
+            }
+            scene->bodies[*yellow] = std::move(tex);
+            ark::addFile(path, milo::write(*scene));
+        }
+
         // A script's screens after the panels they name. A screen finds its
         // panels as it is made, and one that is not there yet stops the game:
         // the PC port gives a screen others once all are made (GH1's win
@@ -811,6 +843,7 @@ namespace prepare
             installGuitarCopy();
             addLists(listed);
             installHiddenGuitars(); // the two models of them that each game shares
+            addYellowFret();
             files = library::made();
             if (at[kGh1])
                 for (library::File &file : library::whenIn(*at[kGh1]))
