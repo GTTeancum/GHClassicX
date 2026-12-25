@@ -300,6 +300,38 @@ static void connectors_look(void) {
         before[i] = now;
     }
 }
+// One that was not ready to answer when the toolkit first asked is given up for good there: a controller without effect
+// until it is pulled out. Whatever sits on a connector and is not known is asked again, as the toolkit would, a while later.
+extern UDEV_T* g_udev_list;
+extern HC_DRV_T ohci_driver;
+enum { AGAIN_MS = 600, AGAIN_TRIES = 12 };
+static void connectors_again(void) {
+    static int waited[4], tries[4];
+    volatile u32* const status = (volatile u32*)0xFED00054;
+    for (int i = 0; i < 4; ++i) {
+        int known = 0;
+        for (const UDEV_T* u = g_udev_list; u; u = u->next) known |= !u->parent && u->port_num == i + 1;
+        if (!(status[i] & USBH_HcRhPortStatus_CCS_Msk)) { waited[i] = tries[i] = 0; continue; }
+        if (known) { waited[i] = 0; continue; }
+        if (status[i] & USBH_HcRhPortStatus_CSC_Msk || ++waited[i] < AGAIN_MS / 100 || tries[i] >= AGAIN_TRIES) continue;
+        waited[i] = 0;
+        ++tries[i];
+        status[i] = USBH_HcRhPortStatus_PRS_Msk;
+        for (int k = 0; k < 20 && (status[i] & USBH_HcRhPortStatus_PRS_Msk); ++k) Sleep(5);
+        Sleep(10);
+        const u32 now = status[i];
+        if ((now & 3) != 3) continue;
+        UDEV_T* const u = alloc_device();
+        if (!u) continue;
+        u->parent = 0;
+        u->port_num = i + 1;
+        u->speed = now & USBH_HcRhPortStatus_LSDA_Msk ? SPEED_LOW : SPEED_FULL;
+        u->hc_driver = &ohci_driver;
+        const int bad = connect_device(u);
+        if (bad < 0) free_device(u);
+        say("pads: connector %d asked again, %s\n", (i + 2) % 4 + 1, bad < 0 ? "no answer" : "it answers");
+    }
+}
 static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking one what it is takes a while
     (void)unused;
     usbh_core_init();
@@ -310,6 +342,7 @@ static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking o
         connectors_look();
         usbh_pooling_hubs(); // one pulled out is gone after this
         words_out();
+        connectors_again();
         connectors_look();
         for (int i = 0; i < PADS; ++i) if (pads[i].device) {
             if (pads[i].stopped) again(&pads[i]);
