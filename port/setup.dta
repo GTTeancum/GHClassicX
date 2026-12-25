@@ -17,6 +17,8 @@
  (previewing FALSE)
  (last_tick -100.0)
  (ended -100.0) ; strums that come after the last beat must not begin it all again: a gamepad strums with its select
+ ; Clicks come slower than notes: sound may be on its way for longer, and must not run into the next one.
+ (apart {if_else {== [state] sound} 1.1 [period]})
  (first_time {== {$this latency from} 0}) ; then there is no way round it: calibrate, see the results, go on
  (measuring {'||' {== [state] picture} {== [state] sound}})
  (add_calibrate
@@ -176,15 +178,13 @@
      {if_else {< [beat] 4}
       {do {practice_hat play} {if {== [beat] 3} {resize [hits] 0}}}
       {do {sync_click.cue play} {push_back [seconds] {taskmgr ui_seconds}}}}}
-    {$task sleep [period]}
+    {$task sleep {$this apart}}
     {set [beat] {'+' [beat] 1}}
     {$task loop})})
  (finish_measuring
-  {$this latency reading [hits] [seconds]}
   {do
-   ($late {$this calculate_lag 50 7 [hits] [seconds]})
-   ; People run ahead of a steady click, which then counts as no lateness at all.
-   ($good {&& {> $late {if_else {== [state] sound} -250 -100}} {< $late 250}})
+   ($late {$this latency reading [hits] [seconds] {$this apart}})
+   ($good {!= $late -500})
    {cond
     ({! $good} {set [result] [state]} {$this done_measuring})
     ({== [state] picture} {set [seen] $late} {$this start_measuring sound})

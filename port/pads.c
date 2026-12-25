@@ -18,7 +18,8 @@ static struct Pad {
     volatile u32 pressed, down; // since last read, and at the last report
     volatile u32 reports;
     UTR_T* volatile stopped; // a reading that went wrong and has to be asked for again
-    int guitar, resting, leaving;
+    volatile int leaving;
+    int guitar, resting;
 } pads[PADS];
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
@@ -52,6 +53,9 @@ static u32 held(const struct Pad* p) {
     if (g->r > PULLED) b |= R2;
     return b;
 }
+// Both triggers, Back and black: to the dashboard at once, by the same measures as Perfect Dark X.
+void machine_go_home(void); // xbox.c
+static int leaves(const xid_gamepad_in* g) { return g->l > 157 && g->r > 157 && g->black > 32 && (g->dButtons & 0x20); }
 static void arrived(UTR_T* utr) { // in the interrupt
     xid_dev_t* const d = utr->context;
     struct Pad* const p = d ? d->user_data : 0;
@@ -60,6 +64,7 @@ static void arrived(UTR_T* utr) { // in the interrupt
     if (utr->xfer_len >= sizeof p->now) {
         memcpy(&p->now, utr->buff, sizeof p->now);
         ++p->reports;
+        if (leaves(&p->now)) p->leaving = 1;
         const u32 b = held(p);
         p->pressed |= b & ~p->down;
         p->down = b;
@@ -109,14 +114,6 @@ static void again(struct Pad* p) {
     utr->bIsTransferDone = 0;
     if (usbh_int_xfer(utr) != USBH_OK) p->stopped = utr;
 }
-// Both triggers, Back and black: to the dashboard, as in Perfect Dark X. Held a moment, since three of them are frets.
-void machine_go_home(void);
-static void leave(struct Pad* p) {
-    const xid_gamepad_in* g = &p->now;
-    const int all = g->l > 100 && g->r > 100 && g->black > 32 && (g->dButtons & 0x20);
-    p->leaving = all ? p->leaving + 1 : 0;
-    if (p->leaving == 7) machine_go_home();
-}
 static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking one what it is takes a while
     (void)unused;
     usbh_core_init();
@@ -126,7 +123,7 @@ static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking o
         usbh_pooling_hubs(); // one pulled out is gone after this
         for (int i = 0; i < PADS; ++i) if (pads[i].device) {
             if (pads[i].stopped) again(&pads[i]);
-            leave(&pads[i]);
+            if (pads[i].leaving) machine_go_home();
         }
     }
 }

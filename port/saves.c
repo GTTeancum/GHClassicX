@@ -8,6 +8,7 @@
 #include "runtime.h"
 #include "functions.h"
 #include <stdio.h>
+#include <stdlib.h>
 #define A0 ((u32)R.r[4])
 #define A1 ((u32)R.r[5])
 #define A2 ((u32)R.r[6])
@@ -72,13 +73,14 @@ void n_LoadData1__Fv(void) {
 
 // --- Lateness ---
 static struct { s32 video, audio, asked; } late;
+enum { LATEST = 850 }; // ms
 static s32 kept[3];
 static void late_known(void) {
     static int tried;
     if (tried) return;
     tried = 1;
     s32 v[3];
-    if (load_checked("timing", v, sizeof v) == 0 && v[0] >= 0 && v[0] <= 250 && v[1] >= 0 && v[1] <= 250) memcpy(&late, v, sizeof late);
+    if (load_checked("timing", v, sizeof v) == 0 && v[0] >= 0 && v[0] <= LATEST && v[1] >= 0 && v[1] <= LATEST) memcpy(&late, v, sizeof late);
     memcpy(kept, &late, sizeof kept);
     say("saves: picture %d ms late, sound %d ms, %s\n", late.video, late.audio, late.asked ? "as set" : "never set");
 }
@@ -130,6 +132,30 @@ void n_AddTask__7TaskMgrP4TaskQ24Task5Unitsf(void) { // task, units, delay
 
 // --- The set-up screen (setup.dta) ---
 static int came_from; // the start of the game, the video settings, or those of the pause menu
+// How late the strums came, in ms. A television or a long way for the sound can take most of a second, while nobody
+// strums much ahead: so a strum belongs to the last beat before it, or to one that comes within the next 0.2 s.
+// The one in the middle says where they gather; those near it are averaged, and there must be enough of them.
+enum { NO_READING = -500, AHEAD = 200, NEAR = 90, ENOUGH = 6 };
+static int lateness(const float* hit, int hits, const float* beat, int beats, float apart) {
+    int found[32], n = 0, sum = 0, near = 0;
+    for (int i = 0; i < hits && n < 32; ++i)
+        for (int k = beats - 1; k >= 0; --k) {
+            const int ms = (int)((hit[i] - beat[k]) * 1000);
+            if (ms < -AHEAD) continue;
+            if (ms < (int)(apart * 1000) - AHEAD) {
+                int at = n++;
+                for (; at && found[at - 1] > ms; --at) found[at] = found[at - 1];
+                found[at] = ms;
+            }
+            break;
+        }
+    say("setup: %d strums for %d beats, late by", hits, beats);
+    for (int i = 0; i < n; ++i) say(" %d", found[i]);
+    for (int i = 0; i < n; ++i) if (abs(found[i] - found[n / 2]) <= NEAR) { sum += found[i]; ++near; }
+    const int late = near >= ENOUGH && sum / near <= LATEST ? sum / near : NO_READING;
+    say(": %d\n", late);
+    return late;
+}
 struct Value { u32 value, type; };
 static struct Value argument(u32 array, int i) {
     struct Value v = {0, INTEGER};
@@ -155,27 +181,25 @@ void n_Handle__8LagPanelP9DataArrayb(void) { // answer, panel, message
     else if (is(what, "set") && one) {
         const struct Value v = argument(message, 4);
         const s32 ms = v.type == FLOAT ? (s32)ps2_float(v.value) : (s32)v.value;
-        *one = ms < 0 ? 0 : ms > 250 ? 250 : ms;
+        *one = ms < 0 ? 0 : ms > LATEST ? LATEST : ms;
         answer.value = *one;
     } else if (is(what, "at") && one) { // in a round of 0.733 s: the note lands 0.6 s after it sets off, the click is there at once
         float at = (one == &late.audio ? .6f : 0) - (float)*one / 1000;
         if (at < 0) at += .733f;
         answer.value = ps2_bits(at);
         answer.type = FLOAT;
-    } else if (is(what, "reading")) { // for the log: how late each strum was
-        const struct Value hits = argument(message, 3), beats = argument(message, 4);
-        if (hits.type == ARRAY && beats.type == ARRAY) {
-            say("setup: %d beats, strums late by", S16(beats.value + 8));
-            for (int i = 0; i < S16(hits.value + 8); ++i) {
-                const float hit = F32(U32(hits.value) + i * 8);
-                float best = 9;
-                for (int k = 0; k < S16(beats.value + 8); ++k) {
-                    const float d = hit - F32(U32(beats.value) + k * 8);
-                    if (d * d < best * best) best = d;
-                }
-                say(" %d", (int)(best * 1000));
+    } else if (is(what, "reading")) { // strums, beats, seconds from one beat to the next: ms late, or none could be told
+        const struct Value hits = argument(message, 3), beats = argument(message, 4), apart = argument(message, 5);
+        answer.value = (u32)NO_READING;
+        if (hits.type == ARRAY && beats.type == ARRAY && apart.type == FLOAT) {
+            float at[2][32];
+            int n[2];
+            for (int k = 0; k < 2; ++k) {
+                const u32 list = k ? beats.value : hits.value;
+                n[k] = S16(list + 8) < 32 ? S16(list + 8) : 32;
+                for (int m = 0; m < n[k]; ++m) at[k][m] = F32(U32(list) + m * 8);
             }
-            say("\n");
+            answer.value = (u32)lateness(at[0], n[0], at[1], n[1], ps2_float(apart.value));
         }
     } else if (is(what, "keep")) {
         late.asked = 1;
