@@ -16,7 +16,7 @@
  (old_audio 0)
  (previewing FALSE)
  (last_tick -100.0)
- (ended -100.0) ; strums that come after the last beat must not begin it all again: a gamepad strums with its select
+ (ended -100.0) ; strums that come after the last beat must not begin it all again: a gamepad strums with its select, a guitar does not
  ; Clicks come slower than notes: sound may be on its way for longer, and must not run into the next one.
  (apart {if_else {== [state] sound} 1.1 [period]})
  (first_time {== {$this latency from} 0}) ; then there is no way round it: calibrate, see the results, go on
@@ -141,7 +141,7 @@
     {if {'||' {== $button kPad_DDown} {== $button kPad_DUp} 
       {&& {$this latency gamepad} ; every fret is its own strum there
        {'||' {== $button kPad_L2} {== $button kPad_L1} {== $button kPad_R1} {== $button kPad_R2} {== $button kPad_X}}}} {push_back [hits] {taskmgr ui_seconds}}})
-   ({&& {'||' {== [state] browse} {== [state] results}} {== $button kPad_X} {< {'-' {taskmgr ui_seconds} [ended]} 1.2}} {set [ended] {taskmgr ui_seconds}})
+   ({&& {$this latency gamepad} {'||' {== [state] browse} {== [state] results}} {== $button kPad_X} {< {'-' {taskmgr ui_seconds} [ended]} 1.2}} {set [ended] {taskmgr ui_seconds}})
    ({== [state] results}
     {cond ({== $button kPad_X} {$this go_on}) ({&& {== $button kPad_Tri} {! {$this first_time}}} {$this turn_down}) (TRUE 0)}
     1)

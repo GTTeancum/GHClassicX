@@ -108,6 +108,58 @@ void n_GetSongMs__13PlayerMatcher(void) {
     in = in < 0 ? 0 : in > 1 ? 1 : in;
     R.f[0] += in * (float)(late.video - late.audio);
 }
+// --- How the strums of a song sat on its notes, for the log ---
+// Two early or late readings can both be believed for eleven strums, not for a song's hundreds. Nothing of the game's is touched.
+enum { STRUMS = 2048, ROW = 10, FAR_OFF = 250, NOW = 164, PLAYER = 12, NOTES = 4, FIRST = 8, LAST = 12, NOTE = 16, SYNC = 40 };
+static struct { s16 off[STRUMS]; int n, all; float now; u32 player; char row[256]; int in_row, at; s32 before; } swung;
+static int nearest(const u8* note, int notes, float ms) { // the notes are in order
+    int low = 0, high = notes;
+    while (low < high) { const int mid = (low + high) / 2; if (*(const float*)(note + mid * NOTE) < ms) low = mid + 1; else high = mid; }
+    if (low == notes || (low && ms - *(const float*)(note + (low - 1) * NOTE) < *(const float*)(note + low * NOTE) - ms)) --low;
+    return low;
+}
+static void row_said(void) {
+    if (swung.in_row) say("strums, ms into the song and off the note:%s\n", swung.row);
+    swung.in_row = swung.at = 0;
+}
+static void strums_said(void) {
+    row_said();
+    const int n = swung.n;
+    if (n >= 8) {
+        for (int i = 1; i < n; ++i) { // in order; what is sorted already stays, and the next strums go behind it
+            const s16 v = swung.off[i];
+            int k = i;
+            for (; k && swung.off[k - 1] > v; --k) swung.off[k] = swung.off[k - 1];
+            swung.off[k] = v;
+        }
+        say("strums: %d, %d of them near a note; the middle one %d ms late, half of them from %d to %d; picture set %d, sound %d\n",
+            swung.all, n, swung.off[n / 2], swung.off[n / 4], swung.off[n * 3 / 4], late.video, late.audio);
+    }
+}
+static void strummed(u32 watcher) {
+    const u32 list = U32(watcher + NOTES), from = U32(list + FIRST), to = U32(list + LAST);
+    if (swung.player || to <= from || (to - from) / NOTE > 20000) return;
+    const float ms = swung.now + F32(watcher + SYNC); // as the game judges it
+    if ((s32)ms < swung.before - 1000) { strums_said(); swung.n = swung.all = 0; } // begun again
+    swung.before = (s32)ms;
+    const u8* const note = AT(from);
+    const int notes = (int)((to - from) / NOTE), i = nearest(note, notes, ms);
+    const float off = ms - *(const float*)(note + i * NOTE);
+    ++swung.all;
+    if (off > FAR_OFF || off < -FAR_OFF) return;
+    if (swung.n < STRUMS) swung.off[swung.n++] = (s16)off;
+    const int wrote = snprintf(swung.row + swung.at, sizeof swung.row - swung.at, " %d%+d", (int)ms, (int)off);
+    if (wrote > 0 && wrote < (int)sizeof swung.row - swung.at) swung.at += wrote;
+    if (++swung.in_row == ROW) row_said();
+}
+void n_Swing__11BeatMatcherib(void) {
+    swung.now = F32(A0 + NOW);
+    swung.player = U32(A0 + PLAYER);
+    o_Swing__11BeatMatcherib();
+}
+void n_Swing__22GuitarTrackWatcherImplib(void) { strummed(A0); o_Swing__22GuitarTrackWatcherImplib(); }
+void n_Swing__22JoypadTrackWatcherImplib(void) { strummed(A0); o_Swing__22JoypadTrackWatcherImplib(); }
+
 // The crowd's clap in star power is timed by that clock and heard with the music, so it has to set off as much sooner.
 static int plays_sound(u32 array, int depth) {
     if (!array || depth > 8) return 0;
@@ -182,6 +234,7 @@ void n_Handle__8LagPanelP9DataArrayb(void) { // answer, panel, message
         const struct Value v = argument(message, 4);
         const s32 ms = v.type == FLOAT ? (s32)ps2_float(v.value) : (s32)v.value;
         *one = ms < 0 ? 0 : ms > LATEST ? LATEST : ms;
+        say("setup: %s is %d ms\n", one == &late.video ? "picture" : "sound", *one);
         answer.value = *one;
     } else if (is(what, "at") && one) { // in a round of 0.733 s: the note lands 0.6 s after it sets off, the click is there at once
         float at = (one == &late.audio ? .6f : 0) - (float)*one / 1000;
@@ -235,6 +288,7 @@ void setup_begin(void) { // once, when the first screen is up and scripts can be
     say("setup: %s, %s\n", name_of(setup_screen), name_of(pause_setup_screen));
 }
 void n_GotoScreen__9UIManagerP8UIScreenbT2(void) { // this, screen, ...
+    strums_said();
     const char* to = name_of(A1);
     if (setup_screen && A1) {
         const char* at = name_of(U32(SCREEN_NOW));
