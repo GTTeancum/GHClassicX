@@ -25,7 +25,7 @@ static struct Pad {
     // wireless: its two lines, what it said it is, and what is still to be told to it
     UTR_T *in, *out;
     volatile int here, kind, ask, light, answered, shown;
-    int told, told_kind, settled;
+    int told, told_kind, settled, kept;
 } pads[PADS];
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
@@ -109,7 +109,7 @@ static void came(xid_dev_t* d, int unused) {
 // --- The Xbox 360's wireless receiver: four lines, each with a controller or nobody on it ---
 // A line's controller says what kind it is as it joins, so a guitar is known to be one. What it sends is turned into
 // what a wired pad would have sent; the frets are A B Y X and the left shoulder, the bar and the tilt the right stick.
-enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7, BASS = 11, SHOWN = 24 };
+enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7, BASS = 11, SHOWN = 40, KEEP_MS = 2500 };
 void usb_says(const char* format, ...);
 static void wireless_arrived(UTR_T* utr) { // in the interrupt
     struct Pad* const p = utr->context;
@@ -126,9 +126,10 @@ static void wireless_arrived(UTR_T* utr) { // in the interrupt
         usb_says("receiver line %d at %u ms: %s\n", (int)(p - pads) - WIRED + 1, (unsigned)GetTickCount(), hex);
     }
     if (n >= 2 && (d[0] & 8)) {
+        const int was = p->here;
         p->here = (d[1] & 0x80) != 0;
         p->answered = 1;
-        if (p->here) p->light = 1;
+        if (p->here) p->light |= !was;
         else { p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; }
     } else if (n >= 26 && !d[0] && d[1] == 0x0f && d[3] == 0xf0) {
         p->kind = d[25] & 0x7f;
@@ -136,7 +137,7 @@ static void wireless_arrived(UTR_T* utr) { // in the interrupt
     } else if (n >= 18 && !d[0] && d[1] == 1 && !d[4]) {
         const u8 *b = d + 4;
         xid_gamepad_in* g = &p->now;
-        p->here = 1;
+        if (!p->here) p->here = p->light = 1;
         g->dButtons = b[2];
         g->white = b[3] & 1 ? 255 : 0;
         g->black = b[3] & 2 ? 255 : 0;
@@ -162,6 +163,10 @@ static void wireless_tell(struct Pad* p, const u8* what, unsigned n) {
     p->out->xfer_len = 0;
     p->out->bIsTransferDone = 0;
     if (usbh_int_xfer(p->out) != USBH_OK) p->out->bIsTransferDone = 1;
+}
+static void wireless_say(struct Pad* p, const u8 what[4]) { // in its turn, after the one before has gone out
+    for (int i = 0; i < 10 && p->device && !p->out->bIsTransferDone; ++i) Sleep(5);
+    if (p->device) wireless_tell(p, what, 4);
 }
 static void wireless_free(struct Pad* p) {
     UTR_T* const both[2] = {p->in, p->out};
@@ -234,10 +239,19 @@ static void wireless_look(struct Pad* p) { // ten times a second
         p->told_kind = p->kind;
         if (p->kind) say("pads: the wireless one for player %d is of kind %d%s\n", p->socket + 1, p->kind, p->guitar ? ", a guitar" : "");
     }
-    if (p->here && p->light && p->out->bIsTransferDone) {
-        const u8 ring[] = {0, 0, 8, (u8)(0x46 + (p->socket & 3))};
-        p->light = 0;
-        wireless_tell(p, ring, sizeof ring);
+    // What Windows sends one that joins, in its order: ring dark, ring blinking, two questions, ring on its player; then,
+    // for as long as it stays, who is there, how its battery is and its ring again. Some let go again without it.
+    if (p->here) {
+        const u8 at = (u8)(p->socket & 3);
+        const u8 joining[][4] = {{0, 0, 8, 0x40}, {0, 0, 8, (u8)(0x42 + at)}, {0, 0, 2, 0x80}, {0, 0, 0, 0x40}, {0, 0, 8, (u8)(0x46 + at)}};
+        const u8 staying[][4] = {{8, 0, 0x0f, 0xc0}, {0, 0, 0, 0x40}, {0, 0, 8, (u8)(0x46 + at)}};
+        if (p->light) {
+            p->light = p->kept = 0;
+            for (int i = 0; i < 5; ++i) wireless_say(p, joining[i]);
+        } else if (++p->kept >= KEEP_MS / 100) {
+            p->kept = 0;
+            for (int i = 0; i < 3; ++i) wireless_say(p, staying[i]);
+        }
     } else if (!p->here && !p->answered && ++p->ask >= ASK_MS / 100) { // it tells of later ones by itself
         p->ask = 0;
         wireless_tell(p, who_is_there, sizeof who_is_there);
@@ -304,7 +318,20 @@ static void connectors_look(void) {
 // until it is pulled out. Whatever sits on a connector and is not known is asked again, as the toolkit would, a while later.
 extern UDEV_T* g_udev_list;
 extern HC_DRV_T ohci_driver;
-enum { AGAIN_MS = 600, AGAIN_TRIES = 12 };
+enum { AGAIN_MS = 1500, AGAIN_TRIES = 8, SETTLE_MS = 800 };
+// A receiver begun the moment it is there comes up and answers, and then never finds a controller; the makers of adapters
+// give it 0.4 s first. So nothing new is begun until it has been there for a while.
+static int connectors_settling(void) {
+    static int there[4];
+    int wait = 0;
+    for (int i = 0; i < 4; ++i) {
+        const u32 now = ((volatile u32*)0xFED00054)[i];
+        const int fresh = (now & USBH_HcRhPortStatus_CSC_Msk) && (now & USBH_HcRhPortStatus_CCS_Msk);
+        there[i] = fresh ? there[i] + 1 : 0;
+        wait |= fresh && there[i] < SETTLE_MS / 100;
+    }
+    return wait;
+}
 static void connectors_again(void) {
     static int waited[4], tries[4];
     volatile u32* const status = (volatile u32*)0xFED00054;
@@ -340,6 +367,7 @@ static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking o
     usbh_install_xid_conn_callback(came, went);
     for (;; Sleep(100)) {
         connectors_look();
+        if (connectors_settling()) continue;
         usbh_pooling_hubs(); // one pulled out is gone after this
         words_out();
         connectors_again();
