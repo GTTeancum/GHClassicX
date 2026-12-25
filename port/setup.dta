@@ -4,7 +4,7 @@
 {new LagPanel setup_panel
  (file "ui/lag.milo")
  (focus calibrate.btn)
- (state browse) ; browse, picture, sound, video, audio
+ (state browse) ; browse, picture, sound, results, video, audio
  (result none) ; of the last calibration: none, success, picture, sound (which of them failed)
  (beat 0)
  (hits ())
@@ -12,8 +12,12 @@
  (impact 0.6) ; the note lands this long after it sets off
  (period 0.733)
  (seen 0)
+ (old_video 0) ; what to go back to when the results are turned down
+ (old_audio 0)
  (previewing FALSE)
  (last_tick -100.0)
+ (ended -100.0) ; strums that come after the last beat must not begin it all again: a gamepad strums with its select
+ (first_time {== {$this latency from} 0}) ; then there is no way round it: calibrate, see the results, go on
  (measuring {'||' {== [state] picture} {== [state] sound}})
  (add_calibrate
   {if {! {exists calibrate.btn}}
@@ -44,6 +48,9 @@
    (sound
     {instructions.lbl set_localized "Now, your sound.  There is nothing to see."}
     {instructions2.lbl set_localized "Strum each time you hear the click."})
+   (results
+    {instructions.lbl set text_token lag_success}
+    {instructions2.lbl set_localized "This is how late your TV shows the picture and plays the sound."})
    (video
     {instructions.lbl set_localized "How late your TV shows the picture."}
     {instructions2.lbl set_localized "Strum up or down to change it."})
@@ -57,10 +64,10 @@
        {if_else {== {$this latency from} 0}
         "Let's get your TV and speakers in time before the first show."
         "Set how late your TV and speakers are."}}
-      {instructions2.lbl set_localized "Calibrate, or set Video and Audio yourself until the note and the click land together."})
-     (success
-      {instructions.lbl set text_token lag_success}
-      {instructions2.lbl set_localized "The note and the click should now land together."})
+      {instructions2.lbl set_localized
+       {if_else {$this first_time}
+        "Strum when a note lands, then when you hear a click."
+        "Calibrate, or set Video and Audio yourself until the note and the click land together."}})
      (picture
       {instructions.lbl set_localized "We couldn't get a good reading of your picture."}
       {instructions2.lbl set_localized "Let's do another take.  Strum once for every note."})
@@ -71,9 +78,10 @@
   {switch [state]
    (browse
     {helpbar set_display
-     {if_else {== {$this latency from} 0}
-      ((fret1 help_select) (fret2 help_continue) (strum help_updown))
-      ((fret1 help_select) (fret2 help_back) (strum help_updown))}})
+     {if_else {$this first_time} ((fret1 help_select)) ((fret1 help_select) (fret2 help_back) (strum help_updown))}})
+   (results
+    {helpbar set_display
+     {if_else {$this first_time} ((fret1 help_continue)) ((fret1 help_continue) (fret2 help_back))}})
    (video {helpbar set_display ((fret1 help_confirm) (fret2 help_back) (strum help_adjsync))})
    (audio {helpbar set_display ((fret1 help_confirm) (fret2 help_back) (strum help_adjsync))})
    {helpbar set_display ((strum help_hitonchange))}})
@@ -81,9 +89,14 @@
   ($s)
   {set [state] $s}
   {buttons.grp set showing {! {$this measuring}}}
+  {calibrate.btn set showing {&& {! {$this measuring}} {!= $s results}}}
+  {autocalibrate.btn set showing {&& {! {$this measuring}} {'||' {! {$this first_time}} {== $s results}}}}
+  {reset_to_zero.btn set showing {&& {! {$this measuring}} {'||' {! {$this first_time}} {== $s results}}}}
   {$this update_helpbar}
   {$this update_text})
  (enter
+  {set [ended] -100.0} ; the clock begins again with some screens
+  {set [last_tick] -100.0}
   {$this add_calibrate}
   {$this set_focus calibrate.btn}
   {set [hits] {array 0}}
@@ -91,18 +104,26 @@
   {set [result] none}
   {$this set_state browse}
   {$this resume_preview})
- (exit {set [previewing] FALSE} {set [state] browse} {$this latency keep})
+ (exit {set [previewing] FALSE} {set [state] browse})
  (nudge
   ($d)
   {$this latency set [state] {'+' {$this latency get [state]} $d}}
   {synth play_sequence button_toggle}
   {$this update_text})
- (leave
-  {synth play_sequence button_back.cue}
+ (leave {synth play_sequence button_back.cue} {$this save_and_go})
+ (go_on {synth play_sequence button_select} {$this save_and_go})
+ (save_and_go
+  {$this latency keep}
   {switch {$this latency from}
    (0 {ui goto_screen splash_screen})
    (1 {ui goto_screen video_settings_screen})
    {ui goto_screen pause_video_settings_screen}})
+ (turn_down
+  {synth play_sequence button_back.cue}
+  {$this latency set video [old_video]}
+  {$this latency set audio [old_audio]}
+  {set [result] none}
+  {$this set_state browse})
  (SELECT_START_MSG
   {cond
    ({$this measuring} kDataUnhandled)
@@ -115,7 +136,12 @@
  (BUTTON_DOWN_MSG
   {cond
    ({$this measuring}
-    {if {'||' {== $button kPad_DDown} {== $button kPad_DUp}} {push_back [hits] {taskmgr ui_seconds}}})
+    {if {'||' {== $button kPad_DDown} {== $button kPad_DUp} {&& {== $button kPad_X} {$this latency gamepad}}} {push_back [hits] {taskmgr ui_seconds}}})
+   ({&& {'||' {== [state] browse} {== [state] results}} {== $button kPad_X} {< {'-' {taskmgr ui_seconds} [ended]} 1.2}} {set [ended] {taskmgr ui_seconds}})
+   ({== [state] results}
+    {cond ({== $button kPad_X} {$this go_on}) ({&& {== $button kPad_Tri} {! {$this first_time}}} {$this turn_down}) (TRUE 0)}
+    1)
+   ({&& {== [state] browse} {$this first_time}} {if_else {== $button kPad_X} kDataUnhandled 1})
    ({== [state] browse} {if_else {== $button kPad_Tri} {$this leave} kDataUnhandled})
    ({== $button kPad_DUp} {$this nudge 5})
    ({== $button kPad_DDown} {$this nudge -5})
@@ -159,11 +185,13 @@
     ({! $good} {set [result] [state]} {$this done_measuring})
     ({== [state] picture} {set [seen] $late} {$this start_measuring sound})
     (TRUE
+     {set [old_video] {$this latency get video}}
+     {set [old_audio] {$this latency get audio}}
      {$this latency set video {int [seen]}}
      {$this latency set audio {int $late}}
      {set [result] success}
      {$this done_measuring})}})
- (done_measuring {$this set_state browse} {$this resume_preview})
+ (done_measuring {set [ended] {taskmgr ui_seconds}} {$this set_state {if_else {== [result] success} results browse}} {$this resume_preview})
  ; Meanwhile a note and a click go round, each as much early as it will be late.
  (resume_preview
   {set [previewing] TRUE}

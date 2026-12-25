@@ -19,6 +19,7 @@ enum { SAVE_SIZE = 0x21c00, SAVE_BUFFER = 0x3e0000 - 23704, SAVE_VERSION = 0x3e0
 enum { FINE = 0, FAILED = -104, DAMAGED = -105, THERE_IS_ONE = -120, NOTHING_THERE = -110 }; // ui/mem_card.dta
 enum { INTEGER = 0, FLOAT = 1, SYMBOL = 5, ARRAY = 16, COMMAND = 17, PROPERTY = 19 }; // kinds of value in a script
 
+int playing_with_gamepad(void); // remote.c
 int playing_by_itself(void); // remote.c: a test, which knows its way without a save and must not touch the player's
 
 struct Head { u32 magic, version, size, sum; };
@@ -149,6 +150,7 @@ void n_Handle__8LagPanelP9DataArrayb(void) { // answer, panel, message
     struct Value answer = {0, INTEGER};
     late_known();
     if (is(what, "from")) answer.value = came_from;
+    else if (is(what, "gamepad")) answer.value = playing_with_gamepad(); // it has no strum bar: A will do
     else if (is(what, "get") && one) answer.value = *one;
     else if (is(what, "set") && one) {
         const struct Value v = argument(message, 4);

@@ -159,6 +159,7 @@ static u32 robot_buttons(void) {
 // A player's own guitar or gamepad counts from its first press; the tests' buttons take over when they come.
 static int tested;
 static struct { int kind; u32 buttons; u8 sticks[4]; } pad[2];
+int playing_with_gamepad(void) { return pad[0].kind == 1; }
 int playing_by_itself(void) { return remote.robot != 0; }
 static void look(u32 port) {
     pad[port].kind = machine_pad((int)port, &pad[port].buttons, pad[port].sticks);
