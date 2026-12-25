@@ -3,6 +3,8 @@
 {func ghc_select {synth play_sequence button_select}}
 ; Its scripts ask whose band it is: its own, wherever they are run (games.c).
 {func band ($what) {if_else {== $what room_kit} 1 classic}}
+; Its venues have a pool of light follow the guitarist.
+{func floor_spot ($mesh $light $who) {setup_panel games spot $mesh $light $who}}
 ; Its audio settings have two rows more, for playing left handed, which GH2 has with the video settings.
 {func ghc_gh1_audio_rows
  ($panel)
@@ -86,7 +88,7 @@
  (animate_transition FALSE)
  (TRANSITION_COMPLETE_MSG {setup_panel games leave})}
 
-; The yellow fret turns GH2's song lists over to the next game's.
+; The yellow fret turns GH2's song lists over to the next game's, and says whose that is.
 (amend sel_song_panel
  (BUTTON_DOWN_MSG
   {if_else
@@ -96,6 +98,7 @@
     {synth play_sequence button_toggle}
     {game set_song_index 0}
     {$this refresh}
+    {helpbar set_display ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown))}
     1}
    kDataUnhandled}))
 (amend qp_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))

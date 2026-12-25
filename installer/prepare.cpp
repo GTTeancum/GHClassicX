@@ -582,6 +582,34 @@ namespace prepare
             s_venues.push_back(name);
         }
 
+        // A script's screens after the panels they name. A screen finds its
+        // panels as it is made, and one that is not there yet stops the game:
+        // the PC port gives a screen others once all are made (GH1's win
+        // screen the guitar display of the one for an unlocked guitar).
+        bool panelsFirst(dtb::Node &script)
+        {
+            const auto made = [](const dtb::Node &n)
+            { return n.type == dtb::kCommand && n.nodes.size() > 2u && n.nodes[0].text == "new" ? n.nodes[2].text : std::string(); };
+            bool moved = false;
+            for (size_t i = 0u; i < script.nodes.size(); ++i)
+            {
+                const dtb::Node *panels = made(script.nodes[i]).empty() ? nullptr : dtb::find(script.nodes[i], "panels");
+                std::set<std::string> named;
+                for (size_t n = 1u; panels && n < panels->nodes.size(); ++n)
+                    named.insert(panels->nodes[n].text);
+                size_t to = i;
+                for (size_t later = i + 1u; later < script.nodes.size() && !named.empty(); ++later)
+                    if (const std::string name = made(script.nodes[later]); !name.empty() && named.count(name) != 0u)
+                    {
+                        std::rotate(script.nodes.begin() + to, script.nodes.begin() + later, script.nodes.begin() + later + 1u);
+                        ++to;
+                        moved = true;
+                    }
+                i = to;
+            }
+            return moved;
+        }
+
         // A game as itself: `theirs`, less what GH2 has byte for byte. GH2's
         // lists as its disc has them stand in for those added to (`listed`).
         void addFront(std::map<std::string, library::File> &all, const std::string &game, std::map<std::string, library::File> theirs,
@@ -625,6 +653,13 @@ namespace prepare
                 config->nodes.push_back(addedList());
                 keep("config/gen/gh2.dtb", *config);
             }
+            std::vector<std::pair<std::string, dtb::Node>> ordered;
+            for (const auto &[name, file] : theirs)
+                if (name.rfind("ui/gen/", 0u) == 0u && name.ends_with(".dtb"))
+                    if (auto script = dtb::raw(whole(file)); script && panelsFirst(*script))
+                        ordered.emplace_back(name, std::move(*script));
+            for (const auto &[name, script] : ordered)
+                keep(name, script);
             const std::string locale = "ui/eng/gen/locale.dtb";
             const auto its = theirs.find(locale);
             auto words = its != theirs.end() ? dtb::raw(whole(its->second)) : std::optional(lists(locale));
@@ -636,6 +671,29 @@ namespace prepare
             for (const auto &[token, text] : library::added().text)
                 if (known.insert(token).second)
                     words->nodes.push_back(dtb::array({dtb::symbol(token), dtb::string(text)}));
+            // A guitar or finish nobody has written about says nothing, where
+            // the game would show the word's own name.
+            for (const char *path : {"config/gen/guitars.dtb", "config/gen/store.dtb"})
+            {
+                const auto it = theirs.find(path);
+                const auto list = it != theirs.end() ? dtb::raw(whole(it->second)) : std::nullopt;
+                std::vector<std::string> keys;
+                for (const char *shelf : {"guitar", "skin"})
+                    if (const dtb::Node *sold = list ? dtb::find(*list, shelf) : nullptr)
+                        for (const dtb::Node &n : sold->nodes)
+                            keys.push_back(keyOf(n));
+                for (const dtb::Node &guitar : list ? list->nodes : std::vector<dtb::Node>())
+                    if (const dtb::Node *skins = guitar.type == dtb::kArray ? dtb::find(guitar, "skins") : nullptr)
+                    {
+                        keys.push_back(keyOf(guitar));
+                        for (const dtb::Node &n : skins->nodes)
+                            keys.push_back(keyOf(n));
+                    }
+                for (const std::string &key : keys)
+                    for (const char *kind : {"_desc", "_shop_desc", "_locked_desc"})
+                        if (known.count(key) != 0u && known.insert(key + kind).second)
+                            words->nodes.push_back(dtb::array({dtb::symbol(key + kind), dtb::string("")}));
+            }
             keep(locale, *words);
             for (const library::File &file : listed)
                 if (theirs.count(file.name) == 0u && own.count(file.name) != 0u)
@@ -646,6 +704,8 @@ namespace prepare
             {
                 if (name.ends_with(".pss") || (name.rfind("songs/", 0u) == 0u && shared.count(name) != 0u))
                     continue;
+                if (name.rfind("char/og/guitars/", 0u) == 0u && shared.count(name) != 0u && own.count(name) != 0u)
+                    continue; // GH2's model as it was made over for all (installHiddenGuitars)
                 if (const auto ours = own.find(name); ours != own.end() && shared.count(name) == 0u && !file.make && ours->second.size == file.size &&
                                                       ours->second.unpacked == file.unpacked && whole(ours->second) == whole(file))
                 {
@@ -750,6 +810,7 @@ namespace prepare
             }
             installGuitarCopy();
             addLists(listed);
+            installHiddenGuitars(); // the two models of them that each game shares
             files = library::made();
             if (at[kGh1])
                 for (library::File &file : library::whenIn(*at[kGh1]))
@@ -780,6 +841,13 @@ namespace prepare
                 for (library::File &file : library::highway())
                     if (auto made = file.make())
                         theirs[file.name] = {file.name, made->size, 0u, made->read, {}};
+                // The Stratocaster has no place in its list either.
+                const auto guitars = theirs.find("config/gen/guitars.dtb");
+                auto list = guitars != theirs.end() ? dtb::raw(whole(guitars->second)) : std::nullopt;
+                if (!list || std::erase_if(list->nodes, [](const dtb::Node &n) { return keyOf(n) == gh1::kExtra.guitar; }) != 1u)
+                    throw Failure(L"Guitar Hero's guitars are not as expected.");
+                const auto fewer = ark::held(dtb::write(*list));
+                theirs["config/gen/guitars.dtb"] = {"config/gen/guitars.dtb", fewer.size, 0u, fewer.read, {}};
                 // The menus' music, streamed off its disc.
                 const auto settings = theirs.find("config/gen/synth.dtb"); // without it they have GH2's
                 auto synth = settings != theirs.end() ? dtb::raw(whole(settings->second)) : std::nullopt;

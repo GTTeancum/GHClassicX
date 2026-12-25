@@ -5,6 +5,7 @@
 // Guitar Hero did otherwise than GH2, wherever its venues or its own files are played (src/content, src/gh1 on the PC).
 #include "runtime.h"
 #include "functions.h"
+#include <math.h>
 #include <stdio.h>
 #define A0 ((u32)R.r[4])
 #define A1 ((u32)R.r[5])
@@ -320,9 +321,113 @@ void n_GetHighScore__C12SongProvideri(void) { // Guitar Hero shows a song not pl
     if (now() == GH1 && !U8((u32)R.r[2]) && (!U32(self + 48) || mode_is("multi_coop"))) ask(f_003147a8, NUMBER, 0, 0);
 }
 
+// The next of a panel's models that is another character's than the one at `start`: GH2 looks for it for ever. Rocks the
+// 80s sells one character, and Guitar Hero's two go by names no character has as an outfit's: the one it began with, then.
+void n_NextCharacter__12CharsysPaneliiR6Symbol(void) { // panel, start, step, the outfit found
+    enum { MODELS = 0x5c, MODELS_END = 0x60, MODEL = 0x1c };
+    const u32 self = A0, start = A1, step = A2, out = A3, models = U32(self + MODELS), n = (U32(self + MODELS_END) - models) / MODEL;
+    if (start >= n) { o_NextCharacter__12CharsysPaneliiR6Symbol(); return; }
+    const s32 sp = R.sp;
+    const u32 which = (u32)sp - 16, own = U32(models + start * MODEL); // where the outfit's place goes, asked for along with the character
+    R.sp = sp - 32;
+    const u32 character = ask(f_00114030, own, which, 0);
+    int other = 0;
+    for (u32 i = 0; i < n && !other; ++i) {
+        const u32 outfit = U32(models + i * MODEL);
+        other = ask(f_00114030, outfit, which, 0) != character && ask(f_00142bc0, self, outfit, 0);
+    }
+    R.sp = sp;
+    if (!other) { U32(out) = own; GIVE(start); return; }
+    R.r[4] = (s32)self; R.r[5] = (s32)start; R.r[6] = (s32)step; R.r[7] = (s32)out;
+    o_NextCharacter__12CharsysPaneliiR6Symbol();
+}
+
+// The line under a difficulty. GH2's has the songs beaten and the songs there are; Guitar Hero's the status before them.
+void n_GetStatusProgress__8Campaign10Difficulty(void) { // campaign, difficulty
+    const u32 self = A0, hard = A1, form = word("status_progress"), state = ask(f_0012e5e0, self, hard, 0);
+    const s32 beat = (s32)ask(f_00132f00, state, 0, 0);
+    const char *with = TEXT(form), *first = strchr(with, '%'); // no other shape is filled here
+    char kinds[8] = "";
+    for (const char* at = with; (at = strchr(at, '%')) && at[1]; at += 2) if (strlen(kinds) + 1 < sizeof kinds) kinds[strlen(kinds)] = at[1];
+    if (!beat || strcmp(kinds, "sii")) { R.r[4] = (s32)self; R.r[5] = (s32)hard; o_GetStatusProgress__8Campaign10Difficulty(); return; }
+    const s32 songs = (s32)ask(f_00133020, state, 0, 0);
+    const char* const status = TEXT(ask(f_002cbaf8, LOCALE, ask(f_00132760, state, 0, 0), 1));
+    char line[160];
+    snprintf(line, sizeof line, "%.*s%s", (int)(first - with), with, status);
+    const size_t had = strlen(line);
+    snprintf(line + had, sizeof line - had, first + 2, beat, songs); // "(%i OF %i SONGS)"
+    GIVE(symbol(line));
+}
+// A guitar in the shops from a difficulty's tour on, or any harder one's: the installer adds OR_HARDER to it.
+enum { OR_HARDER = 0x100, HARDEST = 3 };
+static void or_harder(void (*of)(void)) {
+    const u32 self = A0, asked = A1;
+    u32 hard = asked & ~(u32)OR_HARDER;
+    do { R.r[4] = (s32)self; R.r[5] = (s32)hard; of(); } while ((asked & OR_HARDER) && !(u32)R.r[2] && ++hard <= HARDEST);
+}
+void n_AllSongsPassed__C8Campaign10Difficulty(void) { or_harder(o_AllSongsPassed__C8Campaign10Difficulty); }
+void n_AllSongsFiveStars__C8Campaign10Difficulty(void) { or_harder(o_AllSongsFiveStars__C8Campaign10Difficulty); }
+
+// --- The pool of light under Guitar Hero's guitarist (src/content/floor_spot.cpp) ---
+// Its venues turn a light to where the guitarist stands, and lay a square of light on the floor there, drawn out along
+// the way the light falls. Their scripts name the three: {floor_spot <mesh> <light> <character>}, games.dta.
+static struct { u32 mesh, light, who; } pool; // what stands somewhere (RndTransformable) of each; none while mesh is 0
+enum { PLACE = 0x20, MESH_STANDS = 0x40, CHARACTER_STANDS = 0xe0 }; // its place in what holds it, three rows and a position
+struct Vec { float x, y, z; };
+static struct Vec cross(struct Vec a, struct Vec b) { return (struct Vec){a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+static struct Vec unit(struct Vec v) {
+    const float n = sqrtf(v.x * v.x + v.y * v.y + v.z * v.z);
+    return n > 0 ? (struct Vec){v.x / n, v.y / n, v.z / n} : v;
+}
+static struct Vec times(struct Vec v, float by) { return (struct Vec){v.x * by, v.y * by, v.z * by}; }
+static struct Vec position(u32 place) { return (struct Vec){F32(place + 48), F32(place + 52), F32(place + 56)}; }
+static void put(u32 at, struct Vec v) { F32(at) = v.x; F32(at + 4) = v.y; F32(at + 8) = v.z; }
+static void turn(struct Vec ahead, struct Vec rows[3]) { // y along it, x to its right, z up
+    rows[1] = unit(ahead);
+    rows[0] = unit(cross(rows[1], (struct Vec){0, 0, 1}));
+    rows[2] = cross(rows[0], rows[1]);
+}
+static void place(u32 what, const struct Vec rows[3], const struct Vec* at) {
+    for (int i = 0; i < 3; ++i) put(what + PLACE + i * 16, rows[i]);
+    if (at) put(what + PLACE + 48, *at);
+    ask(f_001dd748, what, 0, 0); // it has moved
+}
+static u32 object_named(u32 array, int i) { return ask(f_002b7f80, at(array, i), array, 0); }
+static u32 whole(u32 object) { return object ? object + (u32)(s32)S16(U32(object)) : 0; } // all of it, from the part a script holds
+static void pool_from(u32 message) {
+    const u32 mesh = whole(object_named(message, 3)), light = whole(object_named(message, 4)), who = whole(object_named(message, 5));
+    if (!mesh || !light || !who) { say("games: no pool of light, %x %x %x\n", mesh, light, who); return; }
+    pool.mesh = mesh + MESH_STANDS;
+    pool.light = light;
+    pool.who = who + CHARACTER_STANDS;
+    say("games: a pool of light under the guitarist\n");
+}
+void n_DrawShowing__8WorldDirQ211RndDrawable8DrawType(void) {
+    if (pool.mesh) {
+        const s64 self = R.r[4], how = R.r[5], more = R.r[6];
+        const struct Vec base = position(pool.who + PLACE), from = position(ask(f_003d8ea0, pool.light, 0, 0));
+        const struct Vec fall = {base.x - from.x, base.y - from.y, base.z - from.z};
+        struct Vec rows[3];
+        turn(fall, rows);
+        place(pool.light, rows, 0);
+        if (fall.z != 0) { // one level with the guitarist falls on no floor
+            const float drawn_out = sqrtf(fall.x * fall.x + fall.y * fall.y + fall.z * fall.z) / fabsf(fall.z);
+            turn((struct Vec){fall.x, fall.y, 0}, rows);
+            rows[0] = times(rows[0], 100);
+            rows[1] = times(rows[1], 100 * drawn_out);
+            const struct Vec at = {base.x + rows[1].x / 4, base.y + rows[1].y / 4, base.z + 1.5f};
+            place(pool.mesh, rows, &at);
+        }
+        R.r[4] = self; R.r[5] = how; R.r[6] = more;
+    }
+    o_DrawShowing__8WorldDirQ211RndDrawable8DrawType();
+}
+void n__$_8WorldDir(void) { pool.mesh = 0; o__$_8WorldDir(); }
+
 // --- Song lists beside GH2's own, in quickplay, practice and face-off ---
 enum { ROWS = 200, QUICK = 48, HEADERS = 56, LAST_ROW = 72, SONGS = 76, SCENE = 92 };
-static const char* const sets[] = {"gh2", "gh1", "gh80s", "gh2x"}; // as they come round; gh2x is the Xbox 360's
+static const char* const sets[] = {"gh2", "gh1", "gh80s", "dlc"}; // as they come round; one with nothing to list is passed over
+static const char* const set_names[] = {"GH2", "GH1", "GH80s", "DLC"}; // beside the yellow fret
 enum { SETS = sizeof sets / sizeof *sets };
 static int set_now;
 static u8 tier_of[ROWS];
@@ -332,11 +437,56 @@ static u32 set_of(int s) { // its list; practice needs the slower takes, which t
     return find(added("songs"), sets[s]);
 }
 static int next_set(void) { for (int i = 1; i < SETS; ++i) { const int s = (set_now + i) % SETS; if (!s || set_of(s)) return s; } return 0; }
+const char* games_next(void) { return set_names[next_set()]; }
 static void push(u32 list, u32 one, int size, void (*grow)(void)) { // to one of the game's lists
     const u32 end = U32(list + 4);
     if (end != U32(list + 12)) { memcpy(AT(end), AT(one), size); U32(list + 4) = end + size; return; }
     R.r[8] = R.r[9] = 1;
     ask(grow, list, end, one);
+}
+// The Xbox 360's songs are among GH2's own, each at the end of the tier it has on its disc, before the encore (which is
+// in the list as an empty row until it is earned). GH2 works the headings and gaps out from the list. Not in practice:
+// the 360 slows a song down itself, so they have no slower takes.
+static u32 listing; // the list being made or measured
+static u32 of_the_360(void) { return now() == GH2 && listing && U32(listing + QUICK) && !mode_is("practice") ? find(added("songs"), "gh2x") : 0; }
+void n_IsStoreSong__C12CampaignDataG6Symbol(void) { // its two bonus songs are under GH2's heading for those
+    const u32 song = A1;
+    o_IsStoreSong__C12CampaignDataG6Symbol();
+    const s64 sold = R.r[2];
+    const u32 set = (u32)sold ? 0 : of_the_360(), bonus = set ? find(set, "gh2x_store") : 0;
+    R.r[2] = sold;
+    for (int i = 1; i < count(bonus); ++i) if (value(bonus, i) == song) GIVE(1);
+}
+static int tier_for(u32 data, u32 song) { // where in GH2's list
+    static const char* const order[] = {"battle", "small1", "small2", "big", "theatre", "fest", "arena", "stone"};
+    enum { TIERS = sizeof order / sizeof *order };
+    if (ask(f_00131388, data, song, 0)) return TIERS;
+    const char* const venue = TEXT(ask(f_001312a0, data, song, 0));
+    for (int t = 0; t < TIERS; ++t) if (!strcmp(venue, order[t])) return t;
+    return TIERS;
+}
+void n_GetQuickplaySongs__C8CampaignRQ211stlpmtx_stdt6vector2ZP9DataArrayZQ211stlpmtx_stdt12StlNodeAlloc1ZP9DataArray(void) { // campaign, the list
+    const u32 data = A0 + 44, list = A1;
+    static u32 song;
+    o_GetQuickplaySongs__C8CampaignRQ211stlpmtx_stdt6vector2ZP9DataArrayZQ211stlpmtx_stdt12StlNodeAlloc1ZP9DataArray();
+    const u32 set = of_the_360();
+    for (int t = 1; t < count(set); ++t)
+        for (int i = 1; i < count(value(set, t)); ++i) {
+            const u32 name = value(value(set, t), i);
+            if (!(song = ask(f_00118318, listing, name, 0))) continue;
+            const int tier = tier_for(data, name);
+            push(list, (u32)&song, 4, f_003177e0);
+            const u32 last = U32(list + 4) - 4;
+            u32 to = last;
+            while (to > U32(list)) {
+                const u32 before = value(U32(to - 4), 0);
+                const int its = tier_for(data, before);
+                if (its < tier || (its == tier && !ask(f_0012d7a8, data - 44, before, 0))) break;
+                U32(to) = U32(to - 4);
+                to -= 4;
+            }
+            U32(to) = song;
+        }
 }
 void n_InitData__12SongProviderP6RndDir(void) {
     const u32 self = A0, scene = A1;
@@ -344,7 +494,7 @@ void n_InitData__12SongProviderP6RndDir(void) {
     static u32 song;
     rows = 0;
     u32 set = U32(self + QUICK) ? set_of(set_now) : 0;
-    if (!set) { R.r[4] = (s32)self; R.r[5] = (s32)scene; o_InitData__12SongProviderP6RndDir(); return; }
+    if (!set) { if (U32(self + QUICK)) set_now = 0; listing = self; R.r[4] = (s32)self; R.r[5] = (s32)scene; o_InitData__12SongProviderP6RndDir(); listing = 0; return; }
     U32(self + SCENE) = scene;
     U32(self + SONGS + 4) = U32(self + SONGS);
     U32(self + HEADERS + 4) = U32(self + HEADERS);
@@ -363,7 +513,7 @@ void n_InitData__12SongProviderP6RndDir(void) {
 }
 void n_IsActive__C12SongProvideri(void) { if (rows) GIVE(A1 < (u32)rows); else o_IsActive__C12SongProvideri(); }
 void n_GapSize__C12SongProvideri(void) {
-    if (!rows) { o_GapSize__C12SongProvideri(); return; }
+    if (!rows) { listing = A0; o_GapSize__C12SongProvideri(); listing = 0; return; }
     R.f[0] = A1 + 1 < (u32)rows && tier_of[A1] != tier_of[A1 + 1] ? 40 : 0;
 }
 void n_GetVenueForSong__C12CampaignDataG6Symbol(void) { // of a song no career here has: its own game's for it
@@ -396,7 +546,6 @@ static const char menus[] =
 ;
 static u32 onward, pick_screen; // the screen a career begins on; ours, to pick whose
 static int going; // to which game
-static u32 object_named(u32 array, int i) { return ask(f_002b7f80, at(array, i), array, 0); }
 // (amend <object> (<handler> ...) ...): each takes the place of the object's own of that name, or joins them. What it
 // had stays the game's: the object gets a list of its own with the same things in it.
 static void amend(u32 edit) {
@@ -454,7 +603,7 @@ s32 game_screen(const char* from, const char* to, u32 screen) {
     return (s32)pick_screen;
 }
 // {setup_panel games ...}, asked by the menus
-int game_answer(u32 what, u32 which, u32* value_out, u32* type_out) {
+int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out) {
     *type_out = INTEGER;
     if (is(what, "now")) { *value_out = symbol(game[now()].name); *type_out = SYMBOL; }
     else if (is(what, "has")) { *value_out = 0; for (int g = 0; g < GAMES; ++g) if (is(which, game[g].name)) *value_out = there(g); }
@@ -468,6 +617,7 @@ int game_answer(u32 what, u32 which, u32* value_out, u32* type_out) {
         say("games: over to %s\n", game[going].title);
         if (save_checked("game", &chosen, sizeof chosen)) machine_again();
         *value_out = 0;
-    } else return 0;
+    } else if (is(what, "spot")) { pool_from(message); *value_out = 0; }
+    else return 0;
     return 1;
 }

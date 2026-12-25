@@ -259,7 +259,7 @@ void n_Handle__8LagPanelP9DataArrayb(void) { // answer, panel, message
     if (games) {
         struct Value answer = {0, INTEGER};
         const struct Value which = argument(message, 3); // the word in front of it is never one to work out
-        if (!game_answer(U32(U32(message) + 16), which.type == SYMBOL ? which.value : 0, &answer.value, &answer.type)) say("games: asked for what is not known\n");
+        if (!game_answer(U32(U32(message) + 16), which.type == SYMBOL ? which.value : 0, message, &answer.value, &answer.type)) say("games: asked for what is not known\n");
         R.sp = sp;
         U32(to) = answer.value;
         U32(to + 4) = answer.type;
@@ -382,7 +382,6 @@ static const char* const words[][2] = {
     {"pre_delete_confirm_ps2", "Before deleting a band, your current progress must be saved to the Xbox hard disk.  Any existing Guitar Hero II data may be overwritten."},
     {"save_error_ps2", "SAVE ERROR: Data was not saved successfully to the Xbox hard disk. Retry or Continue without saving?"},
     {"save_saving_ps2", "Saving Guitar Hero II data to the Xbox hard disk. Please don't turn off your Xbox console."},
-    {"ghc_more_songs", "MORE GAMES"}, // games.dta
 };
 // The words, with the name of the game that is played. They are kept, as the game's own are.
 static const char* spoken(unsigned i) {
@@ -406,6 +405,7 @@ static const char* spoken(unsigned i) {
 void n_Localize__C6LocaleG6Symbolb(void) { // this, word
 #ifndef PS2_HOST // where the program's own text has an address the game can read
     const char* word = A1 ? (const char*)AT(A1) : "";
+    if (!strcmp(word, "ghc_more_songs")) { GIVE((u32)games_next()); return; } // games.dta
     const u32 n = (u32)strlen(word);
     if ((n > 4 && !strcmp(word + n - 4, "_ps2")) || !strncmp(word, "mc_title", 8) || !strncmp(word, "ghc_", 4))
         for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)

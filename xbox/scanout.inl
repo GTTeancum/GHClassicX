@@ -5,7 +5,7 @@
 
 static volatile uint32_t ghx_tags[3];
 static volatile uint64_t ghx_done[3];
-static volatile uint32_t ghx_head, ghx_tail, ghx_overflow, ghx_enabled;
+static volatile uint32_t ghx_head, ghx_tail, ghx_enabled;
 static volatile uint32_t ghx_before, ghx_selected, ghx_interrupt;
 static volatile uint64_t ghx_tick;
 static uint32_t ghx_wraps;
@@ -69,10 +69,11 @@ static int ghx_observe(int next)
     const int swap = selected && pb_BackBufferbReady[next] &&
                      pb_BackBufferIndex[next] == selected - 1;
     if (ghx_enabled) {
-        if (ghx_head - ghx_tail == 256) {
-            ghx_overflow = 1;
-        } else {
-            volatile GhxBlank* b = &ghx_events[ghx_head & 255];
+        // Nobody has looked for four seconds: of more refreshes only those that
+        // show another picture are told, in the place of the last one.
+        const int full = ghx_head - ghx_tail == 256;
+        if (swap || !full) {
+            volatile GhxBlank* b = &ghx_events[(ghx_head - full) & 255];
             b->tick = ghx_interrupt ? ghx_tick : KeQueryPerformanceCounter();
             b->blank = pb_vbl_counter;
             b->before = ghx_interrupt ? ghx_before : after;
@@ -80,7 +81,7 @@ static int ghx_observe(int next)
             b->selected = swap ? pb_FBAddr[selected - 1] & 0x03ffffff : 0;
             b->frame = swap ? ghx_tags[selected - 1] : 0;
             b->completed = swap ? ghx_done[selected - 1] : 0;
-            ++ghx_head;
+            if (!full) ++ghx_head;
         }
         KeSetEvent(&ghx_blanked, 0, FALSE);
     }
@@ -98,7 +99,7 @@ void ghx_begin_scanout(GhxBuffers* buffers)
     buffers->colorBytes = pb_FBSize;
     buffers->colorFormat = pb_ColorFmt;
     buffers->depthFormat = pb_DepthFmt;
-    ghx_head = ghx_tail = ghx_overflow = 0;
+    ghx_head = ghx_tail = 0;
     ghx_enabled = 1;
     ghx_lazy = 1;
     KfLowerIrql(level);
@@ -111,7 +112,6 @@ uint32_t ghx_missed_count(void) { return ghx_missed; }
 
 int ghx_next_blank(GhxBlank* out)
 {
-    if (ghx_overflow) return -1;
     if (ghx_head == ghx_tail) return 0;
     *out = ghx_events[ghx_tail & 255];
     ++ghx_tail;
