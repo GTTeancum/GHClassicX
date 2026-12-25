@@ -162,6 +162,21 @@ void n_Handle__8LagPanelP9DataArrayb(void) { // answer, panel, message
         if (at < 0) at += .733f;
         answer.value = ps2_bits(at);
         answer.type = FLOAT;
+    } else if (is(what, "reading")) { // for the log: how late each strum was
+        const struct Value hits = argument(message, 3), beats = argument(message, 4);
+        if (hits.type == ARRAY && beats.type == ARRAY) {
+            say("setup: %d beats, strums late by", S16(beats.value + 8));
+            for (int i = 0; i < S16(hits.value + 8); ++i) {
+                const float hit = F32(U32(hits.value) + i * 8);
+                float best = 9;
+                for (int k = 0; k < S16(beats.value + 8); ++k) {
+                    const float d = hit - F32(U32(beats.value) + k * 8);
+                    if (d * d < best * best) best = d;
+                }
+                say(" %d", (int)(best * 1000));
+            }
+            say("\n");
+        }
     } else if (is(what, "keep")) {
         late.asked = 1;
         if (memcmp(kept, &late, sizeof kept)) {

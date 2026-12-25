@@ -3,6 +3,7 @@
 #include "runtime.h"
 #include <usbh_lib.h>
 #include <hub.h>
+#include <ohci.h>
 #include <xid_driver.h>
 #include <windows.h>
 #include <xboxkrnl/xboxkrnl.h>
@@ -16,7 +17,8 @@ static struct Pad {
     xid_gamepad_in now;
     volatile u32 pressed, down; // since last read, and at the last report
     volatile u32 reports;
-    int guitar, resting;
+    UTR_T* volatile stopped; // a reading that went wrong and has to be asked for again
+    int guitar, resting, leaving;
 } pads[PADS];
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
@@ -53,7 +55,8 @@ static u32 held(const struct Pad* p) {
 static void arrived(UTR_T* utr) { // in the interrupt
     xid_dev_t* const d = utr->context;
     struct Pad* const p = d ? d->user_data : 0;
-    if (utr->status < 0 || !p) return;
+    if (!p) return;
+    if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) p->stopped = utr; return; }
     if (utr->xfer_len >= sizeof p->now) {
         memcpy(&p->now, utr->buff, sizeof p->now);
         ++p->reports;
@@ -63,7 +66,7 @@ static void arrived(UTR_T* utr) { // in the interrupt
     }
     utr->xfer_len = 0;
     utr->bIsTransferDone = 0;
-    usbh_int_xfer(utr);
+    if (usbh_int_xfer(utr) != USBH_OK) p->stopped = utr;
 }
 static int socket_of(xid_dev_t* d) {
     static const int at[5] = {0, 2, 3, 0, 1}; // the hub's numbers are not the console's
@@ -95,12 +98,37 @@ static void went(xid_dev_t* d, int unused) {
     d->user_data = 0;
     if (p) { say("pads: the one in socket %d is gone\n", p->socket + 1); p->device = 0; }
 }
+// One bad reading stops the line to a controller until somebody lets it go on.
+static void again(struct Pad* p) {
+    UTR_T* const utr = p->stopped;
+    ED_T* const line = utr->ep ? utr->ep->hw_pipe : 0;
+    say("pads: socket %d, a reading went wrong (%d), once more\n", p->socket + 1, (int)utr->status);
+    p->stopped = 0;
+    if (line) *(volatile uint32_t*)&line->HeadP &= ~ED_HEADP_HALT;
+    utr->xfer_len = 0;
+    utr->bIsTransferDone = 0;
+    if (usbh_int_xfer(utr) != USBH_OK) p->stopped = utr;
+}
+// Both triggers, Back and black: to the dashboard, as in Perfect Dark X. Held a moment, since three of them are frets.
+void machine_go_home(void);
+static void leave(struct Pad* p) {
+    const xid_gamepad_in* g = &p->now;
+    const int all = g->l > 100 && g->r > 100 && g->black > 32 && (g->dButtons & 0x20);
+    p->leaving = all ? p->leaving + 1 : 0;
+    if (p->leaving == 7) machine_go_home();
+}
 static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking one what it is takes a while
     (void)unused;
     usbh_core_init();
     usbh_xid_init();
     usbh_install_xid_conn_callback(came, went);
-    for (;; Sleep(100)) usbh_pooling_hubs();
+    for (;; Sleep(100)) {
+        usbh_pooling_hubs(); // one pulled out is gone after this
+        for (int i = 0; i < PADS; ++i) if (pads[i].device) {
+            if (pads[i].stopped) again(&pads[i]);
+            leave(&pads[i]);
+        }
+    }
 }
 void pads_start(void) {
     const HANDLE t = CreateThread(0, 16 << 10, pads_thread, 0, 0, 0);

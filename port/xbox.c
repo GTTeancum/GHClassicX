@@ -298,6 +298,7 @@ static const unsigned char save_picture[] = {
 #include "icon.h"
 };
 static int ready_to_save; // 1 yes, -1 no
+static volatile int saving;
 static int put_file(const char* path, const void* const* parts, const unsigned* sizes, int n) {
     const HANDLE h = CreateFileA(path, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
     if (h == INVALID_HANDLE_VALUE) return 0;
@@ -336,9 +337,9 @@ int machine_save_ready(void) {
     if (new || GetFileAttributesA(SAVE_PLACE "\\SaveMeta.xbx") == INVALID_FILE_ATTRIBUTES) {
         const void* const parts[] = {save_picture};
         const unsigned sizes[] = {sizeof save_picture};
-        put_words(SAVE_FOLDER "\\TitleMeta.xbx", "TitleName=Guitar Hero Classic X\r\n");
+        put_words(SAVE_FOLDER "\\TitleMeta.xbx", "TitleName=Guitar Hero Classic\r\n");
         if (sizeof save_picture > 1) put_file(SAVE_FOLDER "\\TitleImage.xbx", parts, sizes, 1);
-        put_words(SAVE_PLACE "\\SaveMeta.xbx", "Name=Guitar Hero Classic X\r\n");
+        put_words(SAVE_PLACE "\\SaveMeta.xbx", "Name=Guitar Hero Classic\r\n");
     }
     ready_to_save = 1;
     return 1;
@@ -361,7 +362,7 @@ int machine_saved(const char* name, int older, void* head, unsigned head_size, v
     machine_close(f);
     return n < 0 ? 0 : size > head_size + (u64)rest_size && rest_size ? 0 : n;
 }
-int machine_save(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) {
+static int save_all(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) {
     char new[80], now[80], old[80];
     if (!machine_save_ready()) return 0;
     save_path(new, sizeof new, name, "new");
@@ -376,6 +377,31 @@ int machine_save(const char* name, const void* head, unsigned head_size, const v
         if (!MoveFileA(now, old)) return 0;
     }
     return MoveFileA(new, now) != 0;
+}
+int machine_save(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) {
+    saving = 1;
+    const int fine = save_all(name, head, head_size, rest, rest_size);
+    saving = 0;
+    return fine;
+}
+// Back to the dashboard, asked for on a controller. A save is finished first, and the graphics chip its picture.
+void machine_go_home(void) {
+    extern volatile u32 gpu_hold;
+    say("leaving for the dashboard\n");
+    for (int i = 0; saving && i < 500; ++i) Sleep(10);
+    gpu_hold = 1;
+    for (int i = 0; gpu_hold != 2 && i < 100; ++i) Sleep(10);
+    const int still = gpu_hold == 2;
+    XAudioPause();
+    Sleep(50); // the log's last line
+    if (!LaunchDataPage) LaunchDataPage = MmAllocateContiguousMemory(4096);
+    if (!LaunchDataPage || !still) HalReturnToFirmware(HalRebootRoutine);
+    MmPersistContiguousMemory(LaunchDataPage, 4096, TRUE);
+    memset((void*)LaunchDataPage, 0, 4096);
+    LaunchDataPage->Header.dwLaunchDataType = LDT_LAUNCH_DASHBOARD;
+    LaunchDataPage->Header.dwTitleId = CURRENT_XBE_HEADER->CertificateHeader->TitleID;
+    __asm__ volatile("sfence\n wbinvd" : : : "memory"); // it has to be in memory itself before the restart
+    HalReturnToFirmware(HalQuickRebootRoutine);
 }
 
 // --- Switching between GH2's threads: one native stack each ---
@@ -556,7 +582,6 @@ int main(void) {
     journal = CreateFileA(LOG_FILE, GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, FILE_FLAG_WRITE_THROUGH, 0);
     if (journal == INVALID_HANDLE_VALUE) journal = 0;
     say("television: 480%c, %s; settings %08x\n", progressive ? 'p' : 'i', machine_wide() ? "16:9" : "4:3", (unsigned)XVideoGetEncoderSettings());
-    debugPrint("Starting Guitar Hero II\n");
     memory_left("program loaded");
     find_big_pages();
     // What is large and soon given back, such as a picture being rearranged, comes from the system and goes

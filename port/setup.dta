@@ -136,7 +136,9 @@
  (BUTTON_DOWN_MSG
   {cond
    ({$this measuring}
-    {if {'||' {== $button kPad_DDown} {== $button kPad_DUp} {&& {== $button kPad_X} {$this latency gamepad}}} {push_back [hits] {taskmgr ui_seconds}}})
+    {if {'||' {== $button kPad_DDown} {== $button kPad_DUp} 
+      {&& {$this latency gamepad} ; every fret is its own strum there
+       {'||' {== $button kPad_L2} {== $button kPad_L1} {== $button kPad_R1} {== $button kPad_R2} {== $button kPad_X}}}} {push_back [hits] {taskmgr ui_seconds}}})
    ({&& {'||' {== [state] browse} {== [state] results}} {== $button kPad_X} {< {'-' {taskmgr ui_seconds} [ended]} 1.2}} {set [ended] {taskmgr ui_seconds}})
    ({== [state] results}
     {cond ({== $button kPad_X} {$this go_on}) ({&& {== $button kPad_Tri} {! {$this first_time}}} {$this turn_down}) (TRUE 0)}
@@ -178,9 +180,11 @@
     {set [beat] {'+' [beat] 1}}
     {$task loop})})
  (finish_measuring
+  {$this latency reading [hits] [seconds]}
   {do
    ($late {$this calculate_lag 50 7 [hits] [seconds]})
-   ($good {&& {> $late -100} {< $late 250}})
+   ; People run ahead of a steady click, which then counts as no lateness at all.
+   ($good {&& {> $late {if_else {== [state] sound} -250 -100}} {< $late 250}})
    {cond
     ({! $good} {set [result] [state]} {$this done_measuring})
     ({== [state] picture} {set [seen] $late} {$this start_measuring sound})

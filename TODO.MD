@@ -23,3 +23,4 @@
 14. PS2 wording to Xbox: everywhere the game talks about the PS2 ("memory card (8MB)", "MEMORY CARD slot 1", DualShock and its button names), in text or in artwork, say the Xbox equivalent. Done as overrides on top, like item 10, so GH2's own files stay untouched. The save messages go with item 12. The save messages are done; the rest is not.
 15. Movies: the intro and the two in the store's videos are skipped, the port cannot play them yet.
 16. Guitars and gamepads (`port/pads.c`): the Xbox finds the one plugged in; its buttons, and telling a guitar from a gamepad, have not been tried by a person yet.
+17. In-game reset, as in Perfect Dark X: both triggers, Back and black held for most of a second go to the dashboard (`port/pads.c`). Seen on the Xbox on 2026-12-24 with made-up presses. Still to do: a real controller, and what a guitar should press, having no triggers.
