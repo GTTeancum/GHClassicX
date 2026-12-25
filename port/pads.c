@@ -25,7 +25,7 @@ static struct Pad {
     // wireless: its two lines, what it said it is, and what is still to be told to it
     UTR_T *in, *out;
     volatile int here, kind, ask, light, answered, shown;
-    int told, told_kind;
+    int told, told_kind, settled;
 } pads[PADS];
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
@@ -123,7 +123,7 @@ static void wireless_arrived(UTR_T* utr) { // in the interrupt
         for (u32 i = 0; i < most; ++i) hex[2 * i] = "0123456789abcdef"[d[i] >> 4], hex[2 * i + 1] = "0123456789abcdef"[d[i] & 15];
         hex[2 * most] = 0;
         ++p->shown;
-        usb_says("receiver line %d: %s\n", (int)(p - pads) - WIRED + 1, hex);
+        usb_says("receiver line %d at %u ms: %s\n", (int)(p - pads) - WIRED + 1, (unsigned)GetTickCount(), hex);
     }
     if (n >= 2 && (d[0] & 8)) {
         p->here = (d[1] & 0x80) != 0;
@@ -213,6 +213,13 @@ static void wireless_went(IFACE_T* iface) {
 static UDEV_DRV_T wireless = {wireless_came, wireless_went, 0, 0};
 static void wireless_look(struct Pad* p) { // ten times a second
     static const u8 who_is_there[] = {8, 0, 0x0f, 0xc0};
+    if (!p->settled) { // the toolkit lets it wake the console, which nobody else does while it is in use: taken back, once
+        IFACE_T* const line = p->device;
+        u32 n = 0;
+        p->settled = 1;
+        if (!line->if_num) say("pads: the receiver is up at %u ms, takes %d mA (%d)\n", (unsigned)GetTickCount(), ((DESC_CONF_T*)line->udev->cfd_buff)->MaxPower * 2,
+            (int)usbh_ctrl_xfer(line->udev, REQ_TYPE_OUT | REQ_TYPE_STD_DEV | REQ_TYPE_TO_DEV, USB_REQ_CLEAR_FEATURE, 1, 0, 0, 0, &n, 300));
+    }
     if (p->here != p->told) {
         p->told = p->here;
         p->socket = -1;
