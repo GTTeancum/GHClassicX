@@ -159,7 +159,7 @@ static u32 robot_buttons(void) {
 // A player's own guitar or gamepad counts from its first press; the tests' buttons take over when they come.
 static int tested;
 static struct { int kind; u32 buttons; u8 sticks[4]; } pad[2];
-int playing_with_gamepad(void) { return pad[0].kind == 1; }
+int playing_with_gamepad(void) { return (pad[0].kind ? pad[0].kind : pad[1].kind) == 1; } // whoever is there
 int playing_by_itself(void) { return remote.robot != 0; }
 static void look(u32 port) {
     pad[port].kind = machine_pad((int)port, &pad[port].buttons, pad[port].sticks);
@@ -167,7 +167,8 @@ static void look(u32 port) {
     else if (pad[port].kind && pad[port].buttons) tested = 0;
     if (tested) pad[port].kind = 0;
 }
-#define THERE (PORT == 0 || (PORT == 1 && (remote.second || pad[1].kind)))
+// Asked before the game reads the second port, which it only does once told that something is there.
+#define THERE (PORT == 0 || (PORT == 1 && (remote.second || pad[1].kind || (!remote.robot && machine_pad_there(1)))))
 ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)
 ANSWER(scePadEnterPressMode, 0) ANSWER(scePadSetActAlign, 0) ANSWER(scePadSetActDirect, 0)
 ANSWER(scePadGetState, THERE ? 6 : 0)

@@ -306,11 +306,14 @@ void pads_start(void) {
     if (!t) { say("pads: no thread\n"); return; }
     SetThreadPriority(t, THREAD_PRIORITY_HIGHEST);
 }
+static struct Pad* pad_of(int player) { // the first two sockets are the players'; the others serve one whose own is empty
+    for (int s = player; s < 4; s += 2)
+        for (int i = 0; i < PADS; ++i) if (pads[i].device && pads[i].reports && pads[i].socket == s) return &pads[i];
+    return 0;
+}
+int machine_pad_there(int player) { return pad_of(player) != 0; }
 int machine_pad(int player, u32* buttons, u8 sticks[4]) {
-    struct Pad* p = 0;
-    // The first two sockets are the players'. One in the others serves a player whose own is empty.
-    for (int i = 0; i < PADS; ++i) if (pads[i].device && pads[i].reports && pads[i].socket == player) p = &pads[i];
-    for (int i = 0; i < PADS && !p; ++i) if (pads[i].device && pads[i].reports && pads[i].socket == player + 2) p = &pads[i];
+    struct Pad* const p = pad_of(player);
     if (!p) return 0;
     const xid_gamepad_in g = p->now;
     if (p->kind) goto known; // it said so itself
