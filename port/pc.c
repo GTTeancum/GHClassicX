@@ -192,4 +192,5 @@ u32 machine_save_room(void) { return 0; }
 int machine_saved(const char* name, int older, void* head, unsigned head_size, void* rest, unsigned rest_size) { return -1; }
 int machine_save(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) { return 0; }
 int machine_pad(int player, u32* buttons, u8 sticks[4]) { return 0; }
-int machine_pad_there(int player) { return 0; }
+int machine_pad_there(int player) { return !player; }
+void machine_players(int two) {}

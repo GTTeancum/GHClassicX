@@ -15,7 +15,7 @@ enum { L2 = 1, R2 = 2, L1 = 4, R1 = 8, TRIANGLE = 0x10, CIRCLE = 0x20, CROSS = 0
        PAD_UP = 0x1000, PAD_RIGHT = 0x2000, PAD_DOWN = 0x4000, PAD_LEFT = 0x8000, WIRED = CONFIG_XID_MAX_DEV, CABLED = WIRED + 4, PADS = CABLED + 4 }; // after the Xbox's own, a 360 receiver's four lines, then 360 ones on a cable
 static struct Pad {
     void* volatile device; // the toolkit's, for one of the Xbox's own; for a 360's, its line
-    int socket; // 0..3, as numbered on the console
+    int socket; // 0..3, as numbered on the console; a wireless one's is the player it is or would be
     xid_gamepad_in now;
     volatile u32 pressed, down; // since last read, and at the last report
     volatile u32 reports;
@@ -67,8 +67,62 @@ static void took(struct Pad* p) {
     ++p->reports;
     if (!p->guitar && leaves(&p->now)) p->leaving = 1; // a guitar's triggers are its pickup switch, or how it is held
     const u32 b = held(p);
-    p->pressed |= b & ~p->down;
+    if (p->reports > 1) p->pressed |= b & ~p->down; // what is held as it comes was not pressed: some rest that way
     p->down = b;
+}
+// --- Who plays ---
+// The first one that somebody presses is player 1's, and the game hears no other. Where two play, a second may join: the
+// only other one there, or else the first that is pressed. One that drops out has its place back as soon as it returns;
+// until then anybody else may take it with a press. The game itself pauses a song while a player's is missing.
+static struct Pad* volatile owner[2];
+static int gone[2];
+static u32 ids[PADS], had[2]; // which one it is, to know it again
+static int usable(const struct Pad* p) { return p->device && p->reports; }
+static int others(void) { // how many are there that nobody plays with
+    int n = 0;
+    for (int i = 0; i < PADS; ++i) n += usable(&pads[i]) && &pads[i] != owner[0] && &pads[i] != owner[1];
+    return n;
+}
+static void guess(struct Pad* p) { // one that does not say what it is
+    const xid_gamepad_in g = p->now;
+    const int still = abs(g.leftStickX) < 600 && abs(g.leftStickY) < 600 && !g.l && !g.r;
+    if (!p->guitar) {
+        p->resting = still && g.rightStickX < -32000 ? p->resting + 1 : 0;
+        if (p->resting > 30) { p->guitar = 1; say("pads: socket %d is a guitar\n", p->socket + 1); }
+    } else if (!still && (abs(g.leftStickX) > 16000 || g.l > 128 || g.r > 128)) { p->guitar = p->resting = 0; say("pads: socket %d is a gamepad\n", p->socket + 1); }
+}
+void machine_players(int two) { // once a picture, before the game reads them
+    for (int i = 0; i < PADS; ++i) if (usable(&pads[i]) && !pads[i].kind) guess(&pads[i]);
+    for (int n = 0; n < 2; ++n) if (owner[n] && !usable(owner[n])) {
+        owner[n] = 0;
+        gone[n] = 1;
+        say("pads: player %d's dropped out\n", n + 1);
+    }
+    if (!two) { owner[1] = 0; gone[1] = 0; }
+    for (int n = 0; n < 1 + !!two; ++n) {
+        const int only = n && !gone[n] && owner[0] && others() == 1;
+        for (int back = 1; back >= 0; --back) for (int i = 0; i < PADS && !owner[n]; ++i) {
+            struct Pad* const p = &pads[i];
+            if (!usable(p) || p == owner[!n] || !(back ? gone[n] && ids[i] == had[n] : only || p->pressed)) continue;
+            owner[n] = p;
+            gone[n] = 0;
+            had[n] = ids[i];
+            say("pads: player %d has the %s %d%s\n", n + 1, i < WIRED ? "one in socket" : i < CABLED ? "wireless one on line" : "360 one in socket",
+                i < WIRED || i >= CABLED ? p->socket + 1 : i - WIRED + 1, back ? ", back again" : "");
+        }
+    }
+    for (int i = 0; i < PADS; ++i) if (&pads[i] != owner[0] && &pads[i] != owner[1]) pads[i].pressed = 0;
+}
+static int number_of(const struct Pad* p) { // the light it shows: its player's, or whose it would be
+    const struct Pad *const one = owner[0], *const other = owner[1];
+    if (p == one) return 0;
+    if (p == other) return 1;
+    int n = 0;
+    for (const struct Pad* q = pads;; ++q) {
+        while ((n == 0 && one) || (n == 1 && other)) ++n;
+        if (q >= p) return n & 3;
+        if (usable(q) && q != one && q != other) ++n;
+    }
 }
 static void arrived(UTR_T* utr) { // in the interrupt
     xid_dev_t* const d = utr->context;
@@ -100,6 +154,7 @@ static void came(xid_dev_t* d, int unused) {
         struct Pad* const p = &pads[i];
         memset(p, 0, sizeof *p);
         p->socket = socket_of(d->iface->udev);
+        ids[i] = 0x100 + p->socket;
         p->device = d;
         d->user_data = p;
         const int answer = usbh_xid_read(d, 0, arrived);
@@ -161,10 +216,11 @@ static void wireless_arrived(UTR_T* utr) { // in the interrupt
         // Some receivers never announce one and go on saying nobody is there while it plays.
         p->here = (d[1] & 0x80) != 0 || (was && !p->linked && GetTickCount() - p->last < 6000);
         if (p->here) p->light |= !was;
-        else { p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; p->linked = 0; }
+        else { ids[p - pads] = 0x300 + (p - pads); p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; p->linked = 0; }
     } else if (n >= 26 && !d[0] && d[1] == 0x0f && d[3] == 0xf0) {
         p->kind = d[25] & 0x7f;
         p->guitar = is_guitar(p->kind);
+        memcpy(&ids[p - pads], d + 10, 4); // a number of its own
     } else if (n >= 18 && !d[0] && d[1] == 1 && !d[4]) {
         if (!p->here) p->here = p->light = 1;
         pad_said(p, d + 4);
@@ -183,9 +239,9 @@ static void wireless_tell(struct Pad* p, const u8* what, unsigned n) {
     p->out->bIsTransferDone = 0;
     if (usbh_int_xfer(p->out) != USBH_OK) p->out->bIsTransferDone = 1;
 }
-static void wireless_say(struct Pad* p, const u8 what[4]) { // in its turn, after the one before has gone out
+static void wireless_say(struct Pad* p, const u8* what, unsigned n) { // in its turn, after the one before has gone out
     for (int i = 0; i < 10 && p->device && !p->out->bIsTransferDone; ++i) Sleep(5);
-    if (p->device) wireless_tell(p, what, 4);
+    if (p->device) wireless_tell(p, what, n);
 }
 static void wireless_free(struct Pad* p) {
     UTR_T* const both[2] = {p->in, p->out};
@@ -226,6 +282,7 @@ static int wireless_came(IFACE_T* iface) { // or one on a cable
     if (p->out) p->out->buff = usbh_alloc_mem(32);
     if (!p->in || !p->out || !p->in->buff || !p->out->buff) { wireless_free(p); return USBH_ERR_MEMORY_OUT; }
     p->in->context = p->out->context = p;
+    ids[p - pads] = 0x300 + (p - pads); // until it says a better one
     p->in->ep = in;
     p->out->ep = out;
     p->in->data_len = in->wMaxPacketSize;
@@ -235,6 +292,7 @@ static int wireless_came(IFACE_T* iface) { // or one on a cable
     iface->context = p;
     if (cable) {
         p->socket = socket_of(iface->udev);
+        ids[p - pads] = 0x200 + p->socket;
         p->kind = kind_of(iface);
         p->guitar = is_guitar(p->kind);
         p->here = 1;
@@ -254,6 +312,12 @@ static void wireless_went(IFACE_T* iface) {
 }
 static void cabled_look(struct Pad* p) { // ten times a second
     IFACE_T* const line = p->device;
+    const int n = number_of(p) + 1;
+    if (p->light != n) {
+        const u8 light[3] = {1, 3, (u8)(5 + n)};
+        p->light = n;
+        wireless_say(p, light, 3);
+    }
     if (p->settled) return;
     p->settled = 1;
     say("pads: a 360 one on a cable, of kind %d%s, in socket %d\n", p->kind, p->guitar ? ", a guitar" : "", p->socket + 1);
@@ -264,8 +328,6 @@ static void cabled_look(struct Pad* p) { // ten times a second
         usbh_ctrl_xfer(line->udev, 0xc1, 1, 0x100, 0, 20, answer, &got, 25);
         usbh_free_mem(answer, 32);
     }
-    const u8 light[3] = {1, 3, (u8)(6 + (p->socket & 3))};
-    wireless_tell(p, light, 3);
 }
 static UDEV_DRV_T wireless = {wireless_came, wireless_went, 0, 0};
 static void wireless_look(struct Pad* p) { // ten times a second
@@ -277,23 +339,19 @@ static void wireless_look(struct Pad* p) { // ten times a second
     }
     if (p->here != p->told) {
         p->told = p->here;
-        p->socket = -1;
-        if (p->here) for (int s = 0, taken; s < 4 && p->socket < 0; ++s) { // the first player without one
-            taken = 0;
-            for (int i = 0; i < PADS; ++i) taken |= &pads[i] != p && pads[i].device && pads[i].socket == s;
-            if (!taken) p->socket = s;
-        }
-        say("pads: a wireless one has %s line %d at %u ms, player %d\n", p->here ? "joined" : "left", (int)(p - pads) - WIRED + 1, (unsigned)GetTickCount(), p->socket + 1);
+        p->socket = number_of(p);
+        say("pads: a wireless one has %s line %d at %u ms\n", p->here ? "joined" : "left", (int)(p - pads) - WIRED + 1, (unsigned)GetTickCount());
     }
     if (p->kind != p->told_kind) {
         p->told_kind = p->kind;
-        if (p->kind) say("pads: the wireless one for player %d is of kind %d%s\n", p->socket + 1, p->kind, p->guitar ? ", a guitar" : "");
+        if (p->kind) say("pads: the wireless one on line %d is of kind %d%s\n", (int)(p - pads) - WIRED + 1, p->kind, p->guitar ? ", a guitar" : "");
     }
     // One that joins is told which light of its ring to show and nothing else, as Linux does. Everything Windows says was
     // sent once, five messages in a row, and the guitar was gone again a second later.
     if (p->here) {
-        const u8 light[4] = {0, 0, 8, (u8)(0x42 + (p->socket & 3))};
-        if (p->light) { p->light = p->kept = 0; wireless_say(p, light); }
+        const int n = number_of(p);
+        const u8 light[4] = {0, 0, 8, (u8)(0x42 + n)};
+        if (p->light || n != p->socket) { p->light = p->kept = 0; p->socket = n; wireless_say(p, light, 4); }
     } else if (!p->answered) {
         if (++p->ask >= ASK_MS / 100) { p->ask = 0; wireless_tell(p, who_is_there, sizeof who_is_there); }
     } else if (++p->kept >= OPEN_MS / 100) { // it tells of one that joins by itself, but this receiver (045e:0719) often lets
@@ -301,7 +359,7 @@ static void wireless_look(struct Pad* p) { // ten times a second
         const u8 line = (u8)(p - pads - WIRED);
         const u8 open[][4] = {{0, 0, 8, 1}, {0, 0, 8, (u8)(0x46 + line)}};
         p->kept = 0;
-        for (int i = 0; i < 2; ++i) wireless_say(p, open[i]);
+        for (int i = 0; i < 2; ++i) wireless_say(p, open[i], 4);
         if (!p->opened++) say("pads: the receiver's line %d is open for one to join\n", line + 1);
     }
 }
@@ -505,7 +563,8 @@ static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking o
             if (pads[i].stopped) again(&pads[i]);
             if (i >= CABLED) cabled_look(&pads[i]);
             else if (i >= WIRED) wireless_look(&pads[i]);
-            if (pads[i].leaving) machine_go_home();
+            if (pads[i].leaving && (&pads[i] == owner[0] || &pads[i] == owner[1] || !owner[0])) machine_go_home();
+            pads[i].leaving = 0;
         }
     }
 }
@@ -514,23 +573,11 @@ void pads_start(void) {
     if (!t) { say("pads: no thread\n"); return; }
     SetThreadPriority(t, THREAD_PRIORITY_HIGHEST);
 }
-static struct Pad* pad_of(int player) { // the first two sockets are the players'; the others serve one whose own is empty
-    for (int s = player; s < 4; s += 2)
-        for (int i = 0; i < PADS; ++i) if (pads[i].device && pads[i].reports && pads[i].socket == s) return &pads[i];
-    return 0;
-}
-int machine_pad_there(int player) { return pad_of(player) != 0; }
+int machine_pad_there(int player) { return owner[player] || (!gone[player] && (!player || others())); }
 int machine_pad(int player, u32* buttons, u8 sticks[4]) {
-    struct Pad* const p = pad_of(player);
+    struct Pad* const p = owner[player];
     if (!p) return 0;
     const xid_gamepad_in g = p->now;
-    if (p->kind) goto known; // it said so itself
-    const int still = abs(g.leftStickX) < 600 && abs(g.leftStickY) < 600 && !g.l && !g.r;
-    if (!p->guitar) {
-        p->resting = still && g.rightStickX < -32000 ? p->resting + 1 : 0;
-        if (p->resting > 30) { p->guitar = 1; say("pads: socket %d is a guitar\n", p->socket + 1); }
-    } else if (!still && (abs(g.leftStickX) > 16000 || g.l > 128 || g.r > 128)) { p->guitar = p->resting = 0; say("pads: socket %d is a gamepad\n", p->socket + 1); }
-known:;
     const KIRQL level = KeRaiseIrqlToDpcLevel();
     *buttons = p->down | p->pressed; // one let go again already still counts once
     p->pressed = 0;

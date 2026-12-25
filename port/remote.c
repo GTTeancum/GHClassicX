@@ -107,6 +107,11 @@ static void run_script(void) {
     tell(line, answer, sizeof answer);
 }
 
+static const char* name_at(u32 object) { // of a thing with a name, only read
+    if (object < CODE || object > MEMORY_SIZE - 64) return 0;
+    const u32 text = U32(object + 20);
+    return text >= CODE && text < MEMORY_SIZE - 64 && U8(text) ? (const char*)AT(text) : 0;
+}
 #ifdef ROBOT // the test that plays the whole career by itself (robot.h)
 #include "robot.c"
 void machine_robot(const char* screen); // xbox.c: it is alive, and where
@@ -115,11 +120,6 @@ void machine_save_log(void);
 void machine_pool(void);
 int robot_ask(const char* line, char* answer, int size) { return tell(line, answer, size); }
 void robot_leave(void) { machine_robot_leave(); }
-static const char* name_at(u32 object) { // of a thing with a name, only read
-    if (object < CODE || object > MEMORY_SIZE - 64) return 0;
-    const u32 text = U32(object + 20);
-    return text >= CODE && text < MEMORY_SIZE - 64 && U8(text) ? (const char*)AT(text) : 0;
-}
 void robot_note(int save) { // the game's own memory: how much is free, and the largest piece
     char line[200];
     int n = 0;
@@ -161,14 +161,28 @@ static int tested;
 static struct { int kind; u32 buttons; u8 sticks[4]; } pad[2];
 int playing_with_gamepad(void) { return (pad[0].kind ? pad[0].kind : pad[1].kind) == 1; } // whoever is there
 int playing_by_itself(void) { return remote.robot != 0; }
+// Two play from what the two-player menu leads to until the main menu is back.
+static int two_play(void) {
+    static u32 was;
+    static int two;
+    const u32 screen = SCREEN;
+    if (screen != was) {
+        const char* const name = name_at(was = screen);
+        if (!name) return two;
+        if (!strcmp(name, "main_screen")) two = 0;
+        else if (!strncmp(name, "multi_", 6) && strcmp(name, "multi_screen")) two = 1;
+    }
+    return two;
+}
 static void look(u32 port) {
+    if (!port) machine_players(two_play());
     pad[port].kind = machine_pad((int)port, &pad[port].buttons, pad[port].sticks);
     if (remote.robot || remote.mash || remote.star || (port ? remote.buttons2 : remote.buttons)) tested = 1;
     else if (pad[port].kind && pad[port].buttons) tested = 0;
     if (tested) pad[port].kind = 0;
 }
 // Asked before the game reads the second port, which it only does once told that something is there.
-#define THERE (PORT == 0 || (PORT == 1 && (remote.second || pad[1].kind || (!remote.robot && machine_pad_there(1)))))
+#define THERE ((PORT == 0 && (tested || machine_pad_there(0))) || (PORT == 1 && (remote.second || pad[1].kind || (!remote.robot && machine_pad_there(1)))))
 ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)
 ANSWER(scePadEnterPressMode, 0) ANSWER(scePadSetActAlign, 0) ANSWER(scePadSetActDirect, 0)
 ANSWER(scePadGetState, THERE ? 6 : 0)

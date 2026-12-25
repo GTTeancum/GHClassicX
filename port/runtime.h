@@ -44,6 +44,7 @@ int machine_save(const char* name, const void* head, unsigned head_size, const v
 // A guitar or gamepad in the player's socket: 0 none, 1 gamepad, 2 guitar; buttons and sticks as the PS2 has them.
 int machine_pad(int player, u32* buttons, u8 sticks[4]);
 int machine_pad_there(int player);
+void machine_players(int two); // who has which, once a picture
 void setup_begin(void); // saves.c
 // One read at a time goes on while the game does, as the disc drive did it.
 void machine_read_later(int file, u64 at, void* to, unsigned size);
