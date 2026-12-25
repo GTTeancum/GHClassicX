@@ -1,5 +1,7 @@
 // Guitars and gamepads in the Xbox's own sockets, handed on as the PS2 would have them.
 // The toolkit's USB driver tells of every report in an interrupt; the game reads what came last, once a picture.
+#include <stdio.h>
+#include <stdarg.h>
 #include "runtime.h"
 #include <usbh_lib.h>
 #include <hub.h>
@@ -10,9 +12,9 @@
 #undef R
 
 enum { L2 = 1, R2 = 2, L1 = 4, R1 = 8, TRIANGLE = 0x10, CIRCLE = 0x20, CROSS = 0x40, SQUARE = 0x80, SELECT = 0x100, START = 0x800,
-       PAD_UP = 0x1000, PAD_RIGHT = 0x2000, PAD_DOWN = 0x4000, PAD_LEFT = 0x8000, PADS = CONFIG_XID_MAX_DEV };
+       PAD_UP = 0x1000, PAD_RIGHT = 0x2000, PAD_DOWN = 0x4000, PAD_LEFT = 0x8000, WIRED = CONFIG_XID_MAX_DEV, PADS = WIRED + 4 }; // after the wired ones, a wireless receiver's four
 static struct Pad {
-    xid_dev_t* volatile device;
+    void* volatile device; // the toolkit's, for a wired one; for a wireless one its line on the receiver
     int socket; // 0..3, as numbered on the console
     xid_gamepad_in now;
     volatile u32 pressed, down; // since last read, and at the last report
@@ -20,6 +22,10 @@ static struct Pad {
     UTR_T* volatile stopped; // a reading that went wrong and has to be asked for again
     volatile int leaving;
     int guitar, resting;
+    // wireless: its two lines, what it said it is, and what is still to be told to it
+    UTR_T *in, *out;
+    volatile int here, kind, ask, light;
+    int told, told_kind;
 } pads[PADS];
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
@@ -56,6 +62,13 @@ static u32 held(const struct Pad* p) {
 // Both triggers, Back and black: to the dashboard at once, by the same measures as Perfect Dark X.
 void machine_go_home(void); // xbox.c
 static int leaves(const xid_gamepad_in* g) { return g->l > 157 && g->r > 157 && g->black > 32 && (g->dButtons & 0x20); }
+static void took(struct Pad* p) {
+    ++p->reports;
+    if (leaves(&p->now)) p->leaving = 1;
+    const u32 b = held(p);
+    p->pressed |= b & ~p->down;
+    p->down = b;
+}
 static void arrived(UTR_T* utr) { // in the interrupt
     xid_dev_t* const d = utr->context;
     struct Pad* const p = d ? d->user_data : 0;
@@ -63,11 +76,7 @@ static void arrived(UTR_T* utr) { // in the interrupt
     if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) p->stopped = utr; return; }
     if (utr->xfer_len >= sizeof p->now) {
         memcpy(&p->now, utr->buff, sizeof p->now);
-        ++p->reports;
-        if (leaves(&p->now)) p->leaving = 1;
-        const u32 b = held(p);
-        p->pressed |= b & ~p->down;
-        p->down = b;
+        took(p);
     }
     utr->xfer_len = 0;
     utr->bIsTransferDone = 0;
@@ -86,7 +95,7 @@ static int socket_of(xid_dev_t* d) {
 static void came(xid_dev_t* d, int unused) {
     (void)unused;
     if (d->xid_desc.bType != XID_TYPE_GAMECONTROLLER) return;
-    for (int i = 0; i < PADS; ++i) if (!pads[i].device) {
+    for (int i = 0; i < WIRED; ++i) if (!pads[i].device) {
         struct Pad* const p = &pads[i];
         memset(p, 0, sizeof *p);
         p->socket = socket_of(d);
@@ -95,6 +104,126 @@ static void came(xid_dev_t* d, int unused) {
         const int answer = usbh_xid_read(d, 0, arrived);
         say("pads: %04x:%04x kind %02x in socket %d%s\n", d->idVendor, d->idProduct, d->xid_desc.bSubType, p->socket + 1, answer == USBH_OK ? "" : ", but it cannot be read");
         return;
+    }
+}
+// --- The Xbox 360's wireless receiver: four lines, each with a controller or nobody on it ---
+// A line's controller says what kind it is as it joins, so a guitar is known to be one. What it sends is turned into
+// what a wired pad would have sent; the frets are A B Y X and the left shoulder, the bar and the tilt the right stick.
+enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7 };
+static void wireless_arrived(UTR_T* utr) { // in the interrupt
+    struct Pad* const p = utr->context;
+    const u8* d = utr->buff;
+    const u32 n = utr->xfer_len;
+    if (!p->device) return;
+    if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) p->stopped = utr; return; }
+    if (n >= 2 && (d[0] & 8)) {
+        p->here = (d[1] & 0x80) != 0;
+        if (p->here) p->light = 1;
+        else { p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; }
+    } else if (n >= 26 && !d[0] && d[1] == 0x0f && d[3] == 0xf0) {
+        p->kind = d[25] & 0x7f;
+        p->guitar = p->kind == GUITAR || p->kind == GUITAR_TOO;
+    } else if (n >= 18 && !d[0] && d[1] == 1 && !d[4]) {
+        const u8 *b = d + 4;
+        xid_gamepad_in* g = &p->now;
+        p->here = 1;
+        g->dButtons = b[2];
+        g->white = b[3] & 1 ? 255 : 0;
+        g->black = b[3] & 2 ? 255 : 0;
+        g->a = b[3] & 0x10 ? 255 : 0;
+        g->b = b[3] & 0x20 ? 255 : 0;
+        g->x = b[3] & 0x40 ? 255 : 0;
+        g->y = b[3] & 0x80 ? 255 : 0;
+        g->l = b[4];
+        g->r = b[5];
+        memcpy(&g->leftStickX, b + 6, 8); // both sticks, in the same order
+        took(p);
+    }
+    utr->xfer_len = 0;
+    utr->bIsTransferDone = 0;
+    if (usbh_int_xfer(utr) != USBH_OK) p->stopped = utr;
+}
+static void wireless_sent(UTR_T* utr) { (void)utr; }
+static void wireless_tell(struct Pad* p, const u8* what, unsigned n) {
+    if (!p->out->bIsTransferDone) return;
+    memset(p->out->buff, 0, 12);
+    memcpy(p->out->buff, what, n);
+    p->out->data_len = 12;
+    p->out->xfer_len = 0;
+    p->out->bIsTransferDone = 0;
+    if (usbh_int_xfer(p->out) != USBH_OK) p->out->bIsTransferDone = 1;
+}
+static void wireless_free(struct Pad* p) {
+    UTR_T* const both[2] = {p->in, p->out};
+    p->device = 0;
+    p->stopped = p->in = p->out = 0;
+    for (int i = 0; i < 2; ++i) if (both[i]) {
+        if (both[i]->buff) usbh_free_mem(both[i]->buff, 32);
+        free_utr(both[i]);
+    }
+}
+static int wireless_came(IFACE_T* iface) {
+    const DESC_IF_T* is = iface->aif->ifd;
+    say("pads: usb %04x:%04x part %d, class %02x %02x %02x\n", iface->udev->descriptor.idVendor, iface->udev->descriptor.idProduct,
+        iface->if_num, is->bInterfaceClass, is->bInterfaceSubClass, is->bInterfaceProtocol);
+    if (is->bInterfaceClass != 0xff || is->bInterfaceSubClass != 0x5d || is->bInterfaceProtocol != 0x81) return USBH_ERR_NOT_MATCHED;
+    EP_INFO_T* const in = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_INT);
+    EP_INFO_T* const out = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_OUT | EP_ATTR_TT_INT);
+    struct Pad* p = 0;
+    for (int i = WIRED; i < PADS && !p; ++i) if (!pads[i].device) p = &pads[i];
+    if (!p || !in || !out || in->wMaxPacketSize > 32) return USBH_ERR_NOT_MATCHED;
+    memset(p, 0, sizeof *p);
+    p->socket = -1;
+    p->in = alloc_utr(iface->udev);
+    p->out = alloc_utr(iface->udev);
+    if (p->in) p->in->buff = usbh_alloc_mem(32);
+    if (p->out) p->out->buff = usbh_alloc_mem(32);
+    if (!p->in || !p->out || !p->in->buff || !p->out->buff) { wireless_free(p); return USBH_ERR_MEMORY_OUT; }
+    p->in->context = p->out->context = p;
+    p->in->ep = in;
+    p->out->ep = out;
+    p->in->data_len = in->wMaxPacketSize;
+    p->in->func = wireless_arrived;
+    p->out->func = wireless_sent;
+    p->out->bIsTransferDone = 1;
+    iface->context = p;
+    p->device = iface;
+    if (usbh_int_xfer(p->in) != USBH_OK) p->stopped = p->in;
+    return USBH_OK;
+}
+static void wireless_went(IFACE_T* iface) {
+    struct Pad* const p = iface->context;
+    if (!p) return;
+    for (int i = 0; i < iface->aif->ifd->bNumEndpoints; ++i) iface->udev->hc_driver->quit_xfer(0, &iface->aif->ep[i]);
+    say("pads: the wireless receiver's line is gone\n");
+    wireless_free(p);
+    p->reports = 0;
+    iface->context = 0;
+}
+static UDEV_DRV_T wireless = {wireless_came, wireless_went, 0, 0};
+static void wireless_look(struct Pad* p) { // ten times a second
+    static const u8 who_is_there[] = {8, 0, 0x0f, 0xc0};
+    if (p->here != p->told) {
+        p->told = p->here;
+        p->socket = -1;
+        if (p->here) for (int s = 0, taken; s < 4 && p->socket < 0; ++s) { // the first player without one
+            taken = 0;
+            for (int i = 0; i < PADS; ++i) taken |= &pads[i] != p && pads[i].device && pads[i].socket == s;
+            if (!taken) p->socket = s;
+        }
+        say(p->here ? "pads: a wireless one has joined, for player %d\n" : "pads: a wireless one has left\n", p->socket + 1);
+    }
+    if (p->kind != p->told_kind) {
+        p->told_kind = p->kind;
+        if (p->kind) say("pads: the wireless one for player %d is of kind %d%s\n", p->socket + 1, p->kind, p->guitar ? ", a guitar" : "");
+    }
+    if (p->here && p->light && p->out->bIsTransferDone) {
+        const u8 ring[] = {0, 0, 8, (u8)(0x46 + (p->socket & 3))};
+        p->light = 0;
+        wireless_tell(p, ring, sizeof ring);
+    } else if (!p->here && ++p->ask >= ASK_MS / 100) {
+        p->ask = 0;
+        wireless_tell(p, who_is_there, sizeof who_is_there);
     }
 }
 static void went(xid_dev_t* d, int unused) {
@@ -114,15 +243,60 @@ static void again(struct Pad* p) {
     utr->bIsTransferDone = 0;
     if (usbh_int_xfer(utr) != USBH_OK) p->stopped = utr;
 }
+// The toolkit's own words about what it finds and why it gives something up. It may speak in the interrupt, so they
+// wait here for the thread below to put them in the log.
+static char words[2048];
+static volatile unsigned worded;
+void usb_says(const char* format, ...) {
+    char text[160];
+    va_list v;
+    va_start(v, format);
+    int n = vsnprintf(text, sizeof text, format, v);
+    va_end(v);
+    if (n > (int)sizeof text - 1) n = sizeof text - 1;
+    const KIRQL level = KeRaiseIrqlToDpcLevel();
+    if (n > 0 && worded + n < sizeof words) { memcpy(words + worded, text, n); worded += n; }
+    KfLowerIrql(level);
+}
+static void words_out(void) {
+    static char now[sizeof words];
+    const KIRQL level = KeRaiseIrqlToDpcLevel();
+    const unsigned n = worded;
+    memcpy(now, words, n);
+    worded = 0;
+    KfLowerIrql(level);
+    for (unsigned at = 0; at < n;) {
+        unsigned to = at;
+        while (to < n && now[to] != '\n') ++to;
+        if (to > at) say("usb: %.*s\n", (int)(to - at), now + at);
+        at = to + 1;
+    }
+}
+// What is on the console's own four connectors, whether or not anything can be made of it.
+static void connectors_look(void) {
+    static const u8 socket_of[4] = {3, 4, 1, 2};
+    static u32 before[4];
+    for (int i = 0; i < 4; ++i) {
+        const u32 now = ((volatile u32*)0xFED00054)[i] & 0x203; // there, in use, slow
+        if (now != before[i]) say("pads: connector %d: %s%s%s\n", socket_of[i], now & 1 ? "something there" : "empty",
+            now & 2 ? ", in use" : "", now & 0x200 ? ", slow" : "");
+        before[i] = now;
+    }
+}
 static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking one what it is takes a while
     (void)unused;
     usbh_core_init();
     usbh_xid_init();
+    usbh_register_driver(&wireless);
     usbh_install_xid_conn_callback(came, went);
     for (;; Sleep(100)) {
+        connectors_look();
         usbh_pooling_hubs(); // one pulled out is gone after this
+        words_out();
+        connectors_look();
         for (int i = 0; i < PADS; ++i) if (pads[i].device) {
             if (pads[i].stopped) again(&pads[i]);
+            if (i >= WIRED) wireless_look(&pads[i]);
             if (pads[i].leaving) machine_go_home();
         }
     }
@@ -139,11 +313,13 @@ int machine_pad(int player, u32* buttons, u8 sticks[4]) {
     for (int i = 0; i < PADS && !p; ++i) if (pads[i].device && pads[i].reports && pads[i].socket == player + 2) p = &pads[i];
     if (!p) return 0;
     const xid_gamepad_in g = p->now;
+    if (p->kind) goto known; // it said so itself
     const int still = abs(g.leftStickX) < 600 && abs(g.leftStickY) < 600 && !g.l && !g.r;
     if (!p->guitar) {
         p->resting = still && g.rightStickX < -32000 ? p->resting + 1 : 0;
         if (p->resting > 30) { p->guitar = 1; say("pads: socket %d is a guitar\n", p->socket + 1); }
     } else if (!still && (abs(g.leftStickX) > 16000 || g.l > 128 || g.r > 128)) { p->guitar = p->resting = 0; say("pads: socket %d is a gamepad\n", p->socket + 1); }
+known:;
     const KIRQL level = KeRaiseIrqlToDpcLevel();
     *buttons = p->down | p->pressed; // one let go again already still counts once
     p->pressed = 0;
