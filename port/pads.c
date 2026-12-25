@@ -25,7 +25,7 @@ static struct Pad {
     // wireless: its two lines, what it said it is, and what is still to be told to it
     UTR_T *in, *out;
     volatile int here, kind, ask, light, answered, shown;
-    int told, told_kind, settled, kept;
+    int told, told_kind, settled, kept, opened;
     volatile u32 linked, last; // it was announced; when it last sent its buttons
 } pads[PADS];
 
@@ -110,7 +110,7 @@ static void came(xid_dev_t* d, int unused) {
 // --- The Xbox 360's wireless receiver: four lines, each with a controller or nobody on it ---
 // A line's controller says what kind it is as it joins, so a guitar is known to be one. What it sends is turned into
 // what a wired pad would have sent; the frets are A B Y X and the left shoulder, the bar and the tilt the right stick.
-enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7, BASS = 11, SHOWN = 40, KEEP_MS = 2500 };
+enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7, BASS = 11, SHOWN = 120, OPEN_MS = 200 };
 void usb_says(const char* format, ...);
 static void wireless_note(const char* what, int which, const u8* d, u32 n) { // the first things it says, as they came
     char hex[2 * 29 + 1];
@@ -118,42 +118,6 @@ static void wireless_note(const char* what, int which, const u8* d, u32 n) { // 
     for (u32 i = 0; i < most; ++i) hex[2 * i] = "0123456789abcdef"[d[i] >> 4], hex[2 * i + 1] = "0123456789abcdef"[d[i] & 15];
     hex[2 * most] = 0;
     usb_says("receiver %s %d at %u ms: %s\n", what, which, (unsigned)GetTickCount(), n ? hex : "nothing");
-}
-// Its four lines for headsets are read as well, as Windows does, and what they say is of no use here.
-static struct Ear { void* volatile device; UTR_T* in; int shown; } ears[4];
-static void ear_arrived(UTR_T* utr) { // in the interrupt
-    struct Ear* const e = utr->context;
-    if (!e->device) return;
-    if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) usb_says("receiver headset %d: gone wrong (%d)\n", (int)(e - ears) + 1, (int)utr->status); return; }
-    if (e->shown < SHOWN) { ++e->shown; wireless_note("headset", (int)(e - ears) + 1, utr->buff, utr->xfer_len); }
-    utr->xfer_len = 0;
-    utr->bIsTransferDone = 0;
-    usbh_int_xfer(utr);
-}
-static void ear_free(struct Ear* e) {
-    UTR_T* const in = e->in;
-    e->device = 0;
-    e->in = 0;
-    if (in && in->buff) usbh_free_mem(in->buff, 32);
-    if (in) free_utr(in);
-}
-static int ear_came(IFACE_T* iface) {
-    EP_INFO_T* const in = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_INT);
-    struct Ear* e = 0;
-    for (int i = 0; i < 4 && !e; ++i) if (!ears[i].device) e = &ears[i];
-    if (!e || !in || in->wMaxPacketSize > 32) return USBH_ERR_NOT_MATCHED;
-    e->shown = 0;
-    e->in = alloc_utr(iface->udev);
-    if (e->in) e->in->buff = usbh_alloc_mem(32);
-    if (!e->in || !e->in->buff) { ear_free(e); return USBH_ERR_MEMORY_OUT; }
-    e->in->context = e;
-    e->in->ep = in;
-    e->in->data_len = in->wMaxPacketSize;
-    e->in->func = ear_arrived;
-    iface->context = e;
-    e->device = iface;
-    usbh_int_xfer(e->in);
-    return USBH_OK;
 }
 static void wireless_arrived(UTR_T* utr) { // in the interrupt
     struct Pad* const p = utr->context;
@@ -222,7 +186,8 @@ static int wireless_came(IFACE_T* iface) {
     say("pads: usb %04x:%04x part %d, class %02x %02x %02x\n", iface->udev->descriptor.idVendor, iface->udev->descriptor.idProduct,
         iface->if_num, is->bInterfaceClass, is->bInterfaceSubClass, is->bInterfaceProtocol);
     if (is->bInterfaceClass != 0xff || is->bInterfaceSubClass != 0x5d) return USBH_ERR_NOT_MATCHED;
-    if (is->bInterfaceProtocol == 0x82) return ear_came(iface);
+    // The toolkit, once done here, lets whatever can wake the console do so, which others do only before they sleep.
+    ((DESC_CONF_T*)iface->udev->cfd_buff)->bmAttributes &= ~0x20;
     if (is->bInterfaceProtocol != 0x81) return USBH_ERR_NOT_MATCHED;
     EP_INFO_T* const in = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_INT);
     EP_INFO_T* const out = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_OUT | EP_ATTR_TT_INT);
@@ -252,7 +217,6 @@ static void wireless_went(IFACE_T* iface) {
     struct Pad* const p = iface->context;
     if (!p) return;
     for (int i = 0; i < iface->aif->ifd->bNumEndpoints; ++i) iface->udev->hc_driver->quit_xfer(0, &iface->aif->ep[i]);
-    if (iface->aif->ifd->bInterfaceProtocol == 0x82) { ear_free(iface->context); iface->context = 0; return; }
     say("pads: the wireless receiver's line is gone\n");
     wireless_free(p);
     p->reports = 0;
@@ -261,12 +225,10 @@ static void wireless_went(IFACE_T* iface) {
 static UDEV_DRV_T wireless = {wireless_came, wireless_went, 0, 0};
 static void wireless_look(struct Pad* p) { // ten times a second
     static const u8 who_is_there[] = {8, 0, 0x0f, 0xc0};
-    if (!p->settled) { // the toolkit lets it wake the console, which nobody else does while it is in use: taken back, once
+    if (!p->settled) {
         IFACE_T* const line = p->device;
-        u32 n = 0;
         p->settled = 1;
-        if (!line->if_num) say("pads: the receiver is up at %u ms, takes %d mA (%d)\n", (unsigned)GetTickCount(), ((DESC_CONF_T*)line->udev->cfd_buff)->MaxPower * 2,
-            (int)usbh_ctrl_xfer(line->udev, REQ_TYPE_OUT | REQ_TYPE_STD_DEV | REQ_TYPE_TO_DEV, USB_REQ_CLEAR_FEATURE, 1, 0, 0, 0, &n, 300));
+        if (!line->if_num) say("pads: the receiver is up at %u ms\n", (unsigned)GetTickCount());
     }
     if (p->here != p->told) {
         p->told = p->here;
@@ -276,28 +238,26 @@ static void wireless_look(struct Pad* p) { // ten times a second
             for (int i = 0; i < PADS; ++i) taken |= &pads[i] != p && pads[i].device && pads[i].socket == s;
             if (!taken) p->socket = s;
         }
-        say(p->here ? "pads: a wireless one has joined, for player %d\n" : "pads: a wireless one has left\n", p->socket + 1);
+        say("pads: a wireless one has %s line %d at %u ms, player %d\n", p->here ? "joined" : "left", (int)(p - pads) - WIRED + 1, (unsigned)GetTickCount(), p->socket + 1);
     }
     if (p->kind != p->told_kind) {
         p->told_kind = p->kind;
         if (p->kind) say("pads: the wireless one for player %d is of kind %d%s\n", p->socket + 1, p->kind, p->guitar ? ", a guitar" : "");
     }
-    // What Windows sends one that joins, in its order: ring dark, ring blinking, two questions, ring on its player; then,
-    // for as long as it stays, who is there, how its battery is and its ring again. Some let go again without it.
+    // One that joins is told which light of its ring to show and nothing else, as Linux does. Everything Windows says was
+    // sent once, five messages in a row, and the guitar was gone again a second later.
     if (p->here) {
-        const u8 at = (u8)(p->socket & 3);
-        const u8 joining[][4] = {{0, 0, 8, 0x40}, {0, 0, 8, (u8)(0x42 + at)}, {0, 0, 2, 0x80}, {0, 0, 0, 0x40}, {0, 0, 8, (u8)(0x46 + at)}};
-        const u8 staying[][4] = {{8, 0, 0x0f, 0xc0}, {0, 0, 0, 0x40}, {0, 0, 8, (u8)(0x46 + at)}};
-        if (p->light) {
-            p->light = p->kept = 0;
-            for (int i = 0; i < 5; ++i) wireless_say(p, joining[i]);
-        } else if (++p->kept >= KEEP_MS / 100) {
-            p->kept = 0;
-            for (int i = 0; i < 3; ++i) wireless_say(p, staying[i]);
-        }
-    } else if (!p->here && !p->answered && ++p->ask >= ASK_MS / 100) { // it tells of later ones by itself
-        p->ask = 0;
-        wireless_tell(p, who_is_there, sizeof who_is_there);
+        const u8 light[4] = {0, 0, 8, (u8)(0x42 + (p->socket & 3))};
+        if (p->light) { p->light = p->kept = 0; wireless_say(p, light); }
+    } else if (!p->answered) {
+        if (++p->ask >= ASK_MS / 100) { p->ask = 0; wireless_tell(p, who_is_there, sizeof who_is_there); }
+    } else if (++p->kept >= OPEN_MS / 100) { // it tells of one that joins by itself, but this receiver (045e:0719) often lets
+        // none join a line that has not been told its rumble is on and which light of the ring is its own (OGX-Mini's finding)
+        const u8 line = (u8)(p - pads - WIRED);
+        const u8 open[][4] = {{0, 0, 8, 1}, {0, 0, 8, (u8)(0x46 + line)}};
+        p->kept = 0;
+        for (int i = 0; i < 2; ++i) wireless_say(p, open[i]);
+        if (!p->opened++) say("pads: the receiver's line %d is open for one to join\n", line + 1);
     }
 }
 static void went(xid_dev_t* d, int unused) {
@@ -375,8 +335,79 @@ static int connectors_settling(void) {
     }
     return wait;
 }
+// Others hold a connector's reset for 50 ms, one of 10 after another; the toolkit's is a single one. A receiver that was
+// at work when the last program ended did not answer after that.
+static int long_reset(int port) {
+    volatile u32* const status = (volatile u32*)0xFED00054 + port;
+    const DWORD from = GetTickCount();
+    do {
+        if (!(*status & USBH_HcRhPortStatus_CCS_Msk)) return USBH_ERR_DISCONNECTED;
+        *status = USBH_HcRhPortStatus_PRS_Msk;
+        for (int k = 0; k < 40 && (*status & USBH_HcRhPortStatus_PRS_Msk); ++k) Sleep(1);
+        *status = USBH_HcRhPortStatus_PRSC_Msk;
+    } while (GetTickCount() - from < 50);
+    return *status & USBH_HcRhPortStatus_PES_Msk ? USBH_OK : USBH_ERR_PORT_RESET;
+}
+// --- For finding out what a receiver wants: the computer on the network writes here and the thread below does it ---
+volatile struct { u32 what, a, b; int answer; u8 data[64]; } asked;
+static int quiet, tries[4]; // quiet: nothing is read, told or begun by itself
+static void lines_stop(void) {
+    quiet = 1;
+    for (int i = WIRED; i < PADS; ++i) if (pads[i].device) {
+        IFACE_T* const line = pads[i].device;
+        for (int e = 0; e < line->aif->ifd->bNumEndpoints; ++e) line->udev->hc_driver->quit_xfer(0, &line->aif->ep[e]);
+        pads[i].stopped = 0;
+        pads[i].out->bIsTransferDone = 1;
+    }
+}
+static void lines_read(void) {
+    quiet = 0;
+    for (int i = WIRED; i < PADS; ++i) if (pads[i].device) {
+        UTR_T* const in = pads[i].in;
+        pads[i].stopped = 0;
+        pads[i].here = pads[i].answered = pads[i].shown = pads[i].opened = 0;
+        in->xfer_len = in->bIsTransferDone = 0;
+        if (usbh_int_xfer(in) != USBH_OK) pads[i].stopped = in;
+    }
+}
+static void do_asked(void) {
+    volatile u32* const status = (volatile u32*)0xFED00054;
+    IFACE_T* const line = pads[WIRED].device;
+    UDEV_T* const receiver = line ? line->udev : 0;
+    const u32 a = asked.a, b = asked.b;
+    u32 got = 0;
+    int answer = -1;
+    switch (asked.what) {
+    case 0: return;
+    case 1: // a request to the receiver itself
+        if (receiver && b >> 16 <= sizeof asked.data) {
+            u8* const there = usbh_alloc_mem(sizeof asked.data); // where the USB chip can reach it
+            if (!there) break;
+            memcpy(there, (void*)asked.data, sizeof asked.data);
+            answer = usbh_ctrl_xfer(receiver, (u8)a, (u8)(a >> 8), (u16)(a >> 16), (u16)b, (u16)(b >> 16), there, &got, 500);
+            memcpy((void*)asked.data, there, sizeof asked.data);
+            usbh_free_mem(there, sizeof asked.data);
+        }
+        if (!answer) answer = got;
+        break;
+    case 2: lines_stop(); answer = 0; break;
+    case 3: lines_read(); answer = 0; break;
+    case 4: // forgotten, and its connector shut
+        quiet = 1;
+        if (receiver) { disconnect_device(receiver); answer = 0; }
+        if (a < 4) status[a] = USBH_HcRhPortStatus_CCS_Msk;
+        break;
+    case 5: quiet = 0; memset(tries, 0, sizeof tries); answer = 0; break; // found again
+    case 6: if (a < 4) { status[a] = b; answer = status[a]; } break;
+    case 7: if (a < 4 && pads[WIRED + a].device) { wireless_tell(&pads[WIRED + a], (const u8*)asked.data, 12); answer = 0; } break;
+    case 8: if (a < 4) answer = long_reset(a); break;
+    }
+    usb_says("asked %u %x %x: %d at %u ms\n", asked.what, a, b, answer, (unsigned)GetTickCount());
+    asked.answer = answer;
+    asked.what = 0;
+}
 static void connectors_again(void) {
-    static int waited[4], tries[4];
+    static int waited[4];
     volatile u32* const status = (volatile u32*)0xFED00054;
     for (int i = 0; i < 4; ++i) {
         int known = 0;
@@ -386,8 +417,7 @@ static void connectors_again(void) {
         if (status[i] & USBH_HcRhPortStatus_CSC_Msk || ++waited[i] < AGAIN_MS / 100 || tries[i] >= AGAIN_TRIES) continue;
         waited[i] = 0;
         ++tries[i];
-        status[i] = USBH_HcRhPortStatus_PRS_Msk;
-        for (int k = 0; k < 20 && (status[i] & USBH_HcRhPortStatus_PRS_Msk); ++k) Sleep(5);
+        long_reset(i);
         Sleep(10);
         const u32 now = status[i];
         if ((now & 3) != 3) continue;
@@ -404,15 +434,26 @@ static void connectors_again(void) {
 }
 static DWORD WINAPI pads_thread(LPVOID unused) { // looks for new ones; asking one what it is takes a while
     (void)unused;
+    *(volatile u32*)0xFED00014 = 1u << 31; // no interrupts, and everything on the connectors is reset for as long as others do
+    *(volatile u32*)0xFED00004 = 0;
+    Sleep(60);
     usbh_core_init();
+    // The console's USB clock is slow by 0.06 %: with the 12000 bits a frame of the standard, which the toolkit sets, there
+    // are 999.4 frames a second, further off than USB allows. The console's own programs set 11993, which gives 1000.0.
+    enum { FRAME = 11992, MOST = (FRAME - 210) * 6 / 7 };
+    *(volatile u32*)0xFED00034 = (~*(volatile u32*)0xFED00034 & 1u << 31) | MOST << 16 | FRAME;
+    *(volatile u32*)0xFED00040 = FRAME * 9 / 10;
+    ohci_driver.rthub_port_reset = long_reset;
     usbh_xid_init();
     usbh_register_driver(&wireless);
     usbh_install_xid_conn_callback(came, went);
     for (;; Sleep(100)) {
         connectors_look();
+        do_asked();
         if (connectors_settling()) continue;
         usbh_pooling_hubs(); // one pulled out is gone after this
         words_out();
+        if (quiet) continue;
         connectors_again();
         connectors_look();
         for (int i = 0; i < PADS; ++i) if (pads[i].device) {
