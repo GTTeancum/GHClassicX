@@ -33,6 +33,7 @@ void say(const char* format, ...) {
 }
 void robot_note(int save) { (void)save; }
 void robot_leave(void) { g.left = 1; }
+int robot_songs(void) { return 40; }
 
 static const char* const main_items[] = {"main_career.btn", "main_quickspin.btn", "main_multiplayer.btn", "main_tutorial.btn", "main_options.btn"};
 static const char* const difficulties[] = {"sd_diff1.btn", "sd_diff2.btn", "sd_diff3.btn", "sd_diff4.btn"};

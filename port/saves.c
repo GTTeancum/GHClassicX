@@ -20,9 +20,6 @@ enum { SAVE_SIZE = 0x21c00, SAVE_BUFFER = 0x3e0000 - 23704, SAVE_VERSION = 0x3e0
 enum { FINE = 0, FAILED = -104, DAMAGED = -105, THERE_IS_ONE = -120, NOTHING_THERE = -110 }; // ui/mem_card.dta
 enum { INTEGER = 0, FLOAT = 1, SYMBOL = 5, ARRAY = 16, COMMAND = 17, PROPERTY = 19 }; // kinds of value in a script
 
-int playing_with_gamepad(void); // remote.c
-int playing_by_itself(void); // remote.c: a test, which knows its way without a save and must not touch the player's
-
 struct Head { u32 magic, version, size, sum; };
 enum { MAGIC = 0x53434847, VERSION = 1, WHOLE = SAVE_SIZE + sizeof(struct Head) };
 static u32 sum_of(const u8* p, u32 n) {
@@ -31,7 +28,7 @@ static u32 sum_of(const u8* p, u32 n) {
     return h;
 }
 // 0, or what is wrong
-static int load_checked(const char* name, void* to, u32 size) {
+int load_checked(const char* name, void* to, u32 size) {
     struct Head h;
     int wrong = NOTHING_THERE;
     for (int older = 0; older < 2; ++older) {
@@ -45,7 +42,7 @@ static int load_checked(const char* name, void* to, u32 size) {
     }
     return wrong;
 }
-static int save_checked(const char* name, const void* from, u32 size) {
+int save_checked(const char* name, const void* from, u32 size) {
     const struct Head h = {MAGIC, VERSION, size, sum_of(from, size)};
     return machine_save(name, &h, sizeof h, from, size);
 }
@@ -59,14 +56,14 @@ void n_SaveData1__Fv(void) {
     const u32 from = U32(SAVE_BUFFER);
     struct Head h;
     if (!from || U32(from) != U32(SAVE_VERSION)) { GIVE(FINE); return; } // with everything unlocked by a cheat it saves nothing
-    const int there = machine_saved("save", 0, &h, sizeof h, 0, 0) != -1;
+    const int there = machine_saved(game_save(), 0, &h, sizeof h, 0, 0) != -1;
     if (there && !U32(SAVE_REPLACE)) { GIVE(THERE_IS_ONE); return; }
-    const int ok = save_checked("save", AT(from), SAVE_SIZE);
+    const int ok = save_checked(game_save(), AT(from), SAVE_SIZE);
     say("saves: the game %s\n", ok ? "is saved" : "could NOT be saved");
     GIVE(ok ? FINE : FAILED);
 }
 void n_LoadData1__Fv(void) {
-    const int wrong = load_checked("save", AT(U32(SAVE_BUFFER)), SAVE_SIZE);
+    const int wrong = load_checked(game_save(), AT(U32(SAVE_BUFFER)), SAVE_SIZE);
     say("saves: %s\n", !wrong ? "the game is loaded" : wrong == DAMAGED ? "the save is damaged" : "no save yet");
     GIVE(wrong);
 }
@@ -256,8 +253,19 @@ static struct Value argument(u32 array, int i) {
 static int is(struct Value v, const char* word) { return v.type == SYMBOL && v.value && !strcmp((const char*)AT(v.value), word); }
 void n_Handle__8LagPanelP9DataArrayb(void) { // answer, panel, message
     const u32 to = A0, message = A2, name = S16(message + 8) > 1 ? U32(U32(message) + 8) : 0;
-    if (S16(message + 8) < 3 || U32(U32(message) + 12) != SYMBOL || !name || strcmp((const char*)AT(name), "latency")) { o_Handle__8LagPanelP9DataArrayb(); return; }
+    const int games = name && !strcmp((const char*)AT(name), "games");
+    if (S16(message + 8) < 3 || U32(U32(message) + 12) != SYMBOL || !name || (!games && strcmp((const char*)AT(name), "latency"))) { o_Handle__8LagPanelP9DataArrayb(); return; }
     const u32 sp = R.sp;
+    if (games) {
+        struct Value answer = {0, INTEGER};
+        const struct Value which = argument(message, 3); // the word in front of it is never one to work out
+        if (!game_answer(U32(U32(message) + 16), which.type == SYMBOL ? which.value : 0, &answer.value, &answer.type)) say("games: asked for what is not known\n");
+        R.sp = sp;
+        U32(to) = answer.value;
+        U32(to + 4) = answer.type;
+        GIVE(to);
+        return;
+    }
     const struct Value what = argument(message, 2), which = argument(message, 3);
     s32* const one = is(which, "video") ? &late.video : is(which, "audio") ? &late.audio : 0;
     struct Value answer = {0, INTEGER};
@@ -307,7 +315,6 @@ static const char setup[] =
 #include "setup.h"
 ;
 static u32 setup_screen, pause_setup_screen;
-int run_quietly(const char* text, u32* last, int most); // remote.c: the objects its lines made
 static const char* name_of(u32 screen) {
     if (screen < DATA_BEGINS || screen > MEMORY_SIZE - 64) return "";
     const u32 text = U32(screen + 20);
@@ -316,6 +323,7 @@ static const char* name_of(u32 screen) {
 void setup_begin(void) { // once, when the first screen is up and scripts can be run
     u32 made[8];
     const int n = run_quietly(setup, made, 8);
+    games_begin();
     late_known();
     if (n != 3) { say("setup: the screens could not be made, %d\n", n); return; }
     setup_screen = made[1];
@@ -325,6 +333,13 @@ void setup_begin(void) { // once, when the first screen is up and scripts can be
 void n_GotoScreen__9UIManagerP8UIScreenbT2(void) { // this, screen, ...
     strums_said();
     const char* to = name_of(A1);
+    if (A1) {
+        const s64 kept_r[4] = {R.r[4], R.r[5], R.r[6], R.r[7]};
+        const s32 other = game_screen(name_of(U32(SCREEN_NOW)), to, A1);
+        if (other == -1) return;
+        for (int i = 0; i < 4; ++i) R.r[4 + i] = kept_r[i];
+        if (other) R.r[5] = other;
+    }
     if (setup_screen && A1) {
         const char* at = name_of(U32(SCREEN_NOW));
         if (!strcmp(to, "lag_screen")) { came_from = 1; R.r[5] = (s32)setup_screen; }
@@ -367,15 +382,34 @@ static const char* const words[][2] = {
     {"pre_delete_confirm_ps2", "Before deleting a band, your current progress must be saved to the Xbox hard disk.  Any existing Guitar Hero II data may be overwritten."},
     {"save_error_ps2", "SAVE ERROR: Data was not saved successfully to the Xbox hard disk. Retry or Continue without saving?"},
     {"save_saving_ps2", "Saving Guitar Hero II data to the Xbox hard disk. Please don't turn off your Xbox console."},
+    {"ghc_more_songs", "MORE GAMES"}, // games.dta
 };
+// The words, with the name of the game that is played. They are kept, as the game's own are.
+static const char* spoken(unsigned i) {
+    static char* said[sizeof words / sizeof *words];
+    static const char named[] = "Guitar Hero II";
+    const char* const title = game_title();
+    if (!said[i]) {
+        const unsigned room = (unsigned)strlen(words[i][1]) + 2 * (unsigned)strlen(title) + 1;
+        char* to = said[i] = malloc(room);
+        if (!to) return words[i][1];
+        for (const char* from = words[i][1]; *from;) {
+            const int name = !strncmp(from, named, sizeof named - 1) && to + strlen(title) < said[i] + room - strlen(from);
+            if (name) { memcpy(to, title, strlen(title)); to += strlen(title); from += sizeof named - 1; }
+            else *to++ = *from++;
+        }
+        *to = 0;
+    }
+    return said[i];
+}
 #endif
 void n_Localize__C6LocaleG6Symbolb(void) { // this, word
 #ifndef PS2_HOST // where the program's own text has an address the game can read
     const char* word = A1 ? (const char*)AT(A1) : "";
     const u32 n = (u32)strlen(word);
-    if ((n > 4 && !strcmp(word + n - 4, "_ps2")) || !strncmp(word, "mc_title", 8))
+    if ((n > 4 && !strcmp(word + n - 4, "_ps2")) || !strncmp(word, "mc_title", 8) || !strncmp(word, "ghc_", 4))
         for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)
-            if (!strcmp(words[i][0], word)) { GIVE((u32)words[i][1]); return; }
+            if (!strcmp(words[i][0], word)) { GIVE((u32)spoken(i)); return; }
 #endif
     o_Localize__C6LocaleG6Symbolb();
 }

@@ -17,6 +17,8 @@ SOURCES="installer/disc.cpp installer/answers.cpp installer/prepare.cpp installe
  src/disc/volume.cpp src/disc/crypt.cpp src/disc/sha1.cpp src/formats/dtb.cpp src/formats/dtb_text.cpp src/formats/midi.cpp
  src/milo/milo.cpp src/milo/objects.cpp src/gh1/install.cpp src/gh1/scene.cpp src/gh1/rig.cpp src/gh1/clips.cpp
  src/gh1/clip_set.cpp src/gh1/cameras.cpp src/gh1/crowd.cpp src/gh1/venues.cpp src/gh1/venue_scene.cpp src/gh1/scripts.cpp
+ src/gh1/career.cpp src/gh1/menus.cpp src/gh1/menu_scripts.cpp src/gh1/look.cpp src/gh1/screen.cpp src/gh1/screens.cpp
+ src/gh1/screen_gh2.cpp src/gh1/screen_objects.cpp src/gh1/screen_pictures.cpp src/gh1/screen_widgets.cpp
  src/gh1/songs.cpp src/gh1/sound.cpp src/gh1/guitars.cpp src/gh1/band.cpp src/content/vgs.cpp src/content/mogg.cpp
  src/content/vorbis.cpp src/content/games.cpp src/custom/lipsync.cpp src/custom/gh2_chart.cpp
  src/custom/chart.cpp src/custom/chart_rules.cpp src/custom/notes_chart.cpp src/custom/notes_mid.cpp src/custom/text.cpp src/custom/stage/band.cpp src/custom/stage/stage.cpp src/custom/stage/venue.cpp

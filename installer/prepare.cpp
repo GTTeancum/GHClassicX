@@ -9,6 +9,11 @@
 // Nothing added takes the place of a file of GH2's but its lists of songs,
 // characters, guitars, venues and words, which keep all they had.
 //
+// GH1 and Rocks the 80s are games of their own besides: what each has that is
+// not GH2's own file is under front/<game>/, and found before all else once
+// that game is the one picked (port/kernel.c). A file two of them share is
+// written once.
+//
 // ADDED.HDR, little-endian: "GHCA", version 1, how many parts, how many files,
 // each part's size, then the files in the order of `hash`: u64 hash of the
 // name (FNV-1a), u32 part, offset, size, unpacked size.
@@ -22,9 +27,11 @@
 #include "content/mogg.h"
 #include "content/setlists.h"
 #include "content/songs.h"
+#include "custom/lipsync.h"
 #include "disc/sha1.h"
 #include "disc/volume.h"
 #include "formats/dtb.h"
+#include "gh1/career.h"
 #include "gh1/clips.h"
 #include "gh1/guitars.h"
 #include "gh1/install.h"
@@ -35,6 +42,7 @@
 #include "runtime/ps2_disc_image.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -77,6 +85,11 @@ namespace prepare
             Job &m_job;
             int m_from, m_to;
         };
+
+        // GH1's venues, and the ones of GH2's its career plays in their place.
+        constexpr std::pair<const char *, const char *> kGh1Venues[] = {
+            {"basement", "battle"}, {"small_club", "small1"}, {"big_club", "big"}, {"theatre", "theatre"},
+            {"fest", "fest"}, {"arena", "arena"}, {"small_club_multi", "small2"}};
 
         std::wstring wide(const std::string &s) { return {s.begin(), s.end()}; }
 
@@ -261,6 +274,114 @@ namespace prepare
             out.push_back({"config/gen/guitars.dtb", made.size, 0u, made.read});
         }
 
+        // A song's pick for quickplay, (venue <x>) or the like: its value, to change.
+        dtb::Node *pickOf(dtb::Node &song, const char *what)
+        {
+            dtb::Node *picks = child(song, "quickplay"), *pick = picks ? child(*picks, what) : nullptr;
+            return pick && pick->nodes.size() > 1u ? &pick->nodes[1] : nullptr;
+        }
+
+        // Beside GH2 another game's song plays with what its own game picked
+        // for it, under the names those have here.
+        void ownPicks(dtb::Node &song)
+        {
+            const library::Added &added = library::added();
+            for (const char *game : {"gh1", "gh80s"})
+            {
+                const auto set = added.setlists.find(game);
+                bool its = false;
+                for (size_t t = 0u; set != added.setlists.end() && t < set->second.size(); ++t)
+                    for (const std::string &name : set->second[t].second)
+                        its = its || name == keyOf(song);
+                if (!its)
+                    continue;
+                if (dtb::Node *outfit = pickOf(song, "character_outfit"))
+                    for (const library::Outfit &o : added.outfits)
+                        if (o.game == game && o.own == outfit->text)
+                        {
+                            outfit->text = o.name;
+                            break;
+                        }
+                if (dtb::Node *venue = pickOf(song, "venue"))
+                {
+                    std::string own = venue->text;
+                    if (std::string(game) == "gh1")
+                        for (const auto &[name, slot] : kGh1Venues)
+                            if (own == slot)
+                            {
+                                own = name;
+                                break;
+                            }
+                    venue->text = std::string(game) + "_" + own;
+                }
+            }
+        }
+
+        // What was added and whose it is, for the program on the Xbox
+        // (port/games.c), which finds it in the game's own settings:
+        //   (ghc (songs (gh1 (gh1_basement iloverockandroll ...) ...) ...)
+        //        (outfits (<outfit> <game> <character>) ...)
+        //        (faces (<outfit> (blend 0.2) (length 1.0) (sung 3) (ahead 0.05) (poses (0 1 4) ...)) ...))
+        // A face's poses are by their place among its morph's frames; sung is
+        // the one a singer's mouth is open in (src/gh1/face.cpp).
+        dtb::Node addedList()
+        {
+            const library::Added &added = library::added();
+            dtb::Node sets = dtb::array({dtb::symbol("songs")}), outfits = dtb::array({dtb::symbol("outfits")}), faces = dtb::array({dtb::symbol("faces")});
+            for (const auto &[game, tiers] : added.setlists)
+            {
+                dtb::Node set = dtb::array({dtb::symbol(game)});
+                for (const auto &[tier, names] : tiers)
+                {
+                    dtb::Node list = dtb::array({dtb::symbol(tier)});
+                    for (const std::string &name : names)
+                        list.nodes.push_back(dtb::symbol(name));
+                    set.nodes.push_back(std::move(list));
+                }
+                sets.nodes.push_back(std::move(set));
+            }
+            for (const library::Outfit &o : added.outfits)
+                outfits.nodes.push_back(dtb::array({dtb::symbol(o.name), dtb::symbol(o.game), dtb::symbol(o.character)}));
+            for (const auto &[outfit, data] : added.faces)
+            {
+                const auto number = [&, &from = data](const char *key, float otherwise)
+                {
+                    const dtb::Node *found = dtb::find(from, key);
+                    const auto value = found && found->nodes.size() > 1u ? dtb::number(found->nodes[1]) : std::nullopt;
+                    return value ? static_cast<float>(*value) : otherwise;
+                };
+                const dtb::Node *poses = dtb::find(data, "poses"), *excitement = dtb::find(data, "excitement_poses"), *events = dtb::find(data, "event_list");
+                const auto place = [&](const std::string &pose)
+                {
+                    for (size_t i = 1u; poses && i < poses->nodes.size(); ++i)
+                        if (poses->nodes[i].text == pose)
+                            return static_cast<int>(i) - 1;
+                    return -1;
+                };
+                if (!poses || (!excitement && !events) || number("blend_time", 0.0f) <= 0.0f)
+                {
+                    std::cerr << "[installer] no face for " << outfit << std::endl;
+                    continue;
+                }
+                const auto one = [](const char *key, dtb::Node value) { return dtb::array({dtb::symbol(key), std::move(value)}); };
+                dtb::Node face = dtb::array({dtb::symbol(outfit), one("blend", dtb::real(number("blend_time", 0.0f))), one("length", dtb::real(number("pose_length", 1.0f))),
+                                             one("sung", dtb::integer(events ? place("open") : -1)), one("ahead", dtb::real(events ? number("event_offset", 0.0f) / 1000.0f : 0.0f))});
+                dtb::Node levels = dtb::array({dtb::symbol("poses")});
+                for (const dtb::Node &level : excitement ? excitement->nodes : std::vector<dtb::Node>())
+                    if (level.type == dtb::kArray && !level.nodes.empty() && level.nodes[0].type == dtb::kInt)
+                    {
+                        dtb::Node list = dtb::array({level.nodes[0]});
+                        for (size_t i = 1u; i < level.nodes.size(); ++i)
+                            if (const int at = place(level.nodes[i].text); at >= 0)
+                                list.nodes.push_back(dtb::integer(at));
+                        levels.nodes.push_back(std::move(list));
+                    }
+                face.nodes.push_back(std::move(levels));
+                faces.nodes.push_back(std::move(face));
+            }
+            return dtb::array({dtb::symbol("ghc"), sets, outfits, faces});
+        }
+
         // GH2's lists with everything added after what they had.
         std::vector<std::string> s_venues; // added, by name
 
@@ -275,9 +396,12 @@ namespace prepare
             dtb::Node songs = lists("config/gen/songs.dtb");
             for (const std::string &text : added.songs)
             {
-                const auto entry = dtb::parse(text);
+                auto entry = dtb::parse(text);
                 if (entry && entry->nodes.size() == 1u && !dtb::find(songs, keyOf(entry->nodes[0])))
+                {
+                    ownPicks(entry->nodes[0]);
                     songs.nodes.push_back(entry->nodes[0]);
+                }
                 else
                     std::cerr << "[installer] song left out: " << text.substr(0u, 40u) << std::endl;
             }
@@ -316,6 +440,7 @@ namespace prepare
                 worlds.nodes.back().text = name + "/" + name + ".dta";
             }
             put("world/gen/world_objects.dtb", worlds);
+            config.nodes.push_back(addedList());
             put("config/gen/gh2.dtb", config);
             put("ui/gen/ui.dtb", menus);
 
@@ -327,25 +452,6 @@ namespace prepare
                 if (known.insert(token).second)
                     words.nodes.push_back(dtb::array({dtb::symbol(token), dtb::string(text)}));
             put("ui/eng/gen/locale.dtb", words);
-
-            // What was added and whose it is, for the game's menus to offer.
-            dtb::Node all = dtb::array({}), sets = dtb::array({dtb::symbol("songs")}), outfits = dtb::array({dtb::symbol("outfits")});
-            for (const auto &[game, tiers] : added.setlists)
-            {
-                dtb::Node set = dtb::array({dtb::symbol(game)});
-                for (const auto &[tier, names] : tiers)
-                {
-                    dtb::Node list = dtb::array({dtb::symbol(tier)});
-                    for (const std::string &name : names)
-                        list.nodes.push_back(dtb::symbol(name));
-                    set.nodes.push_back(std::move(list));
-                }
-                sets.nodes.push_back(std::move(set));
-            }
-            for (const library::Outfit &o : added.outfits)
-                outfits.nodes.push_back(dtb::array({dtb::symbol(o.name), dtb::symbol(o.game), dtb::symbol(o.character)}));
-            all.nodes = {sets, outfits};
-            put("ghc/gen/library.dtb", all);
         }
 
         std::vector<uint8_t> whole(const library::File &file)
@@ -476,6 +582,126 @@ namespace prepare
             s_venues.push_back(name);
         }
 
+        // A game as itself: `theirs`, less what GH2 has byte for byte. GH2's
+        // lists as its disc has them stand in for those added to (`listed`).
+        void addFront(std::map<std::string, library::File> &all, const std::string &game, std::map<std::string, library::File> theirs,
+                      const std::vector<library::File> &listed)
+        {
+            const std::map<std::string, library::File> shared = all;
+            std::map<std::string, library::File> own;
+            for (library::File &file : library::disc(0u, ""))
+                own[file.name] = std::move(file);
+            const auto keep = [&](const std::string &name, const dtb::Node &root)
+            {
+                const auto made = ark::held(dtb::write(root));
+                theirs[name] = {name, made.size, 0u, made.read, {}};
+            };
+            if (theirs.count("config/gen/songs.dtb") == 0u) // GH2's songs that no list of its has (the lessons'), then its own
+            {
+                dtb::Node songs = lists("config/gen/songs.dtb");
+                std::set<std::string> gone;
+                const dtb::Node campaign = lists("config/gen/campaign.dtb"), store = lists("config/gen/store.dtb");
+                if (const dtb::Node *order = dtb::find(campaign, "order"))
+                    for (const dtb::Node &tier : order->nodes)
+                        for (const dtb::Node &song : tier.nodes)
+                            gone.insert(keyOf(song));
+                if (const dtb::Node *sold = dtb::find(store, "song"))
+                    for (const dtb::Node &song : sold->nodes)
+                        gone.insert(keyOf(song));
+                std::erase_if(songs.nodes, [&](const dtb::Node &n) { return n.type == dtb::kArray && gone.count(keyOf(n)) != 0u; });
+                std::set<std::string> its;
+                for (const auto &[tier, names] : library::added().setlists[game])
+                    its.insert(names.begin(), names.end());
+                for (const std::string &text : library::added().songs)
+                    if (const auto entry = dtb::parse(text); entry && entry->nodes.size() == 1u && its.count(keyOf(entry->nodes[0])) != 0u)
+                        songs.nodes.push_back(entry->nodes[0]);
+                keep("config/gen/songs.dtb", songs);
+            }
+            if (const auto settings = theirs.find("config/gen/gh2.dtb"); settings != theirs.end())
+            {
+                auto config = dtb::raw(whole(settings->second));
+                if (!config)
+                    throw Failure(L"The settings of " + wide(game) + L" could not be read.");
+                config->nodes.push_back(addedList());
+                keep("config/gen/gh2.dtb", *config);
+            }
+            const std::string locale = "ui/eng/gen/locale.dtb";
+            const auto its = theirs.find(locale);
+            auto words = its != theirs.end() ? dtb::raw(whole(its->second)) : std::optional(lists(locale));
+            if (!words)
+                throw Failure(L"The words of " + wide(game) + L" could not be read.");
+            std::set<std::string> known;
+            for (const dtb::Node &line : words->nodes)
+                known.insert(keyOf(line));
+            for (const auto &[token, text] : library::added().text)
+                if (known.insert(token).second)
+                    words->nodes.push_back(dtb::array({dtb::symbol(token), dtb::string(text)}));
+            keep(locale, *words);
+            for (const library::File &file : listed)
+                if (theirs.count(file.name) == 0u && own.count(file.name) != 0u)
+                    theirs[file.name] = own[file.name];
+            size_t kept = 0u, same = 0u;
+            uint64_t size = 0u;
+            for (auto &[name, file] : theirs)
+            {
+                if (name.ends_with(".pss") || (name.rfind("songs/", 0u) == 0u && shared.count(name) != 0u))
+                    continue;
+                if (const auto ours = own.find(name); ours != own.end() && shared.count(name) == 0u && !file.make && ours->second.size == file.size &&
+                                                      ours->second.unpacked == file.unpacked && whole(ours->second) == whole(file))
+                {
+                    ++same;
+                    continue;
+                }
+                ++kept;
+                size += file.size;
+                library::File out = std::move(file);
+                out.name = "front/" + game + "/" + name;
+                all[out.name] = std::move(out);
+            }
+            std::cerr << "[installer] " << game << " as itself: " << kept << " files, " << (size >> 20) << " MB; " << same << " are GH2's own" << std::endl;
+        }
+
+        // When the singer's mouth is open in every song, for a singer whose
+        // face has one pose for it, ghc/sung.bin: "GSUN", how many songs, for
+        // each in the order of its name's hash {hash, first, count}, then
+        // all their {from, to} in ms.
+        library::File sungFile(const std::map<std::string, library::File> &all)
+        {
+            auto sung = library::added().sung;
+            const auto add = [&](const std::string &path, const auto &bytes)
+            {
+                const std::string stem = path.substr(path.rfind('/') + 1u);
+                if (path.rfind("songs/", 0u) == 0u && path.ends_with(".voc") && !sung.count(stem.substr(0u, stem.size() - 4u)))
+                    sung[stem.substr(0u, stem.size() - 4u)] = custom::vocMouthOpen(bytes());
+            };
+            for (const auto &[name, file] : all)
+                if (file.read)
+                    add(name, [&, &from = file] { return whole(from); });
+            for (const library::File &file : library::disc(0u, "songs/"))
+                add(file.name, [&] { return whole(file); });
+            std::map<uint64_t, const std::vector<std::pair<float, float>> *> order;
+            for (const auto &[song, open] : sung)
+                if (!open.empty())
+                    order[hash(song)] = &open;
+            milo::Bytes head, times;
+            milo::putU32(head, 0x4e555347u);
+            milo::putU32(head, static_cast<uint32_t>(order.size()));
+            uint32_t first = 0u;
+            for (const auto &[of, open] : order)
+            {
+                for (const uint32_t v : {static_cast<uint32_t>(of), static_cast<uint32_t>(of >> 32u), first, static_cast<uint32_t>(open->size())})
+                    milo::putU32(head, v);
+                first += static_cast<uint32_t>(open->size());
+                for (const auto &[from, to] : *open)
+                    for (const float at : {from, to})
+                        milo::putU32(times, static_cast<uint32_t>(static_cast<int32_t>(std::lround(at * 1000.0f))));
+            }
+            head.insert(head.end(), times.begin(), times.end());
+            std::cerr << "[installer] " << order.size() << " songs with singing, " << first << " times a mouth opens" << std::endl;
+            const auto made = ark::held(std::move(head));
+            return {"ghc/sung.bin", made.size, 0u, made.read, {}};
+        }
+
         std::vector<library::File> convert(Job &job, const std::optional<size_t> (&at)[kDiscs])
         {
             std::vector<library::File> venues, files, listed;
@@ -486,15 +712,14 @@ namespace prepare
                 installGh1();
                 step.at(1u, 2u);
                 step.say(L"Converting Guitar Hero: venues");
-                const size_t layer = ark::addLayer(at[kGh1]);
-                gh1::addVenues(layer, *at[kGh1]);
-                static const std::pair<const char *, const char *> kVenues[] = {
-                    {"basement", "battle"}, {"small_club", "small1"}, {"big_club", "big"}, {"theatre", "theatre"},
-                    {"fest", "fest"}, {"arena", "arena"}, {"small_club_multi", "small2"}};
+                const auto career = library::added().fronts.find("gh1");
+                if (career == library::added().fronts.end())
+                    throw Failure(L"Guitar Hero's career could not be read from its disc.");
+                const size_t layer = career->second;
                 dtb::Macros none;
                 const auto words = dtb::read("ghui/eng/locale.dta", none, [&](const std::string &path) { return ark::readFile(*at[kGh1], path); });
                 const auto theirs = library::layer(layer);
-                for (const auto &[name, slot] : kVenues)
+                for (const auto &[name, slot] : kGh1Venues)
                 {
                     addVenue(venues, theirs, slot, std::string("gh1_") + name);
                     const dtb::Node *line = words ? dtb::find(*words, std::string(name) == "small_club_multi" ? "small_club" : name) : nullptr;
@@ -540,7 +765,45 @@ namespace prepare
             std::map<std::string, library::File> all;
             for (auto *from : {&files, &venues, &listed})
                 for (library::File &file : *from)
-                    all[file.name] = std::move(file);
+                    all[file.name] = file;
+            const auto byName = [](std::vector<library::File> from)
+            {
+                std::map<std::string, library::File> to;
+                for (library::File &file : from)
+                    to[file.name] = std::move(file);
+                return to;
+            };
+            if (at[kGh1])
+            {
+                gh1::addHighway(*at[kGh1]);
+                auto theirs = byName(library::layer(library::added().fronts.at("gh1")));
+                for (library::File &file : library::highway())
+                    if (auto made = file.make())
+                        theirs[file.name] = {file.name, made->size, 0u, made->read, {}};
+                // The menus' music, streamed off its disc.
+                const auto settings = theirs.find("config/gen/synth.dtb"); // without it they have GH2's
+                auto synth = settings != theirs.end() ? dtb::raw(whole(settings->second)) : std::nullopt;
+                dtb::Node *music = synth ? child(*synth, "metamusic") : nullptr;
+                if (const dtb::Node *loops = music ? dtb::find(*music, "music") : nullptr)
+                    for (size_t i = 1u; i < loops->nodes.size(); ++i)
+                    {
+                        const std::string name = "sfx/streams/" + loops->nodes[i].text + ".vgs";
+                        for (library::File &file : library::disc(*at[kGh1], name))
+                            theirs[name] = std::move(file);
+                        if (theirs.count(name) == 0u)
+                            throw Failure(L"Guitar Hero's menu music is missing from its disc: " + wide(name) + L".");
+                    }
+                addFront(all, "gh1", std::move(theirs), listed);
+            }
+            if (at[kGh80s])
+            {
+                auto theirs = byName(library::disc(*at[kGh80s], ""));
+                if (const auto front = library::added().fronts.find("gh80s"); front != library::added().fronts.end())
+                    for (library::File &file : library::layer(front->second))
+                        theirs[file.name] = std::move(file);
+                addFront(all, "gh80s", std::move(theirs), listed);
+            }
+            all["ghc/sung.bin"] = sungFile(all);
             std::vector<library::File> out;
             for (auto &[name, file] : all)
                 out.push_back(std::move(file));
@@ -581,6 +844,7 @@ namespace prepare
             // Songs first, in parts of their own: the rest is small and changes more.
             std::stable_partition(files.begin(), files.end(), [](const library::File &f) { return f.name.rfind("songs/", 0u) == 0u; });
             bool songs = false; // what the open part holds
+            std::map<std::pair<uint32_t, std::string>, Place> written; // by size and contents, all but the songs
             for (library::File &file : files)
             {
                 std::optional<ark::Made> made;
@@ -604,6 +868,24 @@ namespace prepare
                 const bool song = file.name.rfind("songs/", 0u) == 0u;
                 if (out && (out->size() + file.size > kMostInPart || (!song && songs)))
                     close();
+                if (!song)
+                {
+                    const auto bytes = whole(file);
+                    const auto [place, first] = written.try_emplace({file.size, sha1Hex(bytes.data(), bytes.size())}, Place{});
+                    if (!first && place->second.unpacked == file.unpacked)
+                    {
+                        places.push_back(place->second);
+                        places.back().hash = hash(file.name);
+                        done += made ? 30u << 20 : file.size;
+                        file.read = nullptr;
+                        continue;
+                    }
+                    if (out && out->size() + file.size > kMostInPart)
+                        close();
+                    if (!out)
+                        out.emplace(gen / ("ADDED_" + std::to_string(parts.size()) + ".ARK"));
+                    place->second = {0u, static_cast<uint32_t>(parts.size()), static_cast<uint32_t>((out->size() + kSector - 1u) / kSector * kSector), file.size, file.unpacked};
+                }
                 if (!out)
                     out.emplace(gen / ("ADDED_" + std::to_string(parts.size()) + ".ARK"));
                 songs = song;

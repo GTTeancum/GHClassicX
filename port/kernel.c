@@ -341,28 +341,40 @@ static void added_open(void) {
     say("added library: %u files in %u archives\n", (unsigned)added_files, (unsigned)added_parts);
 }
 static u32 gh2_parts(u32 archive) { return U32(archive); }
-void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offset, &size, &unpacked size
+static const struct Added* added_find(const char* in, const char* name) {
     added_open();
-    if (A1 && added_files) {
-        const char* name = TEXT(A1);
-        while (name[0] == '.' && name[1] == '/') name += 2;
-        u64 hash = 0xcbf29ce484222325ull;
-        for (; *name; ++name) hash = (hash ^ (u8)*name) * 0x100000001b3ull;
-        u32 from = 0, to = added_files;
-        while (from < to) {
-            const u32 mid = (from + to) / 2;
-            if (added[mid].hash < hash) from = mid + 1; else to = mid;
-        }
-        if (from < added_files && added[from].hash == hash) {
-            U32(A2) = gh2_parts(A0) + added[from].part;
-            U32(A3) = added[from].at;
-            U32(R.r[8]) = added[from].size;
-            U32(R.r[9]) = added[from].unpacked;
-            GIVE(1);
-            return;
-        }
+    u64 hash = 0xcbf29ce484222325ull;
+    for (; *in; ++in) hash = (hash ^ (u8)*in) * 0x100000001b3ull;
+    for (; *name; ++name) hash = (hash ^ (u8)*name) * 0x100000001b3ull;
+    u32 from = 0, to = added_files;
+    while (from < to) {
+        const u32 mid = (from + to) / 2;
+        if (added[mid].hash < hash) from = mid + 1; else to = mid;
+    }
+    return from < added_files && added[from].hash == hash ? &added[from] : 0;
+}
+int added_size(const char* name) { const struct Added* f = added_find("", name); return f ? (int)f->size : -1; }
+int added_read(const char* name, u32 at, void* to, u32 size) {
+    const struct Added* f = added_find("", name);
+    if (!f || at > f->size || size > f->size - at) return -1;
+    return machine_read(added_part[f->part].file, (u64)f->at + at, to, size);
+}
+void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offset, &size, &unpacked size
+    const char *name = A1 ? TEXT(A1) : "", *in[3];
+    while (name[0] == '.' && name[1] == '/') name += 2;
+    added_open();
+    for (int i = 0, n = *name && added_files ? game_places(name, in) : 0; i < n; ++i) {
+        const struct Added* f = added_find(in[i], name);
+        if (!f) continue;
+        U32(A2) = gh2_parts(A0) + f->part;
+        U32(A3) = f->at;
+        U32(R.r[8]) = f->size;
+        U32(R.r[9]) = f->unpacked;
+        GIVE(1);
+        return;
     }
     o_GetFileInfo__7ArchivePCcRiRUiT2T2();
+    if (!R.r[2]) say("not in the archives: %s\n", name);
 }
 void n_IsValidBlock__7Archiveii(void) { // archive, part, block
     const u32 part = A1 - gh2_parts(A0);

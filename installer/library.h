@@ -2,6 +2,7 @@
 // Everything the installer adds beside GH2's own files: one library, each
 // game's things under names of their own, so that any goes with any other.
 #include "disc/ark.h"
+#include "formats/dtb.h"
 
 #include <functional>
 #include <map>
@@ -33,6 +34,9 @@ namespace library
         std::vector<Outfit> outfits;
         std::map<std::string, std::vector<std::pair<std::string, std::vector<std::string>>>> setlists; // game: tier, songs
         std::map<std::string, std::string> bands;             // game/member, its own
+        std::map<std::string, size_t> fronts;                 // game: the layer that makes it a game of its own
+        std::vector<std::pair<std::string, gh2::dtb::Node>> faces; // outfit, its face_data as its disc has it
+        std::map<std::string, std::vector<std::pair<float, float>>> sung; // song, when its singer's mouth is open, in seconds
     };
     Added &added();
 
@@ -41,4 +45,5 @@ namespace library
     std::vector<File> layer(size_t which);  // one layer's own files
     std::vector<File> whenIn(size_t venuesOf); // other games' files as that game's venues need them
     std::vector<File> disc(size_t which, const std::string &prefix);
+    std::vector<File> highway();            // GH1's art on GH2's track and HUD (gh1::addHighway)
 }

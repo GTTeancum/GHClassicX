@@ -188,6 +188,7 @@ void pc_sound(void) {
 }
 
 int machine_save_ready(void) { return 0; } // saving and controllers are the Xbox's
+void machine_again(void) { exit(0); }
 u32 machine_save_room(void) { return 0; }
 int machine_saved(const char* name, int older, void* head, unsigned head_size, void* rest, unsigned rest_size) { return -1; }
 int machine_save(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) { return 0; }

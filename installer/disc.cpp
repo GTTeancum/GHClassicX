@@ -118,13 +118,24 @@ namespace library
         return out;
     }
 
+    static bool ofHighway(const std::string &name) { return name.rfind("track/", 0u) == 0u || name.rfind("hud/", 0u) == 0u; }
+    std::vector<File> highway()
+    {
+        std::vector<File> out;
+        for (const auto &[name, makers] : gh2::ark::s_discs[0].makers)
+            if (ofHighway(name))
+                out.push_back({name, 0u, 0u, nullptr, makers.back().make});
+        return out;
+    }
+
     std::vector<File> whenIn(size_t venuesOf)
     {
         std::map<std::string, File> all; // the disc searched first wins
         for (size_t d = gh2::ark::s_discs.size(); d-- > 0u;)
             if (d != venuesOf)
                 for (const auto &[name, makers] : gh2::ark::s_discs[d].makers)
-                    all[name] = {name, 0u, 0u, nullptr, makers.back().make};
+                    if (!ofHighway(name))
+                        all[name] = {name, 0u, 0u, nullptr, makers.back().make};
         std::vector<File> out;
         for (auto &[name, file] : all)
             out.push_back(std::move(file));

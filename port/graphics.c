@@ -1267,6 +1267,9 @@ void n_SetProgressiveScan__7Optionsb(void) {
 static int drawing;
 void n_BeginDrawing__5PsRnd(void) {
     const u32 self = A0, sp = R.sp;
+    games_draw();
+    R.sp = sp;
+    R.r[4] = (s32)self;
     machine_wait_frame();
     f_001d58d0(); // the shared renderer's own BeginDrawing
     R.sp = sp;

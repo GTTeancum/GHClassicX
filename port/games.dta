@@ -1,0 +1,104 @@
+; Which game's career, songs of the other games in GH2's lists, and what Guitar Hero's own screens call for
+; (src/gh1/menus.dta, src/gh1/scripts.dta). {setup_panel games ...} is answered by port/games.c.
+{func ghc_select {synth play_sequence button_select}}
+; Its scripts ask whose band it is: its own, wherever they are run (games.c).
+{func band ($what) {if_else {== $what room_kit} 1 classic}}
+; Its audio settings have two rows more, for playing left handed, which GH2 has with the video settings.
+{func ghc_gh1_audio_rows
+ ($panel)
+ {do
+  ($dir {$panel loaded_dir})
+  {{$dir find gs_band.sld} set nav_down {$dir find gs_guitar.sld}}
+  {{$dir find gs_guitar.sld} set nav_down {$dir find gs_sfx.sld}}
+  {{$dir find gs_sfx.sld} set nav_down {$dir find gs_stereo.btn}}
+  {{$dir find gs_stereo.btn} set nav_down {$dir find gs_band.sld}}
+  {foreach $o (gs_left_p1.btn gs_left_p2.btn)
+   {if {$dir exists $o}
+    {{$dir find $o} set_showing FALSE}
+    {$panel disable {$dir find $o}}
+    {{$dir find $o} set nav_down {$dir find $o}}}}}}
+{func ghc_gh1_audio_miss ($panel $picked) 0}
+
+; CAREER on the main menu, as main.dta has it.
+{func ghc_career
+ {main_panel reset_player_settings}
+ {set $main_entered TRUE}
+ {gamecfg set mode career}
+ {if_else {> {campaign num_profiles} 0}
+  {ui goto_screen chooseprof_screen}
+  {do
+   {nameprof_screen set back_screen main_screen}
+   {nameprof_screen set is_editing FALSE}
+   {nameprof_screen set profile_slot 0}
+   {nameprof_screen set next_screen sel_difficulty_screen}
+   {ui goto_screen nameprof_screen}}}}
+{new GHPanel ghc_games_panel
+ (file "ui/sel_speed.milo")
+ (focus speed0.btn)
+ (buttons (speed0.btn speed1.btn speed2.btn speed3.btn))
+ (games (gh1 gh2 gh80s))
+ (names ("GUITAR HERO" "GUITAR HERO II" "ROCKS THE 80S"))
+ (enter
+  {title.lbl set_localized "SELECT GAME"}
+  {do
+   ($dir {$this loaded_dir})
+   ($last speed0.btn)
+   ($now {setup_panel games now})
+   {foreach_int $i 0 4
+    {do
+     ($btn {elem [buttons] $i})
+     {if_else {&& {< $i 3} {setup_panel games has {elem [games] {min $i 2}}}}
+      {do
+       {{$dir find $btn} set text_token {elem [names] $i}}
+       {$this enable {$dir find $btn}}
+       {{$dir find $btn} set_showing TRUE}
+       {{$dir find $last} set nav_down {$dir find $btn}}
+       {set $last $btn}
+       {if {== $now {elem [games] $i}} {$this set_focus $btn}}}
+      {do
+       {{$dir find $btn} set_showing FALSE}
+       {$this disable {$dir find $btn}}
+       {{$dir find $btn} set nav_down {$dir find $btn}}}}}}
+   {{$dir find $last} set nav_down {$dir find speed0.btn}}})
+ (pick
+  ($game)
+  {if_else {== $game {setup_panel games now}}
+   {ui goto_screen {setup_panel games onward}}
+   {do {setup_panel games go $game} {autosave_goto ghc_leave_screen}}})
+ (SELECT_START_MSG
+  {switch $component
+   (speed0.btn {$this pick gh1})
+   (speed1.btn {$this pick gh2})
+   (speed2.btn {$this pick gh80s})})}
+{new GHScreen ghc_games_screen
+ (panels meta ghc_games_panel helpbar)
+ (focus ghc_games_panel)
+ (helpbar (default ((fret1 help_continue) (fret2 help_back) (strum help_updown))))
+ (BUTTON_DOWN_MSG
+  {if {== $button kPad_Tri}
+   {$this backwards_anim}
+   {synth play_sequence button_back.cue}
+   {ui goto_screen main_screen}}
+  kDataUnhandled)
+ (allow_back FALSE)}
+{new GHScreen ghc_leave_screen
+ (allow_back FALSE)
+ (animate_transition FALSE)
+ (TRANSITION_COMPLETE_MSG {setup_panel games leave})}
+
+; The yellow fret turns GH2's song lists over to the next game's.
+(amend sel_song_panel
+ (BUTTON_DOWN_MSG
+  {if_else
+   {&& {== $button kPad_Circle} {! {ui in_transition}} {song_provider get_quickplay} {setup_panel games next}}
+   {do
+    {setup_panel games turn}
+    {synth play_sequence button_toggle}
+    {game set_song_index 0}
+    {$this refresh}
+    1}
+   kDataUnhandled}))
+(amend qp_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend practice_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend multi_vs_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend multi_fo_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))

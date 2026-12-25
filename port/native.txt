@@ -216,3 +216,22 @@ LoadData1__Fv
 +GotoScreen__9UIManagerP8UIScreenbT2
 +Localize__C6LocaleG6Symbolb
 OnPlayMovie__9MetaPanelG6Symbol
+# Which game is played, and what is Guitar Hero's own (games.c).
++AddLoadChar__FRQ211stlpmtx_stdt4list2ZP9CharacterZQ211stlpmtx_stdt12StlNodeAlloc1ZP9CharacterPCcT1
++SetFullness__10WorldCrowdff
++func_0019a798
++Interp__12CamShotFrameP7CamShotRC12CamShotFrameffP6RndCam
++__8RndMorphi
++_$_8RndMorph
++SetExcitementLevel__9GamePanel15ExcitementLevel
++IsEncoreSong__C13CampaignStateG6Symbol
++IsEncoreUnlockPossible__13CampaignStateG6Symbol
++IsNewEncoreUnlock__13CampaignStateG6SymbolRb
++CheckUnlockVenue__13CampaignStateG6Symbol
++GetBlurb__C12SongProvideri
++GetHighScore__C12SongProvideri
++InitData__12SongProviderP6RndDir
++IsActive__C12SongProvideri
++GapSize__C12SongProvideri
++GetVenueForSong__C12CampaignDataG6Symbol
++IsVenueUnlockedQuickplay__C8CampaignG6Symbol

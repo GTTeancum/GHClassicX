@@ -4,7 +4,8 @@
 #include <string.h>
 
 enum { GREEN = 2, RED = 0x20, BLUE = 0x40, SELECT = 0x100, START = 0x800, UP = 0x1000, DOWN = 0x4000 };
-enum { SONGS = 40, KEPT = 44, NAME = 32 }; // a few more than there are, should the end not show
+enum { KEPT = 44, NAME = 32 }; // a few more than there are, should the end not show
+#define SONGS robot_songs()
 enum { PRESS = 120, SETTLE = 900, AGAIN = 1300, SECOND = 1000, MINUTE = 60000 };
 enum { TRIES = 12, WILD = 30, ROADS = 12 }; // presses of the right button, then of any, then roads out, before the next is tried
 enum { VISITS = 50, PAUSES = 4 }; // screens passed without a song, and pauses to wake one, before the same

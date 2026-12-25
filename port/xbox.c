@@ -384,10 +384,10 @@ int machine_save(const char* name, const void* head, unsigned head_size, const v
     saving = 0;
     return fine;
 }
-// Back to the dashboard, asked for on a controller. A save is finished first, and the graphics chip its picture.
-void machine_go_home(void) {
+// Out of the program, to the dashboard or to its own beginning. A save is finished first, and the graphics chip its picture.
+static void leave(int home) {
     extern volatile u32 gpu_hold;
-    say("leaving for the dashboard\n");
+    say(home ? "leaving for the dashboard\n" : "beginning again\n");
     for (int i = 0; saving && i < 500; ++i) Sleep(10);
     gpu_hold = 1;
     for (int i = 0; gpu_hold != 2 && i < 100; ++i) Sleep(10);
@@ -398,11 +398,21 @@ void machine_go_home(void) {
     if (!LaunchDataPage || !still) HalReturnToFirmware(HalRebootRoutine);
     MmPersistContiguousMemory(LaunchDataPage, 4096, TRUE);
     memset((void*)LaunchDataPage, 0, 4096);
-    LaunchDataPage->Header.dwLaunchDataType = LDT_LAUNCH_DASHBOARD;
+    LaunchDataPage->Header.dwLaunchDataType = home ? LDT_LAUNCH_DASHBOARD : LDT_TITLE;
     LaunchDataPage->Header.dwTitleId = CURRENT_XBE_HEADER->CertificateHeader->TitleID;
+    if (!home) { // \\Device\\Harddisk0\\Partition6\\GHClassicX;default.xbe
+        char* const path = (char*)LaunchDataPage->Header.szLaunchPath;
+        snprintf(path, sizeof LaunchDataPage->Header.szLaunchPath, "%.*s", XeImageFileName->Length, XeImageFileName->Buffer);
+        char* const last = strrchr(path, '\\');
+        if (last) *last = ';';
+    }
     __asm__ volatile("sfence\n wbinvd" : : : "memory"); // it has to be in memory itself before the restart
     HalReturnToFirmware(HalQuickRebootRoutine);
 }
+void machine_go_home(void) { leave(1); }
+// The game asks for this in the middle of a picture, which has to be finished first: so not from its own thread.
+static DWORD WINAPI again_thread(void* unused) { leave(0); return 0; }
+void machine_again(void) { if (!CreateThread(0, 16 << 10, again_thread, 0, 0, 0)) fail("no thread to begin again"); }
 
 // --- Switching between GH2's threads: one native stack each ---
 struct Stack { u32 esp, base, limit, chain; };

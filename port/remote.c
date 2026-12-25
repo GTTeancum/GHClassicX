@@ -120,6 +120,7 @@ void machine_save_log(void);
 void machine_pool(void);
 int robot_ask(const char* line, char* answer, int size) { return tell(line, answer, size); }
 void robot_leave(void) { machine_robot_leave(); }
+int robot_songs(void) { return game_songs(); }
 void robot_note(int save) { // the game's own memory: how much is free, and the largest piece
     char line[200];
     int n = 0;

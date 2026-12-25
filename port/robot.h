@@ -14,5 +14,6 @@ uint32_t robot(const struct Sight* see, int how); // the buttons to hold down no
 // Provided for it:
 int robot_ask(const char* line, char* answer, int size); // the game's own script; 0: the game did not understand
 void robot_note(int save);                               // write down how much memory is free; save: make sure the log is on the disk
+int robot_songs(void);                                   // how many the career has
 void robot_leave(void);                                  // the end: give the console back
 void say(const char* format, ...);

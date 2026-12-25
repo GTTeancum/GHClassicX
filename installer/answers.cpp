@@ -10,10 +10,10 @@
 #include "content/outfits.h"
 #include "content/setlists.h"
 #include "content/songs.h"
-#include "gh1/career.h"
 #include "gh1/face.h"
 #include "hub/menu_guitarist.h"
 #include "script.h"
+#include "ui/classic_scene.h"
 
 namespace library
 {
@@ -107,7 +107,7 @@ namespace gh2
         added().bands[game + "/" + member] = own;
     }
     void encores::none(const std::string &) {}
-    void campaigns::add(const std::string &, size_t) {}
+    void campaigns::add(const std::string &game, size_t front) { added().fronts[game] = front; }
     void campaigns::over(size_t) {}
     const std::string &campaigns::venueGame()
     {
@@ -115,10 +115,10 @@ namespace gh2
         return game;
     }
     void content::addCardGame(size_t, const std::string &, bool, uint32_t, const std::string &, int) {}
-    void gh1::addCareer(size_t, const std::vector<Guitarist> &) {}
-    void gh1::addHighway(size_t) {}
-    bool gh1::addFace(const std::string &, const dtb::Node &) { return true; }
-    void gh1::addSinging(const std::string &, std::vector<std::pair<float, float>>) {}
+    bool campaigns::gh1Highway() { return true; } // asked of GH1's own files alone
+    bool addClassicLogo(milo::Dir &, const std::string &, const std::string &) { return true; }
+    bool gh1::addFace(const std::string &outfit, const dtb::Node &data) { added().faces.emplace_back(outfit, data); return true; }
+    void gh1::addSinging(const std::string &song, std::vector<std::pair<float, float>> open) { added().sung[song] = std::move(open); }
     bool menu_guitarist::addWalkOns(milo::Dir &, const std::string &) { return true; }
     void script::addCommand(const char *, Command) {}
     std::string script::Call::symbol(int) const { return {}; }

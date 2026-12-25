@@ -1,0 +1,473 @@
+// Which game is played. Guitar Hero and Rocks the 80s are GH2's own program over other files: the installer puts each
+// game's under front/<game>/ in the added library (installer/prepare.cpp), and those are found before all else while it
+// is the one picked. Each has its save. Going over to another begins the program again, straight into its career.
+// Beside GH2 every game's songs, players and venues are there at once: here are GH2's song lists for them, and what
+// Guitar Hero did otherwise than GH2, wherever its venues or its own files are played (src/content, src/gh1 on the PC).
+#include "runtime.h"
+#include "functions.h"
+#include <stdio.h>
+#define A0 ((u32)R.r[4])
+#define A1 ((u32)R.r[5])
+#define A2 ((u32)R.r[6])
+#define A3 ((u32)R.r[7])
+#define GIVE(v) (R.r[2] = (s32)(v))
+#define TEXT(a) ((const char*)AT(a))
+
+enum { GH2, GH1, GH80S, GAMES };
+static const struct { const char *name, *front, *save, *title; } game[GAMES] = {
+    {"gh2", "", "save", "Guitar Hero II"},
+    {"gh1", "front/gh1/", "save_gh1", "Guitar Hero"},
+    {"gh80s", "front/gh80s/", "save_gh80s", "Guitar Hero Encore: Rocks the 80s"},
+};
+// GH2's own
+enum { GAME_CONFIG = 0x3e0000 - 23800, MODE = 60, VENUE = 612, SONG = 616, CAMPAIGN = 0x3e0000 - 23780, NOTHING = 0x3e0000 - 6520, // the empty name
+       LOCALE = 0x520000 - 3656, TASKS = 0x51ee40, NUMBER = 0x3f8408, DATA_BEGINS = 0x3d0000 };
+enum { INTEGER = 0, FLOAT = 1, SYMBOL = 5, ARRAY = 16, COMMAND = 17 }; // kinds of value in a script
+
+static struct { u32 now, career; } chosen; // career: straight into it, once
+static int there(int g) {
+    char name[64];
+    snprintf(name, sizeof name, "%sconfig/gen/gh2.dtb", game[g].front);
+    return !g || added_size(name) > 0;
+}
+static u32 now(void) {
+    static int known;
+    if (!known) {
+        known = 1;
+        if (load_checked("game", &chosen, sizeof chosen) || chosen.now >= GAMES || !there(chosen.now)) chosen.now = chosen.career = 0;
+        say("games: %s%s\n", game[chosen.now].title, chosen.career ? ", straight into its career" : "");
+    }
+    return chosen.now;
+}
+const char* game_save(void) { return game[now()].save; }
+const char* game_title(void) { return game[now()].title; }
+int game_songs(void) { return now() == GH2 ? 40 : 30; } // of its career
+
+static int in_gh1(void) { // its venues, whoever's song it is
+    if (now() == GH1) return 1;
+    const u32 config = U32(GAME_CONFIG), venue = config ? U32(config + VENUE) : 0;
+    return venue && !strncmp(TEXT(venue), "gh1_", 4);
+}
+int game_places(const char* name, const char* in[3]) { // where a file is looked for before GH2's archive, in order
+    int n = 0;
+    const u32 g = now();
+    if (!strncmp(name, "songs/", 6) && in_gh1()) in[n++] = "gh1/"; // charts with the drummer's rests, which its venues show
+    if (g) in[n++] = game[g].front;
+    in[n++] = "";
+    return n;
+}
+
+static u32 symbol(const char* text) {
+    static u32 made;
+    R.r[4] = (s32)(u32)&made;
+    R.r[5] = (s32)(u32)text;
+    f_002d3a48();
+    return made;
+}
+static int is(u32 name, const char* text) { return name && !strcmp(TEXT(name), text); }
+static int count(u32 array) { return array ? S16(array + 8) : 0; }
+static u32 at(u32 array, int i) { return U32(array) + i * 8; }
+static u32 value(u32 array, int i) { return i < count(array) ? U32(at(array, i)) : 0; }
+static u32 kind(u32 array, int i) { return i < count(array) ? U32(at(array, i) + 4) : INTEGER; }
+static u32 find(u32 array, const char* key) { // the array in it that begins with that word
+    for (int i = 0; i < count(array); ++i) {
+        const u32 one = kind(array, i) == ARRAY ? value(array, i) : 0;
+        if (one && kind(one, 0) == SYMBOL && is(value(one, 0), key)) return one;
+    }
+    return 0;
+}
+static float number(u32 array, const char* key) {
+    const u32 one = find(array, key);
+    return !one ? 0 : kind(one, 1) == FLOAT ? ps2_float(value(one, 1)) : (float)(s32)value(one, 1);
+}
+static u32 added(const char* what) { // from the installer's list in the game's settings
+    f_002a8680();
+    return find(find((u32)R.r[2], "ghc"), what);
+}
+
+// --- Guitar Hero's own band, crowd and cameras ---
+void n_AddLoadChar__FRQ211stlpmtx_stdt4list2ZP9CharacterZQ211stlpmtx_stdt12StlNodeAlloc1ZP9CharacterPCcT1(void) { // list, as whom, which
+    const s64 list = R.r[4], whom = R.r[5];
+    if (in_gh1() && strncmp(TEXT(A1), "guitarist", 9)) {
+        char path[128], name[48];
+        for (int room = 1; room >= 0; --room) { // its drummer sits at the kit of the room
+            snprintf(name, sizeof name, "%sgh1%s", TEXT(A2), room ? "_room" : "");
+            snprintf(path, sizeof path, "char/%s/og/gen/%s.milo_ps2", name, name);
+            if (added_size(path) <= 0) continue;
+            const u32 own = symbol(name);
+            R.r[4] = list; R.r[5] = whom; R.r[6] = (s32)own;
+            break;
+        }
+    }
+    o_AddLoadChar__FRQ211stlpmtx_stdt4list2ZP9CharacterZQ211stlpmtx_stdt12StlNodeAlloc1ZP9CharacterPCcT1();
+}
+void n_SetFullness__10WorldCrowdff(void) { // its people are cut out by how solid they are, not by a hard edge
+    enum { CARD = 0xb4, BLEND = 0x2c, BY_ALPHA = 3 };
+    const u32 mat = U32(A0 + CARD);
+    if (mat && in_gh1()) U32(mat + BLEND) = BY_ALPHA;
+    o_SetFullness__10WorldCrowdff();
+}
+void n_func_0019a798(void) { // camera, distance, nearest, farthest, amount: its blur grew over twice the distance
+    if (R.f[15] > 0 && in_gh1()) R.f[14] = 2 * R.f[12] / R.f[15];
+    o_func_0019a798();
+}
+void n_Interp__12CamShotFrameP7CamShotRC12CamShotFrameffP6RndCam(void) { // its shots hold their spot by the picture's width
+    enum { X = 0x100, Y = 0x124, W = 0x2d4 + 8, H = 0x2d4 + 12, SPOT = 0x60 };
+    const u32 cam = A3, from = A0 + SPOT, to = A2 + SPOT;
+    const float y = -F32(cam + Y), w = F32(cam + W), h = F32(cam + H);
+    if (!in_gh1() || y <= 0 || w <= 0 || h <= 0) { o_Interp__12CamShotFrameP7CamShotRC12CamShotFrameffP6RndCam(); return; }
+    const float wide = F32(cam + X) / y / (.75f * h / w), was[2] = {F32(from), F32(to)};
+    F32(from) = was[0] * wide;
+    if (to != from) F32(to) = was[1] * wide;
+    o_Interp__12CamShotFrameP7CamShotRC12CamShotFrameffP6RndCam();
+    F32(from) = was[0];
+    F32(to) = was[1];
+}
+
+// --- Guitar Hero's faces: src/gh1/face.cpp, which tells whose they are and how they go ---
+enum { FACES = 24, MORPHS = 32, NAME = 0x14, DIR = 0x18, TIMER = 0x28, MOUTHS = 1024 };
+static struct Data { const char* outfit; unsigned letters; float blend, length, ahead; s32 sung; u32 poses; } face_data[FACES];
+static int face_datas = -1;
+static struct Morph { u32 self; const struct Data* data; u32 dir; int known, pose, next; float blend; } morphs[MORPHS]; // the pose on it now
+static struct Face { u32 dir; const struct Data* data; float timer, blend; int pose, next, used; } faces[8];
+static s32 excitement = -1; // as a song set it for this picture
+void n___8RndMorphi(void) {
+    for (int i = 0; i < MORPHS; ++i) if (!morphs[i].self) { memset(&morphs[i], 0, sizeof morphs[i]); morphs[i].self = A0; morphs[i].pose = -1; break; }
+    o___8RndMorphi();
+}
+void n__$_8RndMorph(void) {
+    for (int i = 0; i < MORPHS; ++i) if (morphs[i].self == A0) morphs[i].self = 0;
+    o__$_8RndMorph();
+}
+void n_SetExcitementLevel__9GamePanel15ExcitementLevel(void) {
+    excitement = (s32)A1;
+    o_SetExcitementLevel__9GamePanel15ExcitementLevel();
+}
+static void faces_known(void) {
+    const u32 list = added("faces");
+    face_datas = 0;
+    for (int i = 1; i < count(list) && face_datas < FACES; ++i) {
+        const u32 one = value(list, i);
+        struct Data* const d = &face_data[face_datas];
+        if (kind(list, i) != ARRAY || kind(one, 0) != SYMBOL) continue;
+        d->outfit = TEXT(value(one, 0));
+        d->letters = (unsigned)strlen(d->outfit);
+        d->blend = number(one, "blend");
+        d->length = number(one, "length");
+        d->ahead = number(one, "ahead");
+        d->sung = (s32)number(one, "sung");
+        d->poses = find(one, "poses");
+        if (d->blend > 0) ++face_datas;
+    }
+    say("games: %d faces of Guitar Hero's\n", face_datas);
+}
+static int mouth_open(float seconds) { // of the singer of the song that is played
+    static u32 song;
+    static s32 open[MOUTHS][2];
+    static int opens;
+    const u32 config = U32(GAME_CONFIG), name = config ? U32(config + SONG) : 0;
+    if (!name) return 0;
+    if (name != song) { // {hash, first, count} of each song in order, then all their times
+        struct { u32 magic, songs; } head;
+        struct { u32 hash[2], first, count; } one;
+        song = name;
+        opens = 0;
+        u64 hash = 0xcbf29ce484222325ull;
+        for (const char* c = TEXT(name); *c; ++c) hash = (hash ^ (u8)*c) * 0x100000001b3ull;
+        if (added_read("ghc/sung.bin", 0, &head, sizeof head) != sizeof head || head.magic != 0x4e555347) return 0;
+        for (u32 from = 0, to = head.songs; from < to;) {
+            const u32 mid = (from + to) / 2;
+            if (added_read("ghc/sung.bin", sizeof head + mid * sizeof one, &one, sizeof one) != sizeof one) return 0;
+            const u64 its = one.hash[0] | (u64)one.hash[1] << 32;
+            if (its == hash) {
+                const u32 n = one.count < MOUTHS ? one.count : MOUTHS;
+                if (added_read("ghc/sung.bin", sizeof head + head.songs * sizeof one + one.first * 8, open, n * 8) == (int)(n * 8)) opens = (int)n;
+                break;
+            }
+            if (its < hash) from = mid + 1; else to = mid;
+        }
+        say("games: %s, a mouth that opens %d times\n", TEXT(name), opens);
+    }
+    const s32 ms = (s32)(seconds * 1000);
+    int low = 0, high = opens;
+    while (low < high) { const int mid = (low + high) / 2; if (open[mid][0] <= ms) low = mid + 1; else high = mid; }
+    return low && open[low - 1][1] >= ms;
+}
+static void to_pose(struct Face* f, int p) { // half way there and back again, the way it came
+    if (f->blend != 1 && f->pose == p) { f->pose = f->next; f->next = p; f->blend = 1 - f->blend; }
+    else if (f->blend == 1 ? f->pose != p : f->next != p) { f->next = p; f->blend = 0; }
+}
+static void face_goes(struct Face* f, float passed, float seconds) {
+    static u32 seed = 1;
+    const struct Data* const d = f->data;
+    f->timer += passed;
+    if (d->sung >= 0) to_pose(f, mouth_open(seconds + d->ahead) ? d->sung : 0);
+    else if (f->timer > d->length)
+        for (int i = 1; i < count(d->poses); ++i) {
+            const u32 level = value(d->poses, i);
+            const int n = count(level) - 1;
+            if ((s32)value(level, 0) != excitement || n < 1) continue;
+            f->timer = 0;
+            seed = seed * 1664525 + 1013904223;
+            int k = (int)((seed >> 16) % (u32)n);
+            if ((int)value(level, 1 + k) == f->pose) k = (k + 1) % n;
+            to_pose(f, (int)value(level, 1 + k));
+        }
+    if (f->blend != 1) {
+        f->blend += passed / d->blend;
+        if (f->blend > 1) { f->blend = 1; f->pose = f->next; }
+    }
+}
+static float eased(float x) { // half a cosine: (1 - cos(pi x)) / 2
+    const float a = (x - .5f) * 3.14159265f, b = a * a;
+    return .5f + .5f * a * (1 + b * (-1.f / 6 + b * (1.f / 120 + b * (-1.f / 5040 + b / 362880))));
+}
+static void set_frame(u32 morph, int pose, float blend) {
+    R.r[4] = (s32)morph;
+    R.f[12] = (float)pose;
+    R.f[13] = blend;
+    f_00201048();
+}
+static void faces_drawn(void) {
+    const u32 timer = U32(TASKS + TIMER);
+    const float seconds = F32(timer + 12), passed = seconds - F32(timer + 16);
+    for (int k = 0; k < 8; ++k) faces[k].used = 0;
+    for (int i = 0; i < MORPHS; ++i) {
+        struct Morph* const m = &morphs[i];
+        if (!m->self) continue;
+        if (!m->known) { // by its name, <outfit>_face.mrf, once it has one
+            const u32 object = U32(m->self), name = object ? U32(object + NAME) : 0, dir = object ? U32(object + DIR) : 0;
+            if (!name || !dir || !U8(name)) continue;
+            m->known = 1;
+            m->dir = dir;
+            for (int k = 0; k < face_datas; ++k)
+                if (!strncmp(TEXT(name), face_data[k].outfit, face_data[k].letters) && U8(name + face_data[k].letters) == '_') m->data = &face_data[k];
+        }
+        if (!m->data) continue;
+        if (m->data->sung >= 0) mouth_open(0); // read while the song is loading, not as it begins
+        struct Face *f = 0, *spare = 0;
+        for (int k = 0; k < 8 && !f; ++k) {
+            if (faces[k].dir == m->dir) f = &faces[k];
+            else if (!faces[k].dir && !spare) spare = &faces[k];
+        }
+        if (!f && !(f = spare)) continue;
+        if (f->dir != m->dir || excitement < 0) { memset(f, 0, sizeof *f); f->dir = m->dir; f->blend = 1; }
+        f->data = m->data;
+        if (!f->used && excitement >= 0) face_goes(f, passed, seconds);
+        f->used = 1;
+        if (m->pose == f->pose && m->blend == f->blend && (f->blend == 1 || m->next == f->next)) continue; // as it is already
+        set_frame(m->self, f->pose, 1);
+        if (f->blend != 1) set_frame(m->self, f->next, eased(f->blend));
+        m->pose = f->pose;
+        m->next = f->next;
+        m->blend = f->blend;
+    }
+    for (int k = 0; k < 8; ++k) if (!faces[k].used) faces[k].dir = 0;
+    excitement = -1;
+}
+void games_draw(void) { if (face_datas > 0) faces_drawn(); } // before each picture
+
+// --- Careers: Guitar Hero has no encores, and the last song of Rocks the 80s is not Free Bird ---
+void n_IsEncoreSong__C13CampaignStateG6Symbol(void) { if (now() == GH1) GIVE(0); else o_IsEncoreSong__C13CampaignStateG6Symbol(); }
+void n_IsEncoreUnlockPossible__13CampaignStateG6Symbol(void) { if (now() == GH1) GIVE(0); else o_IsEncoreUnlockPossible__13CampaignStateG6Symbol(); }
+void n_IsNewEncoreUnlock__13CampaignStateG6SymbolRb(void) { // this, venue, &is it the last of all
+    const s64 self = R.r[4], venue = R.r[5];
+    const u32 last = A2;
+    o_IsNewEncoreUnlock__13CampaignStateG6SymbolRb();
+    if (now() != GH80S) return;
+    const s64 answer = R.r[2];
+    R.r[4] = self; R.r[5] = venue;
+    f_00132ca8();
+    if (is((u32)R.r[2], "playwithme")) U32(last) = 1;
+    R.r[2] = answer;
+}
+static u32 ask(void (*f)(void), u32 a, u32 b, u32 c) {
+    R.r[4] = (s32)a; R.r[5] = (s32)b; R.r[6] = (s32)c;
+    f();
+    return (u32)R.r[2];
+}
+void n_CheckUnlockVenue__13CampaignStateG6Symbol(void) { // as GH2 does it on easy: any songs will do, and the next venue opens
+    if (now() != GH1) { o_CheckUnlockVenue__13CampaignStateG6Symbol(); return; }
+    const u32 self = A0, song = A1, data = U32(self), hard = U32(self + 36);
+    u32 opened = U32(NOTHING);
+    if (!ask(f_00131388, data, song, 0)) {
+        const u32 venue = ask(f_001312a0, data, song, 0);
+        if ((s32)ask(f_00132450, self, venue, 0) >= (s32)ask(f_001313d8, data, hard, venue)) ask(f_00140a90, ask(f_00140cf8, self + 20, venue, 0), 1, 0);
+        if (ask(f_00132428, self, venue, 0)) {
+            const u32 next = ask(f_001310c8, data, venue, hard);
+            if (next != U32(NOTHING) && !ask(f_00131c70, self, next, 0)) { ask(f_00132500, self, next, 1); opened = next; }
+        }
+    }
+    GIVE(opened);
+}
+static u32 word(const char* token) { return ask(f_002cbaf8, LOCALE, symbol(token), 1); }
+void n_GetBlurb__C12SongProvideri(void) { // under the last song: GH2 speaks of its encore
+    o_GetBlurb__C12SongProvideri();
+    if (now() != GH1) return;
+    const u32 blurb = (u32)R.r[2], easy = word("song_win_easy");
+    const char* const beat = TEXT(easy);
+    const unsigned same = (unsigned)strcspn(beat, "%");
+    const char* line = 0;
+    if (blurb == word("song_current_venue_encore")) line = "Beat %i/5 songs to continue";
+    else if (blurb == word("song_win_other") || (same && beat[same] && !strncmp(TEXT(blurb), beat, same))) line = "Beat %i/5 songs to win";
+    if (line) ask(f_003147a8, (u32)line, ask(f_0012e2d8, U32(CAMPAIGN), 0, 0), 0);
+    else GIVE(blurb);
+}
+static int mode_is(const char* name) { const u32 config = U32(GAME_CONFIG); return config && is(U32(config + MODE), name); }
+void n_GetHighScore__C12SongProvideri(void) { // Guitar Hero shows a song not played yet as 0
+    const u32 self = A0;
+    o_GetHighScore__C12SongProvideri();
+    if (now() == GH1 && !U8((u32)R.r[2]) && (!U32(self + 48) || mode_is("multi_coop"))) ask(f_003147a8, NUMBER, 0, 0);
+}
+
+// --- Song lists beside GH2's own, in quickplay, practice and face-off ---
+enum { ROWS = 200, QUICK = 48, HEADERS = 56, LAST_ROW = 72, SONGS = 76, SCENE = 92 };
+static const char* const sets[] = {"gh2", "gh1", "gh80s", "gh2x"}; // as they come round; gh2x is the Xbox 360's
+enum { SETS = sizeof sets / sizeof *sets };
+static int set_now;
+static u8 tier_of[ROWS];
+static int rows; // of a list of ours, or none
+static u32 set_of(int s) { // its list; practice needs the slower takes, which the converted songs have none of
+    if (!s || now() != GH2 || !(mode_is("quickplay") || mode_is("multi_vs") || mode_is("multi_fo") || (mode_is("practice") && s == 2))) return 0;
+    return find(added("songs"), sets[s]);
+}
+static int next_set(void) { for (int i = 1; i < SETS; ++i) { const int s = (set_now + i) % SETS; if (!s || set_of(s)) return s; } return 0; }
+static void push(u32 list, u32 one, int size, void (*grow)(void)) { // to one of the game's lists
+    const u32 end = U32(list + 4);
+    if (end != U32(list + 12)) { memcpy(AT(end), AT(one), size); U32(list + 4) = end + size; return; }
+    R.r[8] = R.r[9] = 1;
+    ask(grow, list, end, one);
+}
+void n_InitData__12SongProviderP6RndDir(void) {
+    const u32 self = A0, scene = A1;
+    static struct { u32 row, name; } header;
+    static u32 song;
+    rows = 0;
+    u32 set = U32(self + QUICK) ? set_of(set_now) : 0;
+    if (!set) { R.r[4] = (s32)self; R.r[5] = (s32)scene; o_InitData__12SongProviderP6RndDir(); return; }
+    U32(self + SCENE) = scene;
+    U32(self + SONGS + 4) = U32(self + SONGS);
+    U32(self + HEADERS + 4) = U32(self + HEADERS);
+    for (int t = 1; t < count(set); ++t) {
+        const u32 tier = value(set, t);
+        int first = 1;
+        for (int i = 1; i < count(tier) && rows < ROWS; ++i) {
+            if (!(song = ask(f_00118318, self, value(tier, i), 0))) continue;
+            if (first) { header.row = (u32)rows; header.name = value(tier, 0); push(self + HEADERS, (u32)&header, 8, f_003175d8); first = 0; }
+            push(self + SONGS, (u32)&song, 4, f_003177e0);
+            tier_of[rows++] = (u8)t;
+        }
+    }
+    U32(self + LAST_ROW) = (u32)(rows - 1);
+    say("games: %d songs of %s listed\n", rows, sets[set_now]);
+}
+void n_IsActive__C12SongProvideri(void) { if (rows) GIVE(A1 < (u32)rows); else o_IsActive__C12SongProvideri(); }
+void n_GapSize__C12SongProvideri(void) {
+    if (!rows) { o_GapSize__C12SongProvideri(); return; }
+    R.f[0] = A1 + 1 < (u32)rows && tier_of[A1] != tier_of[A1 + 1] ? 40 : 0;
+}
+void n_GetVenueForSong__C12CampaignDataG6Symbol(void) { // of a song no career here has: its own game's for it
+    const u32 song = A1;
+    o_GetVenueForSong__C12CampaignDataG6Symbol();
+    const s64 none = R.r[2];
+    if (U8((u32)none) || now() != GH2) return;
+    const u32 list = added("songs");
+    for (int s = 1; s < count(list); ++s)
+        for (int t = 1, n = count(value(list, s)); t < n; ++t) {
+            const u32 set = value(list, s), tier = value(set, t);
+            for (int i = 1; i < count(tier); ++i) if (value(tier, i) == song) {
+                const char* name = TEXT(value(tier, 0));
+                if (strstr(name, "_store")) name = TEXT(value(value(set, 1), 0));
+                R.r[2] = (s32)symbol(!strncmp(name, "gh2x_", 5) ? name + 5 : name);
+                return;
+            }
+        }
+    R.r[2] = none;
+}
+void n_IsVenueUnlockedQuickplay__C8CampaignG6Symbol(void) {
+    const char* const venue = TEXT(A1);
+    if (now() == GH2 && (!strncmp(venue, "gh1_", 4) || !strncmp(venue, "gh80s_", 6))) GIVE(1);
+    else o_IsVenueUnlockedQuickplay__C8CampaignG6Symbol();
+}
+
+// --- The menus (games.dta) ---
+static const char menus[] =
+#include "games.h"
+;
+static u32 onward, pick_screen; // the screen a career begins on; ours, to pick whose
+static int going; // to which game
+static u32 object_named(u32 array, int i) { return ask(f_002b7f80, at(array, i), array, 0); }
+// (amend <object> (<handler> ...) ...): each takes the place of the object's own of that name, or joins them. What it
+// had stays the game's: the object gets a list of its own with the same things in it.
+static void amend(u32 edit) {
+    enum { TYPE = 4, SET_TYPE = 0x58 };
+    const u32 object = object_named(edit, 1), type = object ? U32(object + TYPE) : 0;
+    if (!type) { say("games: nothing to amend, %s\n", TEXT(value(edit, 1))); return; }
+    const u32 own = ask(f_002b0558, type, 0, 0);
+    for (int i = 2; i < count(edit); ++i) {
+        const u32 handler = value(edit, i);
+        int k = 0;
+        const int n = count(own);
+        while (k < n && !(kind(own, k) == ARRAY && kind(value(own, k), 0) == SYMBOL && value(value(own, k), 0) == value(handler, 0))) ++k;
+        if (k == n) ask(f_002afbd8, own, n + 1, 0);
+        ask(f_002b8298, at(own, k), at(edit, i), 0);
+    }
+    const u32 table = U32(object);
+    R.r[4] = (s32)(object + (s32)S16(table + SET_TYPE));
+    R.r[5] = (s32)own;
+    ps2_call(U32(table + SET_TYPE + 4));
+    U16(own + 10) = (u16)(S16(own + 10) - 1);
+    if (!U16(own + 10)) ask(f_002b07d0, own, 3, 0);
+}
+void games_begin(void) { // once, when the first screen is up and scripts can be run
+    now();
+    faces_known();
+    const u32 n = (u32)strlen(menus) + 1, text = ask(f_002cf138, n, 0, 0);
+    memcpy(AT(text), menus, n);
+    const u32 script = ask(f_002b28d0, text, 0, 0);
+    ask(f_002cf160, text, 0, 0);
+    if (!script) { say("games: the menus are not understood\n"); return; }
+    const int more = now() == GH2 && count(added("songs")) > 1; // lists to turn to
+    for (int i = 0; i < count(script); ++i)
+        if (kind(script, i) == ARRAY && is(value(value(script, i), 0), "amend")) { if (more) amend(value(script, i)); }
+        else if (kind(script, i) == COMMAND) {
+            const u32 made = ask(f_002b7d38, at(script, i), 0, 0);
+            if (U32(made + 4) == 4 && U32(made) && is(U32(U32(made) + 20), "ghc_games_screen")) pick_screen = U32(made);
+        }
+    U16(script + 10) = (u16)(S16(script + 10) - 1);
+    if (!U16(script + 10)) ask(f_002b07d0, script, 3, 0);
+    say("games: the menus are %s\n", pick_screen ? "ready" : "NOT ready");
+}
+// A screen the game goes to: 0 as it wants to, another in its place, or -1 when a script has gone elsewhere.
+s32 game_screen(const char* from, const char* to, u32 screen) {
+    if (!pick_screen) return 0;
+    if (chosen.career && !strcmp(from, "cut_scene_screen")) {
+        chosen.career = 0;
+        save_checked("game", &chosen, sizeof chosen);
+        static u32 made[1];
+        run_quietly("{ghc_career}", made, 1);
+        return -1;
+    }
+    if (strcmp(from, "main_screen") || (strcmp(to, "chooseprof_screen") && strcmp(to, "nameprof_screen")) || playing_by_itself()) return 0;
+    if (!there(GH1) && !there(GH80S)) return 0;
+    onward = screen;
+    return (s32)pick_screen;
+}
+// {setup_panel games ...}, asked by the menus
+int game_answer(u32 what, u32 which, u32* value_out, u32* type_out) {
+    *type_out = INTEGER;
+    if (is(what, "now")) { *value_out = symbol(game[now()].name); *type_out = SYMBOL; }
+    else if (is(what, "has")) { *value_out = 0; for (int g = 0; g < GAMES; ++g) if (is(which, game[g].name)) *value_out = there(g); }
+    else if (is(what, "onward")) { *value_out = U32(onward + 20); *type_out = SYMBOL; }
+    else if (is(what, "next")) { *value_out = (u32)(next_set() != set_now); }
+    else if (is(what, "turn")) { set_now = next_set(); *value_out = (u32)set_now; }
+    else if (is(what, "go")) { for (int g = 0; g < GAMES; ++g) if (is(which, game[g].name) && there(g)) going = g; *value_out = 1; }
+    else if (is(what, "leave")) {
+        chosen.now = (u32)going;
+        chosen.career = 1;
+        say("games: over to %s\n", game[going].title);
+        if (save_checked("game", &chosen, sizeof chosen)) machine_again();
+        *value_out = 0;
+    } else return 0;
+    return 1;
+}

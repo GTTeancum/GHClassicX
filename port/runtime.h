@@ -47,6 +47,23 @@ int machine_pad_there(int player);
 int machine_bar(u32* ago, u32* bits); // player 1's strum bar, for the log
 void machine_players(int two); // who has which, once a picture
 void setup_begin(void); // saves.c
+int load_checked(const char* name, void* to, u32 size); // saves.c: 0, or what is wrong
+int save_checked(const char* name, const void* from, u32 size); // whether it is kept
+int run_quietly(const char* text, u32* last, int most); // remote.c: the objects its lines made
+int playing_with_gamepad(void);
+int playing_by_itself(void); // a test, which knows its way without a save and must not touch the player's
+// games.c: which of the games is played, and what is its own.
+void games_begin(void);
+void games_draw(void); // before each picture
+const char* game_save(void);
+const char* game_title(void);
+int game_songs(void);
+int game_places(const char* name, const char* in[3]);
+s32 game_screen(const char* from, const char* to, u32 screen);
+int game_answer(u32 what, u32 which, u32* value, u32* type); // names
+int added_size(const char* name); // kernel.c: of a file of the installer's library, or -1
+int added_read(const char* name, u32 at, void* to, u32 size);
+void machine_again(void); // the program from its beginning
 // One read at a time goes on while the game does, as the disc drive did it.
 void machine_read_later(int file, u64 at, void* to, unsigned size);
 int machine_reading(int wait);
