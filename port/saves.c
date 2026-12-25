@@ -94,20 +94,6 @@ void n___9BeatMatch(void) { // reads it for the song it begins
     if (U32(OPTIONS)) F32(U32(OPTIONS) + SYNC_OFFSET) = (float)-late.video;
     o___9BeatMatch();
 }
-// Taken up over a second from where the music starts: the clock never goes back, and a song waits for a time before its start.
-void n_GetSongMs__13PlayerMatcher(void) {
-    const u32 self = A0;
-    o_GetSongMs__13PlayerMatcher();
-    if (late.video == late.audio) return;
-    static int running;
-    static float from;
-    const u32 state = U32(U32(U32(self + 52) + 8) + 12) + 76;
-    if (U32(state) != 4 && U32(state) != 5) { running = 0; return; }
-    if (!running) { running = 1; from = R.f[0]; }
-    float in = (R.f[0] - from) / 1000;
-    in = in < 0 ? 0 : in > 1 ? 1 : in;
-    R.f[0] += in * (float)(late.video - late.audio);
-}
 // --- How the strums of a song sat on its notes, for the log ---
 // Two early or late readings can both be believed for eleven strums, not for a song's hundreds. Nothing of the game's is touched.
 enum { STRUMS = 2048, ROW = 10, FAR_OFF = 250, NOW = 164, PLAYER = 12, NOTES = 4, FIRST = 8, LAST = 12, NOTE = 16, SYNC = 40 };
@@ -122,8 +108,10 @@ static void row_said(void) {
     if (swung.in_row) say("strums, ms into the song and off the note:%s\n", swung.row);
     swung.in_row = swung.at = 0;
 }
+static void moves_said(void);
 static void strums_said(void) {
     row_said();
+    moves_said();
     const int n = swung.n;
     if (n >= 8) {
         for (int i = 1; i < n; ++i) { // in order; what is sorted already stays, and the next strums go behind it
@@ -152,6 +140,34 @@ static void strummed(u32 watcher) {
     if (wrote > 0 && wrote < (int)sizeof swung.row - swung.at) swung.at += wrote;
     if (++swung.in_row == ROW) row_said();
 }
+// The bar itself, whatever the game made of it: which way, when in the song, how long it was touched, how long after the last.
+static struct { u32 bits; int known[2], in_row, at; float began[2], gap[2], ended; char row[256]; } moved;
+static void moves_said(void) {
+    if (moved.in_row) say("bar, U or D, ms into the song, held, since the last:%s\n", moved.row);
+    moved.in_row = moved.at = 0;
+}
+static void bar_heard(float ms) {
+    u32 ago, bits;
+    while (machine_bar(&ago, &bits)) {
+        const float at = ms - (float)ago;
+        for (int k = 0; k < 2; ++k) {
+            const u32 one = 1u << k;
+            if (ago > 500) moved.known[k] = 0; // from a menu, or from before a pause
+            else if (bits & ~moved.bits & one) { moved.known[k] = 1; moved.began[k] = at; moved.gap[k] = at - moved.ended; }
+            else if (moved.bits & ~bits & one) {
+                if (moved.known[k]) {
+                    const float gap = moved.gap[k] > 9999 || moved.gap[k] < -9999 ? 9999 : moved.gap[k];
+                    const int wrote = snprintf(moved.row + moved.at, sizeof moved.row - moved.at, " %c%d/%d/%d", k ? 'D' : 'U', (int)moved.began[k], (int)(at - moved.began[k]), (int)gap);
+                    if (wrote > 0 && wrote < (int)sizeof moved.row - moved.at) moved.at += wrote;
+                    if (++moved.in_row == ROW) moves_said();
+                }
+                moved.known[k] = 0;
+                moved.ended = at;
+            }
+        }
+        moved.bits = bits;
+    }
+}
 void n_Swing__11BeatMatcherib(void) {
     swung.now = F32(A0 + NOW);
     swung.player = U32(A0 + PLAYER);
@@ -159,6 +175,25 @@ void n_Swing__11BeatMatcherib(void) {
 }
 void n_Swing__22GuitarTrackWatcherImplib(void) { strummed(A0); o_Swing__22GuitarTrackWatcherImplib(); }
 void n_Swing__22JoypadTrackWatcherImplib(void) { strummed(A0); o_Swing__22JoypadTrackWatcherImplib(); }
+
+// Taken up over a second from where the music starts: the clock never goes back, and a song waits for a time before its start.
+static void song_ms(u32 self) {
+    if (late.video == late.audio) return;
+    static int running;
+    static float from;
+    const u32 state = U32(U32(U32(self + 52) + 8) + 12) + 76;
+    if (U32(state) != 4 && U32(state) != 5) { running = 0; return; }
+    if (!running) { running = 1; from = R.f[0]; }
+    float in = (R.f[0] - from) / 1000;
+    in = in < 0 ? 0 : in > 1 ? 1 : in;
+    R.f[0] += in * (float)(late.video - late.audio);
+}
+void n_GetSongMs__13PlayerMatcher(void) {
+    const u32 self = A0;
+    o_GetSongMs__13PlayerMatcher();
+    song_ms(self);
+    bar_heard(R.f[0]);
+}
 
 // The crowd's clap in star power is timed by that clock and heard with the music, so it has to set off as much sooner.
 static int plays_sound(u32 array, int depth) {

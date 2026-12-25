@@ -63,12 +63,14 @@ static u32 held(const struct Pad* p) {
 // Both triggers, Back and black: to the dashboard at once, by the same measures as Perfect Dark X.
 void machine_go_home(void); // xbox.c
 static int leaves(const xid_gamepad_in* g) { return g->l > 157 && g->r > 157 && g->black > 32 && (g->dButtons & 0x20); }
+static void bar_moved(const struct Pad* p);
 static void took(struct Pad* p) {
     ++p->reports;
     if (!p->guitar && leaves(&p->now)) p->leaving = 1; // a guitar's triggers are its pickup switch, or how it is held
     const u32 b = held(p);
     if (p->reports > 1) p->pressed |= b & ~p->down; // what is held as it comes was not pressed: some rest that way
     p->down = b;
+    bar_moved(p);
 }
 // --- Who plays ---
 // The first one that somebody presses is player 1's, and the game hears no other. Where two play, a second may join: the
@@ -78,6 +80,27 @@ static struct Pad* volatile owner[2];
 static int gone[2];
 static u32 ids[PADS], had[2]; // which one it is, to know it again
 static int usable(const struct Pad* p) { return p->device && p->reports; }
+// Player 1's strum bar, for the log: every touch and every letting go, up (1) and down (2), as the guitar told of it.
+enum { BAR = 64 };
+static volatile struct { u32 ms, bits; } bar[BAR];
+static volatile u32 bar_in;
+static u32 bar_out;
+static void bar_moved(const struct Pad* p) {
+    static u32 was;
+    if (!p->guitar || p != owner[0] || (p->now.dButtons & 3) == was) return;
+    was = p->now.dButtons & 3;
+    bar[bar_in % BAR].ms = GetTickCount();
+    bar[bar_in % BAR].bits = was;
+    ++bar_in;
+}
+int machine_bar(u32* ago, u32* bits) { // the next one, oldest first: how many ms ago, and what was touched from then on
+    if (bar_in - bar_out > BAR) bar_out = bar_in - BAR;
+    if (bar_in == bar_out) return 0;
+    *ago = GetTickCount() - bar[bar_out % BAR].ms;
+    *bits = bar[bar_out % BAR].bits;
+    ++bar_out;
+    return 1;
+}
 static int others(void) { // how many are there that nobody plays with
     int n = 0;
     for (int i = 0; i < PADS; ++i) n += usable(&pads[i]) && &pads[i] != owner[0] && &pads[i] != owner[1];

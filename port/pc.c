@@ -193,4 +193,5 @@ int machine_saved(const char* name, int older, void* head, unsigned head_size, v
 int machine_save(const char* name, const void* head, unsigned head_size, const void* rest, unsigned rest_size) { return 0; }
 int machine_pad(int player, u32* buttons, u8 sticks[4]) { return 0; }
 int machine_pad_there(int player) { return !player; }
+int machine_bar(u32* ago, u32* bits) { return 0; }
 void machine_players(int two) {}
