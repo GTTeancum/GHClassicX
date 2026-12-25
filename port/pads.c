@@ -26,6 +26,7 @@ static struct Pad {
     UTR_T *in, *out;
     volatile int here, kind, ask, light, answered, shown;
     int told, told_kind, settled, kept;
+    volatile u32 linked, last; // it was announced; when it last sent its buttons
 } pads[PADS];
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
@@ -111,26 +112,64 @@ static void came(xid_dev_t* d, int unused) {
 // what a wired pad would have sent; the frets are A B Y X and the left shoulder, the bar and the tilt the right stick.
 enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7, BASS = 11, SHOWN = 40, KEEP_MS = 2500 };
 void usb_says(const char* format, ...);
+static void wireless_note(const char* what, int which, const u8* d, u32 n) { // the first things it says, as they came
+    char hex[2 * 29 + 1];
+    const u32 most = n < 29 ? n : 29;
+    for (u32 i = 0; i < most; ++i) hex[2 * i] = "0123456789abcdef"[d[i] >> 4], hex[2 * i + 1] = "0123456789abcdef"[d[i] & 15];
+    hex[2 * most] = 0;
+    usb_says("receiver %s %d at %u ms: %s\n", what, which, (unsigned)GetTickCount(), n ? hex : "nothing");
+}
+// Its four lines for headsets are read as well, as Windows does, and what they say is of no use here.
+static struct Ear { void* volatile device; UTR_T* in; int shown; } ears[4];
+static void ear_arrived(UTR_T* utr) { // in the interrupt
+    struct Ear* const e = utr->context;
+    if (!e->device) return;
+    if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) usb_says("receiver headset %d: gone wrong (%d)\n", (int)(e - ears) + 1, (int)utr->status); return; }
+    if (e->shown < SHOWN) { ++e->shown; wireless_note("headset", (int)(e - ears) + 1, utr->buff, utr->xfer_len); }
+    utr->xfer_len = 0;
+    utr->bIsTransferDone = 0;
+    usbh_int_xfer(utr);
+}
+static void ear_free(struct Ear* e) {
+    UTR_T* const in = e->in;
+    e->device = 0;
+    e->in = 0;
+    if (in && in->buff) usbh_free_mem(in->buff, 32);
+    if (in) free_utr(in);
+}
+static int ear_came(IFACE_T* iface) {
+    EP_INFO_T* const in = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_INT);
+    struct Ear* e = 0;
+    for (int i = 0; i < 4 && !e; ++i) if (!ears[i].device) e = &ears[i];
+    if (!e || !in || in->wMaxPacketSize > 32) return USBH_ERR_NOT_MATCHED;
+    e->shown = 0;
+    e->in = alloc_utr(iface->udev);
+    if (e->in) e->in->buff = usbh_alloc_mem(32);
+    if (!e->in || !e->in->buff) { ear_free(e); return USBH_ERR_MEMORY_OUT; }
+    e->in->context = e;
+    e->in->ep = in;
+    e->in->data_len = in->wMaxPacketSize;
+    e->in->func = ear_arrived;
+    iface->context = e;
+    e->device = iface;
+    usbh_int_xfer(e->in);
+    return USBH_OK;
+}
 static void wireless_arrived(UTR_T* utr) { // in the interrupt
     struct Pad* const p = utr->context;
     const u8* d = utr->buff;
     const u32 n = utr->xfer_len;
     if (!p->device) return;
     if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) p->stopped = utr; return; }
-    if (n && p->shown < SHOWN) { // the first things it says, as they came
-        char hex[2 * 29 + 1];
-        const u32 most = n < 29 ? n : 29;
-        for (u32 i = 0; i < most; ++i) hex[2 * i] = "0123456789abcdef"[d[i] >> 4], hex[2 * i + 1] = "0123456789abcdef"[d[i] & 15];
-        hex[2 * most] = 0;
-        ++p->shown;
-        usb_says("receiver line %d at %u ms: %s\n", (int)(p - pads) - WIRED + 1, (unsigned)GetTickCount(), hex);
-    }
+    if (p->shown < SHOWN) { ++p->shown; wireless_note("line", (int)(p - pads) - WIRED + 1, d, n); }
     if (n >= 2 && (d[0] & 8)) {
         const int was = p->here;
-        p->here = (d[1] & 0x80) != 0;
         p->answered = 1;
+        if (d[1] & 0x80) p->linked = 1;
+        // Some receivers never announce one and go on saying nobody is there while it plays.
+        p->here = (d[1] & 0x80) != 0 || (was && !p->linked && GetTickCount() - p->last < 6000);
         if (p->here) p->light |= !was;
-        else { p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; }
+        else { p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; p->linked = 0; }
     } else if (n >= 26 && !d[0] && d[1] == 0x0f && d[3] == 0xf0) {
         p->kind = d[25] & 0x7f;
         p->guitar = p->kind == GUITAR || p->kind == GUITAR_TOO || p->kind == BASS;
@@ -138,6 +177,7 @@ static void wireless_arrived(UTR_T* utr) { // in the interrupt
         const u8 *b = d + 4;
         xid_gamepad_in* g = &p->now;
         if (!p->here) p->here = p->light = 1;
+        p->last = GetTickCount();
         g->dButtons = b[2];
         g->white = b[3] & 1 ? 255 : 0;
         g->black = b[3] & 2 ? 255 : 0;
@@ -181,7 +221,9 @@ static int wireless_came(IFACE_T* iface) {
     const DESC_IF_T* is = iface->aif->ifd;
     say("pads: usb %04x:%04x part %d, class %02x %02x %02x\n", iface->udev->descriptor.idVendor, iface->udev->descriptor.idProduct,
         iface->if_num, is->bInterfaceClass, is->bInterfaceSubClass, is->bInterfaceProtocol);
-    if (is->bInterfaceClass != 0xff || is->bInterfaceSubClass != 0x5d || is->bInterfaceProtocol != 0x81) return USBH_ERR_NOT_MATCHED;
+    if (is->bInterfaceClass != 0xff || is->bInterfaceSubClass != 0x5d) return USBH_ERR_NOT_MATCHED;
+    if (is->bInterfaceProtocol == 0x82) return ear_came(iface);
+    if (is->bInterfaceProtocol != 0x81) return USBH_ERR_NOT_MATCHED;
     EP_INFO_T* const in = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_IN | EP_ATTR_TT_INT);
     EP_INFO_T* const out = usbh_iface_find_ep(iface, 0, EP_ADDR_DIR_OUT | EP_ATTR_TT_INT);
     struct Pad* p = 0;
@@ -210,6 +252,7 @@ static void wireless_went(IFACE_T* iface) {
     struct Pad* const p = iface->context;
     if (!p) return;
     for (int i = 0; i < iface->aif->ifd->bNumEndpoints; ++i) iface->udev->hc_driver->quit_xfer(0, &iface->aif->ep[i]);
+    if (iface->aif->ifd->bInterfaceProtocol == 0x82) { ear_free(iface->context); iface->context = 0; return; }
     say("pads: the wireless receiver's line is gone\n");
     wireless_free(p);
     p->reports = 0;
