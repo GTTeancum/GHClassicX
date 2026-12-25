@@ -24,7 +24,7 @@ static struct Pad {
     int guitar, resting;
     // wireless: its two lines, what it said it is, and what is still to be told to it
     UTR_T *in, *out;
-    volatile int here, kind, ask, light;
+    volatile int here, kind, ask, light, answered, shown;
     int told, told_kind;
 } pads[PADS];
 
@@ -109,20 +109,30 @@ static void came(xid_dev_t* d, int unused) {
 // --- The Xbox 360's wireless receiver: four lines, each with a controller or nobody on it ---
 // A line's controller says what kind it is as it joins, so a guitar is known to be one. What it sends is turned into
 // what a wired pad would have sent; the frets are A B Y X and the left shoulder, the bar and the tilt the right stick.
-enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7 };
+enum { ASK_MS = 2000, GUITAR = 6, GUITAR_TOO = 7, BASS = 11, SHOWN = 24 };
+void usb_says(const char* format, ...);
 static void wireless_arrived(UTR_T* utr) { // in the interrupt
     struct Pad* const p = utr->context;
     const u8* d = utr->buff;
     const u32 n = utr->xfer_len;
     if (!p->device) return;
     if (utr->status < 0) { if (utr->status != USBH_ERR_ABORT) p->stopped = utr; return; }
+    if (n && p->shown < SHOWN) { // the first things it says, as they came
+        char hex[2 * 29 + 1];
+        const u32 most = n < 29 ? n : 29;
+        for (u32 i = 0; i < most; ++i) hex[2 * i] = "0123456789abcdef"[d[i] >> 4], hex[2 * i + 1] = "0123456789abcdef"[d[i] & 15];
+        hex[2 * most] = 0;
+        ++p->shown;
+        usb_says("receiver line %d: %s\n", (int)(p - pads) - WIRED + 1, hex);
+    }
     if (n >= 2 && (d[0] & 8)) {
         p->here = (d[1] & 0x80) != 0;
+        p->answered = 1;
         if (p->here) p->light = 1;
         else { p->reports = 0; p->kind = 0; p->guitar = 0; p->down = p->pressed = 0; }
     } else if (n >= 26 && !d[0] && d[1] == 0x0f && d[3] == 0xf0) {
         p->kind = d[25] & 0x7f;
-        p->guitar = p->kind == GUITAR || p->kind == GUITAR_TOO;
+        p->guitar = p->kind == GUITAR || p->kind == GUITAR_TOO || p->kind == BASS;
     } else if (n >= 18 && !d[0] && d[1] == 1 && !d[4]) {
         const u8 *b = d + 4;
         xid_gamepad_in* g = &p->now;
@@ -221,7 +231,7 @@ static void wireless_look(struct Pad* p) { // ten times a second
         const u8 ring[] = {0, 0, 8, (u8)(0x46 + (p->socket & 3))};
         p->light = 0;
         wireless_tell(p, ring, sizeof ring);
-    } else if (!p->here && ++p->ask >= ASK_MS / 100) {
+    } else if (!p->here && !p->answered && ++p->ask >= ASK_MS / 100) { // it tells of later ones by itself
         p->ask = 0;
         wireless_tell(p, who_is_there, sizeof who_is_there);
     }
