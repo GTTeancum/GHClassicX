@@ -319,6 +319,51 @@ namespace gh2::milo
         return std::nullopt;
     }
 
+    size_t dropUnused(Dir &dir)
+    {
+        std::map<std::string, size_t> at;
+        for (size_t i = 0u; i < dir.entries.size(); ++i)
+            at.emplace(dir.entries[i].second, i);
+        std::vector<bool> used(dir.entries.size());
+        std::vector<size_t> todo;
+        const auto namedIn = [&](const Bytes &b)
+        {
+            for (size_t o = 0u; o + 4u <= b.size(); ++o)
+            {
+                const uint32_t n = u32(b, o);
+                if (n == 0u || n > 128u || o + 4u + n > b.size())
+                    continue;
+                const auto it = at.find(std::string(reinterpret_cast<const char *>(b.data() + o + 4u), n));
+                if (it == at.end() || used[it->second])
+                    continue;
+                used[it->second] = true;
+                todo.push_back(it->second);
+            }
+        };
+        for (size_t i = 0u; i < dir.entries.size(); ++i)
+            if (dir.entries[i].first != "Tex" && dir.entries[i].first != "Mat")
+            {
+                used[i] = true;
+                todo.push_back(i);
+            }
+        namedIn(dir.root);
+        while (!todo.empty())
+        {
+            const size_t i = todo.back();
+            todo.pop_back();
+            namedIn(dir.bodies[i]);
+        }
+        size_t dropped = 0u;
+        for (size_t i = dir.entries.size(); i-- > 0u;)
+            if (!used[i])
+            {
+                dropped += dir.bodies[i].size();
+                dir.entries.erase(dir.entries.begin() + static_cast<std::ptrdiff_t>(i));
+                dir.bodies.erase(dir.bodies.begin() + static_cast<std::ptrdiff_t>(i));
+            }
+        return dropped;
+    }
+
     namespace
     {
         Bytes lengthPrefixed(const std::string &s)

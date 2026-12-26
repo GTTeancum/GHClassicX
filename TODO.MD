@@ -2,11 +2,10 @@
 
 1. Play a full career of GH1 and of Rocks the 80s, first song to last in one go.
 2. The Xbox 360 GH2's 24 downloadable songs, as DLC: they go in the DLC setlist, not GH2's, with slowed-down recordings for practice. Twelve are GH1's songs, already here from its own disc, so twelve are left to find. Rock Band conversions of them would do.
-3. Costume select for characters: choose from any available, including the GH1, GH2 and Rocks the 80s variants of the same character. Later, DLC characters and outfits too. Each character and outfit is added to every menu where one is picked.
-   - A character is one character in every game, however different the looks: Xavier Stone's GH1 and GH2 versions are two outfits of his. The library already files them so. GH2's outfit is always the default.
-   - Each version moves as in its own game. GH1's outfits do. Rocks the 80s' animations are GH2's own, but for Pandora's in songs (`goth1_main`): her 80s outfit still plays GH2's and needs its own.
-   - The picker is a scrolling list with no limit to the outfits. Only the one shown is kept in memory, with the next one or two where there is room, and it is freed on scrolling away. GH2's picker already loads and drops models by priority (`CharsysPanel`). GH1's outfits are about four times the size of GH2's there.
-   - Now: the menus have two outfit buttons, so in multiplayer most characters show only GH2's two. Quickplay has no picker, and GH1's and the 80s' songs wear their own game's outfits. The menus count every unlocked outfit but offer the first two, so check that a second one not yet bought can't be picked.
+3. Costume select, in career and for both players in multiplayer: built, to be seen on the Xbox. One scrolling list for each character of every outfit it has unlocked, GH2's first, whichever game they are from. What is left:
+   - See it there: the list past four rows, multiplayer's box growing, each outfit moving as in its own game (Pandora's 80s one now has its own moves), and no late pictures while scrolling.
+   - GH1's and Rocks the 80s' own careers and multiplayer still offer only their own look.
+   - Later, DLC characters and outfits. Each is added to every menu where one is picked; the list has no limit, and outfits scrolled away from are freed. A character is one character in every game, however different the looks. GH1's outfits take about 1.8 times the memory of GH2's largest, as they keep a whole head for each expression.
 4. Import custom songs and songs from other games (Guitar Hero, Rock Band) as a DLC playlist.
 5. Custom campaign playlists, including venues.
 6. Import custom characters. Neversoft Guitar Hero characters bring their own animations, possibly Rock Band 2 Wii characters too. Others are handled by animation retargeting: pick a donor character.

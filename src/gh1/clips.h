@@ -15,6 +15,8 @@ namespace gh2
     {
         // Every clip whole from GH1, none of GH2's motion under GH1's arms: a
         // GH2 moment GH1 has no clip for gets GH1's nearest (the installer's).
+        // An 80s outfit whose clips are not GH2's keeps them, and GH1's leave
+        // GH2's unused pictures behind.
         inline bool ownMotionOnly = false;
 
         // The clip set the picker plays, as GH2's base has it (its bones and

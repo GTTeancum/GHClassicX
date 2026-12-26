@@ -4,7 +4,8 @@
 // The 80s guitarists are GH2's characters in new outfits, built on the same
 // rigs (every anim but goth1_main is byte-identical), and they sit at GH2's
 // outfit paths. Each goes in under a name of its own as one more outfit of
-// its character, served from the 80s disc and playing GH2's anims.
+// its character, served from the 80s disc and playing GH2's anims (Pandora
+// her own goth1_main, on a console).
 //
 // An outfit loads char/<outfit>/og/<outfit>.milo (AddLoadChar, 0x128778),
 // with _ui and _horse beside it.
@@ -18,6 +19,7 @@
 #include "content/outfits.h"
 #include "content/payouts.h"
 #include "content/campaigns.h"
+#include "gh1/clips.h"
 #include "content/setlists.h"
 #include "milo/milo.h"
 
@@ -47,6 +49,26 @@ namespace gh2
             {"grim",      "WATCHIN'",    "grim",     "grim2"},
         };
 
+        // An outfit whose song clips are not GH2's (Pandora's, in goth1_main)
+        // plays the 80s', under its own name: GH2's keep theirs.
+        void addOwnClips(size_t disc, const std::string &base, const std::string &name)
+        {
+            const std::string end = "_main.milo", packed = "_main.milo_ps2";
+            const auto file = ark::readFile(disc, "char/" + base + "/og/gen/" + base + ".milo_ps2");
+            auto scene = file ? milo::read(*file) : std::nullopt;
+            const auto clips = scene ? milo::findSuffix(*scene, end) : std::nullopt; // .../goth1/anims/goth1_main.milo
+            if (!clips)
+                return;
+            const std::string stem = clips->substr(clips->rfind('/') + 1u), set = stem.substr(0u, stem.size() - end.size());
+            const std::string theirs = "char/" + set + "/anims/gen/" + set + packed;
+            // The discs pack the same clips differently.
+            const auto own = ark::readFile(disc, theirs), gh2s = ark::readFile(theirs);
+            if (!own || !gh2s || milo::inflate(*own) == milo::inflate(*gh2s))
+                return;
+            milo::replacePrefix(*scene, *clips, "../../../" + name + "/anims/" + name + end);
+            ark::addFile("char/" + name + "/og/gen/" + name + ".milo_ps2", milo::write(*scene));
+            ark::addFile("char/" + name + "/anims/gen/" + name + packed, *own);
+        }
     }
 
     void installEighties()
@@ -88,6 +110,8 @@ namespace gh2
         {
             const std::string base = outfit.base, name = outfit.name;
             ark::rename("char/" + name + "/og/gen/" + name, *disc, "char/" + base + "/og/gen/" + base);
+            if (gh1::ownMotionOnly)
+                addOwnClips(*disc, base, name);
             // The highway (track/surfaces/%s_keep.bmp) and photos go by
             // outfit too.
             ark::rename("track/surfaces/gen/" + name + "_keep", *disc, "track/surfaces/gen/" + base + "_keep");

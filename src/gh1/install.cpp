@@ -148,6 +148,10 @@ namespace gh2
                 milo::replacePrefix(*dir, *uiClips, ours + "_ui.milo");
                 for (const char *kind : {"_main.milo", "_fret.milo", "_strum.milo"})
                     milo::replacePrefix(*dir, base1 + kind, ours + kind);
+                // GH2's skin went, its pictures did not: a console has no
+                // room for them.
+                if (gh1::ownMotionOnly)
+                    milo::dropUnused(*dir);
             }
             ark::addFile("char/" + name + "/og/gen/" + name + ".milo_ps2", milo::write(main));
             ark::addFile("char/" + name + "/og/gen/" + name + "_ui.milo_ps2", milo::write(ui));

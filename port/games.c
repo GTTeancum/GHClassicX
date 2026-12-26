@@ -81,10 +81,8 @@ static float number(u32 array, const char* key) {
     const u32 one = find(array, key);
     return !one ? 0 : kind(one, 1) == FLOAT ? ps2_float(value(one, 1)) : (float)(s32)value(one, 1);
 }
-static u32 added(const char* what) { // from the installer's list in the game's settings
-    f_002a8680();
-    return find(find((u32)R.r[2], "ghc"), what);
-}
+static u32 setting(const char* what) { f_002a8680(); return find((u32)R.r[2], what); } // of the game's
+static u32 added(const char* what) { return find(setting("ghc"), what); } // from the installer's list there
 
 // --- Guitar Hero's own band, crowd and cameras ---
 void n_AddLoadChar__FRQ211stlpmtx_stdt4list2ZP9CharacterZQ211stlpmtx_stdt12StlNodeAlloc1ZP9CharacterPCcT1(void) { // list, as whom, which
@@ -321,25 +319,157 @@ void n_GetHighScore__C12SongProvideri(void) { // Guitar Hero shows a song not pl
     if (now() == GH1 && !U8((u32)R.r[2]) && (!U32(self + 48) || mode_is("multi_coop"))) ask(f_003147a8, NUMBER, 0, 0);
 }
 
+// --- Who can be picked, and in what ---
+// A character of GH2's has outfits from every game here, as many as there are: GH2's own first, in its own order, then
+// each game's that was added. The menus list those that may be worn (not one the store still sells).
+enum { PLACES = 0x3c, PLACES_END = 0x40, PLACE_SIZE = 0x30, STEP = 0, WORN = 0x28, // where a panel's characters stand
+       MODELS = 0x5c, MODELS_END = 0x60, MODEL = 0x1c, HELD = 8, RANK = 16 }; // what it can show, an outfit each
+static u32 outfits(u32 character) { // in the game's settings: the character, then each
+    const u32 list = setting("characters");
+    for (int i = 1; i < count(list); ++i) if (kind(list, i) == ARRAY && value(value(list, i), 0) == character) return value(list, i);
+    return 0;
+}
+static int unlocked(u32 outfit) { return ask(f_0012d490, U32(CAMPAIGN), outfit, 0) != 0; }
+static int wearable(u32 character, int nth, u32* found) { // how many there are, and the nth
+    const u32 own = outfits(character);
+    int n = 0;
+    for (int i = 1; i < count(own); ++i) {
+        const u32 outfit = value(value(own, i), 0);
+        if (unlocked(outfit) && n++ == nth && found) *found = outfit;
+    }
+    return n;
+}
+static u32 whose(u32 outfit, int* place) { // the character's, and how far along among all of its
+    const s32 sp = R.sp;
+    const u32 at = (u32)sp - 16;
+    R.sp = sp - 32;
+    const u32 character = ask(f_00114030, outfit, at, 0);
+    R.sp = sp;
+    if (place) *place = S32(at);
+    return character;
+}
+static u32 outfit_name(u32 outfit) { // what the menus call it: the words given with it, or GH2's own for it
+    const u32 own = outfits(whose(outfit, 0));
+    for (int i = 1; i < count(own); ++i) {
+        const u32 one = value(own, i), name = value(one, 0) == outfit ? find(one, "name") : 0;
+        if (name) return symbol(TEXT(ask(f_002b7eb0, at(name, 1), name, 0)));
+    }
+    char token[64];
+    snprintf(token, sizeof token, "%s_outfit", TEXT(outfit));
+    return symbol(token);
+}
+static u32 outfit_answer(u32 what, u32 which, u32 message, u32* type_out) { // of a character, or of an outfit
+    u32 found = U32(NOTHING);
+    if (is(what, "outfits")) return (u32)wearable(which, -1, 0);
+    if (is(what, "outfit")) { wearable(which, (s32)ask(f_002b7e28, at(message, 4), message, 0), &found); *type_out = SYMBOL; return found; }
+    if (is(what, "outfit_name")) { *type_out = SYMBOL; return outfit_name(which); }
+    int place = 0;
+    const u32 character = whose(which, &place);
+    if (is(what, "outfit_place")) return (u32)place; // among all of them, as GH2 counts
+    for (int i = wearable(character, -1, 0); i-- > 0;) if (wearable(character, i, &found), found == which) return (u32)i;
+    return 0; // "outfit_at": among those listed
+}
+
 // The next of a panel's models that is another character's than the one at `start`: GH2 looks for it for ever. Rocks the
 // 80s sells one character, and Guitar Hero's two go by names no character has as an outfit's: the one it began with, then.
-void n_NextCharacter__12CharsysPaneliiR6Symbol(void) { // panel, start, step, the outfit found
-    enum { MODELS = 0x5c, MODELS_END = 0x60, MODEL = 0x1c };
+void n_NextCharacter__12CharsysPaneliiR6Symbol(void) { // panel, start, step, the character found
     const u32 self = A0, start = A1, step = A2, out = A3, models = U32(self + MODELS), n = (U32(self + MODELS_END) - models) / MODEL;
     if (start >= n) { o_NextCharacter__12CharsysPaneliiR6Symbol(); return; }
-    const s32 sp = R.sp;
-    const u32 which = (u32)sp - 16, own = U32(models + start * MODEL); // where the outfit's place goes, asked for along with the character
-    R.sp = sp - 32;
-    const u32 character = ask(f_00114030, own, which, 0);
+    const u32 character = whose(U32(models + start * MODEL), 0);
     int other = 0;
     for (u32 i = 0; i < n && !other; ++i) {
         const u32 outfit = U32(models + i * MODEL);
-        other = ask(f_00114030, outfit, which, 0) != character && ask(f_00142bc0, self, outfit, 0);
+        other = whose(outfit, 0) != character && ask(f_00142bc0, self, outfit, 0);
     }
-    R.sp = sp;
-    if (!other) { U32(out) = own; GIVE(start); return; }
+    if (!other) { U32(out) = character; GIVE(start); return; }
     R.r[4] = (s32)self; R.r[5] = (s32)start; R.r[6] = (s32)step; R.r[7] = (s32)out;
     o_NextCharacter__12CharsysPaneliiR6Symbol();
+}
+// Which of a panel's models are wanted, the shown ones (0) before all. GH2 takes every character to have two outfits.
+enum { UNWANTED = 1000 };
+static void wanted(u32 panel, u32 outfit, int rank) { ask(f_00142790, panel, outfit, (u32)rank); }
+static u32 next_character(u32 panel, u32 from, int step, u32* character) {
+    const s32 sp = R.sp;
+    const u32 out = (u32)sp - 16;
+    R.sp = sp - 32;
+    R.r[7] = (s32)out;
+    const u32 at = ask(f_00142c70, panel, from, (u32)step);
+    R.sp = sp;
+    *character = U32(out);
+    return at;
+}
+void n_PrioritizeModels__12CharsysPanel(void) {
+    const u32 self = A0;
+    for (u32 m = U32(self + MODELS); m < U32(self + MODELS_END); m += MODEL) U32(m + RANK) = UNWANTED;
+    for (u32 p = U32(self + PLACES); p < U32(self + PLACES_END); p += PLACE_SIZE) {
+        const u32 worn = U32(p + WORN), models = U32(self + MODELS), n = (U32(self + MODELS_END) - models) / MODEL;
+        const int step = S32(p + STEP) < 0 ? -1 : 1;
+        u32 at = 0;
+        while (at < n && U32(models + at * MODEL) != worn) ++at;
+        if (at == n || !ask(f_00142bc0, self, worn, 0)) continue;
+        U32(models + at * MODEL + RANK) = 0;
+        int place;
+        u32 character = whose(worn, &place);
+        const u32 own = outfits(character);
+        const int all = count(own) - 1;
+        for (int way = 1; way >= -1; way -= 2) // the one below it in its list, then the one above
+            for (int i = 1; i < all; ++i) {
+                const u32 beside = value(value(own, 1 + (place + way * i + all) % all), 0);
+                if (!ask(f_00142bc0, self, beside, 0)) continue;
+                wanted(self, beside, way > 0 ? 1 : 2);
+                break;
+            }
+        next_character(self, at, -step, &character);
+        wanted(self, ask(f_00114160, character, 0, 0), 5);
+        at = next_character(self, at, step, &character);
+        wanted(self, ask(f_00114160, character, 0, 0), 2);
+        wanted(self, ask(f_00114160, character, 1, 0), 4);
+        for (int rank = 3; rank <= 12; rank += 3) {
+            at = next_character(self, at, step, &character);
+            wanted(self, ask(f_00114160, character, 0, 0), rank);
+        }
+    }
+}
+// GH2 and Rocks the 80s keep six of these at once, whatever they are, of up to 840 KB. Guitar Hero's are twice that. So
+// it is the memory those six have that is shared out here, in the order they are wanted: the rest go when it is needed.
+enum { KEPT = 6, USUAL = 840 << 10, ROOM = KEPT * USUAL };
+static u32 weight(u32 model) {
+    char path[128];
+    const char* const outfit = TEXT(U32(model));
+    snprintf(path, sizeof path, "char/%s/og/gen/%s_ui.milo_ps2", outfit, outfit);
+    const int size = added_size(path);
+    return size > USUAL ? (u32)size : USUAL;
+}
+void n_PollCharLoading__12CharsysPanel(void) {
+    const u32 self = A0, first = U32(self + MODELS), end = U32(self + MODELS_END);
+    for (u32 m = first; m < end; m += MODEL) if (ask(f_00141730, m, 0, 0)) { ask(f_001413a0, m, 0, 0); return; } // on its way
+    u32 keep[KEPT], want = 0, size = 0;
+    int n = 0;
+    while (n < KEPT) {
+        u32 best = 0;
+        for (u32 m = first; m < end; m += MODEL) {
+            int had = S32(m + RANK) >= UNWANTED;
+            for (int i = 0; i < n; ++i) had |= keep[i] == m;
+            if (!had && (!best || S32(m + RANK) < S32(best + RANK))) best = m;
+        }
+        if (!best || (U32(best + RANK) && size + weight(best) > ROOM)) break;
+        size += weight(best);
+        if (!want && !U32(best + HELD)) want = best;
+        keep[n++] = best;
+    }
+    if (!want) return;
+    u32 last = 0, held = weight(want);
+    int many = 1;
+    for (u32 m = first; m < end; m += MODEL) {
+        if (!U32(m + HELD)) continue;
+        held += weight(m);
+        ++many;
+        int kept = 0;
+        for (int i = 0; i < n; ++i) kept |= keep[i] == m;
+        if (!kept && (!last || S32(m + RANK) >= S32(last + RANK))) last = m;
+    }
+    if (last && (many > KEPT || held > ROOM)) ask(f_00141250, last, 0, 0); // one a picture
+    else ask(f_001413a0, want, 0, 0);
 }
 
 // The line under a difficulty. GH2's has the songs beaten and the songs there are; Guitar Hero's the status before them.
@@ -548,7 +678,7 @@ static int going; // to which game
 // (amend <object> (<handler> ...) ...): each takes the place of the object's own of that name, or joins them. What it
 // had stays the game's: the object gets a list of its own with the same things in it.
 static void amend(u32 edit) {
-    enum { TYPE = 4, SET_TYPE = 0x58 };
+    enum { TYPE = 4, SET_TYPE = 0x58, PICKERS = 0x139500, BOXES = 108 }; // SetTypeDef of a MultiSelectScreen
     const u32 object = object_named(edit, 1), type = object ? U32(object + TYPE) : 0;
     if (!type) { say("games: nothing to amend, %s\n", TEXT(value(edit, 1))); return; }
     const u32 own = ask(f_002b0558, type, 0, 0);
@@ -560,8 +690,9 @@ static void amend(u32 edit) {
         if (k == n) ask(f_002afbd8, own, n + 1, 0);
         ask(f_002b8298, at(own, k), at(edit, i), 0);
     }
-    const u32 table = U32(object);
-    R.r[4] = (s32)(object + (s32)S16(table + SET_TYPE));
+    const u32 table = U32(object), self = object + (u32)(s32)S16(table + SET_TYPE);
+    if (U32(table + SET_TYPE + 4) == PICKERS) U32(self + BOXES + 4) = U32(self + BOXES); // it adds its players' boxes to those it has
+    R.r[4] = (s32)self;
     R.r[5] = (s32)own;
     ps2_call(U32(table + SET_TYPE + 4));
     U16(own + 10) = (u16)(S16(own + 10) - 1);
@@ -629,6 +760,7 @@ int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out)
         if (save_checked("game", &chosen, sizeof chosen)) machine_again();
         *value_out = 0;
     } else if (is(what, "spot")) { pool_from(message); *value_out = 0; }
+    else if (!strncmp(TEXT(what), "outfit", 6)) *value_out = outfit_answer(what, which, message, type_out);
     else return 0;
     return 1;
 }

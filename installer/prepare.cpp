@@ -803,10 +803,10 @@ namespace prepare
         std::vector<library::File> convert(Job &job, const std::optional<size_t> (&at)[kDiscs])
         {
             std::vector<library::File> venues, files, listed;
+            gh1::ownMotionOnly = true;
             if (at[kGh1])
             {
                 Step step(job, 330, 420, L"Converting Guitar Hero: songs, characters and guitars");
-                gh1::ownMotionOnly = true;
                 installGh1();
                 step.at(1u, 2u);
                 step.say(L"Converting Guitar Hero: venues");

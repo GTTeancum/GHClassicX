@@ -57,6 +57,10 @@ namespace gh2::milo
     // The first string in the root and bodies ending `suffix`.
     std::optional<std::string> findSuffix(const Dir &dir, const std::string &suffix);
 
+    // The pictures (Tex) and materials (Mat) nothing else in it names, taken
+    // out: how many bytes they were.
+    size_t dropUnused(Dir &dir);
+
     // In one body: `from`, length-prefixed, as `to`. False if it has none.
     bool replaceStr(Bytes &body, const std::string &from, const std::string &to);
     // A list of names in a body (a Group's objects, a score display's
