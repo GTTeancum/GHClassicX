@@ -88,7 +88,7 @@
  (animate_transition FALSE)
  (TRANSITION_COMPLETE_MSG {setup_panel games leave})}
 
-; The yellow fret turns GH2's song lists over to the next game's, and says whose that is.
+; The yellow fret turns GH2's song lists over to the next game's, and says whose the one shown is.
 (amend sel_song_panel
  (BUTTON_DOWN_MSG
   {if_else

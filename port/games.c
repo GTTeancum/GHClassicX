@@ -437,7 +437,7 @@ static u32 set_of(int s) { // its list
     return find(added("songs"), sets[s]);
 }
 static int next_set(void) { for (int i = 1; i < SETS; ++i) { const int s = (set_now + i) % SETS; if (!s || set_of(s)) return s; } return 0; }
-const char* games_next(void) { return set_names[next_set()]; }
+const char* games_set(void) { return set_names[set_now]; }
 static void push(u32 list, u32 one, int size, void (*grow)(void)) { // to one of the game's lists
     const u32 end = U32(list + 4);
     if (end != U32(list + 12)) { memcpy(AT(end), AT(one), size); U32(list + 4) = end + size; return; }

@@ -61,7 +61,7 @@ const char* game_title(void);
 int game_songs(void);
 int game_places(const char* name, const char* in[3]);
 s32 game_screen(const char* from, const char* to, u32 screen);
-const char* games_next(void); // the song list that comes after the one shown
+const char* games_set(void); // the song list that is shown
 int game_answer(u32 what, u32 which, u32 message, u32* value, u32* type); // names
 int added_size(const char* name); // kernel.c: of a file of the installer's library, or -1
 int added_read(const char* name, u32 at, void* to, u32 size);
