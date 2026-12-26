@@ -71,17 +71,22 @@ static struct Block* hold(struct Mesh* m, struct Block* b) {
 }
 static struct Mesh* new_mesh(u32 vertices) {
     struct Mesh* m = new_line();
-    m->users = 1;
+    m->users = m->parts = 1;
     m->vertices = vertices;
     if (vertices) hold(m, gpu_allocate(vertices * sizeof(struct Vertex)));
     return m;
 }
 // The corners as the chip reads them, and what box they fill. Some models change
 // shape every picture, so this does each corner's numbers at once.
-static void write_vertices(struct Mesh* m, u32 at) {
+// Guitar Hero's have corners that follow one bone by more than all and another
+// by less than nothing (1.27 and -.27). The chip's numbers end at 1, so all the
+// weights of such a model are halved, or more, and its bones made up for that.
+static void write_vertices(struct Mesh* m, u32 at, int on_bones) {
     if (!m->block) return;
     const __m128 one = _mm_set1_ps(1), minus = _mm_set1_ps(-1), half = _mm_set1_ps(.5f), sign = _mm_set1_ps(-0.f), far = _mm_set1_ps(1e8f), nothing = _mm_setzero_ps(),
-                 colors = _mm_set1_ps(32767), normals = _mm_setr_ps(1023, 1023, 511, 0);
+                 colors = _mm_set1_ps(32767), part = _mm_set1_ps(1.f / m->parts), normals = _mm_mul_ps(_mm_setr_ps(1023, 1023, 511, 0), part);
+    const u32 first = at;
+    __m128 heaviest = nothing;
     static const u32 bits_11[2] __attribute__((aligned(8))) = {2047, 2047};
     u8* to = gpu_memory(m->block);
     __m128 low = _mm_set1_ps(1e30f), high = _mm_set1_ps(-1e30f), slots[4][2];
@@ -96,7 +101,8 @@ static void write_vertices(struct Mesh* m, u32 at) {
         // Between -1 and 1, to whole numbers, halves away from 0. A colour of -1 is -32768.
         __m128 n = _mm_max_ps(minus, _mm_min_ps(one, _mm_loadu_ps(f + 4)));
         n = _mm_add_ps(_mm_mul_ps(n, normals), _mm_or_ps(_mm_and_ps(n, sign), half));
-        __m128 c = _mm_max_ps(minus, _mm_min_ps(one, _mm_and_ps(color, _mm_cmpeq_ps(color, color))));
+        __m128 c = _mm_max_ps(minus, _mm_min_ps(one, _mm_and_ps(_mm_mul_ps(color, part), _mm_cmpeq_ps(color, color))));
+        heaviest = _mm_max_ps(_mm_andnot_ps(sign, color), heaviest);
         c = _mm_add_ps(_mm_add_ps(_mm_mul_ps(c, colors), _mm_or_ps(_mm_and_ps(c, sign), half)), _mm_and_ps(_mm_cmple_ps(c, minus), minus));
         u32 alpha, none; // none: two bits for each colour that came out 0
         _mm_storeu_ps((float*)to, place);
@@ -121,6 +127,12 @@ static void write_vertices(struct Mesh* m, u32 at) {
         }
     }
     __asm__("emms");
+    const float* const heavy = (const float*)&heaviest;
+    if (on_bones && m->parts < 16 && (heavy[0] > m->parts + 1e-4f || heavy[1] > m->parts + 1e-4f || heavy[2] > m->parts + 1e-4f || heavy[3] > m->parts + 1e-4f)) {
+        m->parts *= 2;
+        write_vertices(m, first, 1);
+        return;
+    }
     m->solid = solid;
     m->boxed = boxed == 7;
     for (int k = 0; k < 3; ++k) { m->box[0][k] = ((const float*)&low)[k]; m->box[1][k] = ((const float*)&high)[k]; }
@@ -137,11 +149,12 @@ void n_Sync__6PsMeshi(void) {
         const s32 n = S32(mesh + VERT_COUNT);
         const int verts = flags & 0x1f || !old, faces = flags & 0x20 || !old;
         struct Mesh* m = new_mesh(verts && n > 0 && from ? n : 0);
-        if (verts) write_vertices(m, from);
+        if (verts) write_vertices(m, from, U32(mesh + BONES) != 0);
         else { // only the faces are new
             m->vertices = old->vertices;
             m->solid = old->solid;
             m->boxed = old->boxed;
+            m->parts = old->parts;
             memcpy(m->box, old->box, sizeof m->box);
             if (old->slots && (m->slots = malloc(4 * sizeof *m->slots))) memcpy(m->slots, old->slots, 4 * sizeof *m->slots);
             if (old->users == 1) { hold(m, old->block); old->block = 0; }
@@ -965,12 +978,14 @@ void n_DrawShowing__6PsMeshQ211RndDrawable8DrawType(void) {
         world_of(w, object);
         times(bone[b], bind, w);
     }
+    if (m->parts > 1 && count == 1) count = 2; // with one the corners' normals are taken as they are
+    const __m128 more = _mm_set1_ps(m->parts);
     for (int b = 0; b < 4; ++b) {
         __m128 r0 = _mm_loadu_ps(bone[b][0]), r1 = _mm_loadu_ps(bone[b][1]), r2 = _mm_loadu_ps(bone[b][2]), r3 = _mm_loadu_ps(bone[b][3]);
         _MM_TRANSPOSE4_PS(r0, r1, r2, r3);
-        _mm_storeu_ps(c.bones[b][0], r0);
-        _mm_storeu_ps(c.bones[b][1], r1);
-        _mm_storeu_ps(c.bones[b][2], r2);
+        _mm_storeu_ps(c.bones[b][0], _mm_mul_ps(r0, more));
+        _mm_storeu_ps(c.bones[b][1], _mm_mul_ps(r1, more));
+        _mm_storeu_ps(c.bones[b][2], _mm_mul_ps(r2, more));
     }
     memcpy(c.clip, camera.clip, 64);
     const u8 was = gpu_idle;

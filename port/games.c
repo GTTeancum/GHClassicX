@@ -22,7 +22,7 @@ static const struct { const char *name, *front, *save, *title; } game[GAMES] = {
 };
 // GH2's own
 enum { GAME_CONFIG = 0x3e0000 - 23800, MODE = 60, VENUE = 612, SONG = 616, CAMPAIGN = 0x3e0000 - 23780, NOTHING = 0x3e0000 - 6520, // the empty name
-       LOCALE = 0x520000 - 3656, TASKS = 0x51ee40, NUMBER = 0x3f8408, DATA_BEGINS = 0x3d0000 };
+       LOCALE = 0x520000 - 3656, TASKS = 0x51ee40, NUMBER = 0x3f8408, ARCHIVES = 0x3e0000 - 6412, DATA_BEGINS = 0x3d0000 };
 enum { INTEGER = 0, FLOAT = 1, SYMBOL = 5, ARRAY = 16, COMMAND = 17 }; // kinds of value in a script
 
 static struct { u32 now, career; } chosen; // career: straight into it, once
@@ -373,6 +373,69 @@ static int past_locked(u32 character, int way) {
     }
     return -1;
 }
+// The menus' lists that go round without end: a column of portraits for each player, and one of outfits. The one picked
+// keeps its place and the rest move past there. Rows are counted on and on, so that the same one can be seen at either end.
+static struct Column { float at, to; u64 last; int round, shows[4]; } column[4]; // portraits of player 1 and 2, outfits of player 1 and 2
+static float column_opens(struct Column* c, int picked, int round) {
+    c->round = round;
+    c->at = c->to = (float)(picked + 4 * round);
+    c->last = machine_ticks();
+    for (int i = 0; i < 4; ++i) c->shows[i] = -1;
+    return c->at;
+}
+static float column_moves(struct Column* c) { // the row in the place of the one picked
+    const u64 now_ = machine_ticks();
+    const float passed = (float)(now_ - c->last) / 294912000.f, turn = (float)(4 * c->round); // four rounds: a row keeps its button
+    const float left = c->to - c->at, step = fmaxf(fabsf(left) * (1 - expf(-10 * passed)), 2 * passed); // slower and slower, but not for ever
+    c->at = passed > .5f || step >= fabsf(left) ? c->to : c->at + copysignf(step, left);
+    if (turn > 0) while (c->to < turn) { c->to += turn; c->at += turn; }
+    if (turn > 0) while (c->to >= 2 * turn) { c->to -= turn; c->at -= turn; }
+    c->last = now_;
+    return c->at;
+}
+// A row of outfits on its way in or out is drawn fainter: GH2's buttons have no such thing of their own.
+static struct { u32 button, near_; float seen; u64 told; } faint[8]; // four for each player, as told for the picture being made
+static u32 row_answer(u32 what, u32 message, u32* type_out) { // {setup_panel games row_... <player> ...}
+    if (count(message) < 4) return 0;
+    const u32 player = ask(f_002b7e28, at(message, 3), message, 0);
+    if (player >= 2) return 0;
+    struct Column* c = &column[2 + player];
+    const int given = count(message) > 4 ? (s32)ask(f_002b7e28, at(message, 4), message, 0) : 0;
+    if (is(what, "row_open")) return count(message) < 6 ? 0 : (u32)(int)column_opens(c, given, (s32)ask(f_002b7e28, at(message, 5), message, 0)); // the one picked, how many
+    if (is(what, "row_step")) { c->to += (float)given; column_moves(c); return (u32)(int)c->to; } // up or down: the row now picked
+    if (is(what, "row_at")) { *type_out = FLOAT; return ps2_bits(column_moves(c)); }
+    if (is(what, "row_new")) { // whether a button has to be given this row's name
+        if (given < 0 || c->shows[given % 4] == given) return 0;
+        c->shows[given % 4] = given;
+        return 1;
+    }
+    if (is(what, "row_faint") && count(message) >= 7 && given >= 0) { // its row, the button, and how much of it is seen
+        const u32 button = ask(f_002b7d38, at(message, 5), message, 0), thing = U32(button + 4) == 4 ? U32(button) : 0;
+        R.r[4] = (s32)at(message, 6);
+        R.r[5] = (s32)message;
+        f_002b7f10();
+        const u32 k = player * 4 + (u32)given % 4;
+        faint[k].button = thing;
+        faint[k].seen = R.f[0];
+        faint[k].near_ = fabsf((float)given - c->at) < .5f;
+        faint[k].told = machine_ticks();
+    }
+    return 0;
+}
+void n_DrawShowing__10BandButtonQ211RndDrawable8DrawType(void) {
+    const u32 button = A0, state = U32(button + 272);
+    int i = 0;
+    while (i < 8 && !(faint[i].button && faint[i].button == U32(button) && machine_ticks() - faint[i].told < 294912000 / 10)) ++i;
+    const u32 text = i < 8 ? U32(button + 320) : 0, looks = text ? U32(text + 284) : 0, paint = looks ? U32(looks + 48) : 0;
+    if (!paint) { o_DrawShowing__10BandButtonQ211RndDrawable8DrawType(); return; }
+    const float whole = F32(paint + 60); // its letters' colour, which the button sets as it is drawn, but for this
+    if (state < 2) U32(button + 272) = faint[i].near_; // it looks picked while it is in the place of the one picked
+    F32(paint + 60) = whole * faint[i].seen;
+    o_DrawShowing__10BandButtonQ211RndDrawable8DrawType();
+    F32(paint + 60) = whole;
+    U32(paint + 284) |= 1;
+    if (state < 2) U32(button + 272) = state;
+}
 static u32 outfit_answer(u32 what, u32 which, u32 message, u32* type_out) { // of a character, or of an outfit
     u32 found = U32(NOTHING);
     if (is(what, "outfits")) return (u32)wearable(which, -1, 0);
@@ -384,6 +447,23 @@ static u32 outfit_answer(u32 what, u32 which, u32 message, u32* type_out) { // o
     if (is(what, "outfit_place")) return (u32)place; // among all of them, as GH2 counts
     for (int i = wearable(character, -1, 0); i-- > 0;) if (wearable(character, i, &found), found == which) return (u32)i;
     return 0; // "outfit_at": among those listed
+}
+
+// The characters in the order the menus have them.
+static u32 person(int i) { const u32 list = setting("characters"); return i >= 0 && i + 1 < count(list) ? value(value(list, i + 1), 0) : U32(NOTHING); }
+static int people(void) { return count(setting("characters")) - 1; }
+static int drawn_for(u32 character, char* name, size_t room) { // its portrait's file, for one GH2 has none of
+    snprintf(name, room, "ui/image/og/gen/char_%s_gw.bmp_ps2", TEXT(character));
+    const s32 sp = R.sp;
+    const u32 told = (u32)sp - 32, path = (u32)sp - 160;
+    if (strlen(name) >= 128) return 0;
+    strcpy(AT(path), name);
+    R.sp = sp - 176;
+    R.r[4] = (s32)U32(ARCHIVES); R.r[5] = (s32)path; R.r[6] = (s32)told; R.r[7] = (s32)(told + 4); R.r[8] = (s32)(told + 8); R.r[9] = (s32)(told + 12);
+    f_002ac618();
+    R.sp = sp;
+    snprintf(name, room, "ui/image/og/char_%s_gw.bmp", TEXT(character));
+    return R.r[2] != 0;
 }
 
 // The next of a panel's models that is another character's than the one at `start`: GH2 looks for it for ever. Rocks the
@@ -486,6 +566,41 @@ void n_PollCharLoading__12CharsysPanel(void) {
     }
     if (last && (many > KEPT || held > ROOM)) ask(f_00141250, last, 0, 0); // one a picture
     else ask(f_001413a0, want, 0, 0);
+}
+
+// The door the characters come through turns as a bone in their entrance does. For one whose never opens it, or has no
+// such bone, it stands open from the start, as it does behind most of Guitar Hero's.
+static int opens(u32 character) { // whether its entrance leaves the door open
+    enum { DRIVER = 580, CLIPS = 48, BEGINS = 24 };
+    const u32 driver = U32(character + DRIVER);
+    if (!driver || !U32(driver + CLIPS)) return 1;
+    const s32 sp = R.sp;
+    const u32 told = (u32)sp - 16;
+    R.sp = sp - 32;
+    U32(told) = symbol("ui_loop"); U32(told + 4) = SYMBOL;
+    const u32 clip = ask(f_0016c1b0, U32(driver + CLIPS), told, 0), track = clip ? ask(f_0016b0b0, clip, symbol("bone_door.rotz"), 0) : 0;
+    F32(told) = 0;
+    if (track) { R.f[12] = F32(clip + BEGINS); ask(f_0016b128, clip, told, track); }
+    const float turn = F32(told);
+    R.sp = sp;
+    return !clip || fabsf(turn) > .05f;
+}
+void n_Poll__12CharsysPanel(void) {
+    enum { STATE = 8, AWAY = 2, STANDS = 12, DOOR = 36, TURN = 32 }; // of a panel, of a place in it, of the door
+    const u32 self = A0;
+    o_Poll__12CharsysPanel();
+    if (U32(self + STATE) == AWAY) return;
+    for (u32 p = U32(self + PLACES); p < U32(self + PLACES_END); p += PLACE_SIZE) {
+        const u32 door = U32(p + DOOR), character = door && U32(p + STANDS) ? ask(f_00142040, self, U32(p + WORN), 0) : 0;
+        if (!character || opens(character)) continue;
+        const s32 sp = R.sp;
+        const u32 angles = (u32)sp - 16;
+        R.sp = sp - 32;
+        ask(f_001dd748, door, 0, 0); // it is to be placed again
+        F32(angles) = 1.57079637f; F32(angles + 4) = 0; F32(angles + 8) = 2.53f; // upright, and open as far as those
+        ask(f_002da888, angles, door + TURN, 0);
+        R.sp = sp;
+    }
 }
 
 // The line under a difficulty. GH2's has the songs beaten and the songs there are; Guitar Hero's the status before them.
@@ -694,7 +809,8 @@ static const char menus[] =
 static u32 onward, pick_screen; // the screen a career begins on; ours, to pick whose
 static int going; // to which game
 // (amend <object> (<handler> ...) ...): each takes the place of the object's own of that name, or joins them. What it
-// had stays the game's: the object gets a list of its own with the same things in it.
+// had stays the game's: the object gets a list of its own with the same things in it. (amend_lists ...) is for when GH2
+// has another game's songs to turn to.
 static void amend(u32 edit) {
     enum { TYPE = 4, SET_TYPE = 0x58, PICKERS = 0x139500, BOXES = 108 }; // SetTypeDef of a MultiSelectScreen
     const u32 object = object_named(edit, 1), type = object ? U32(object + TYPE) : 0;
@@ -702,6 +818,11 @@ static void amend(u32 edit) {
     const u32 own = ask(f_002b0558, type, 0, 0);
     for (int i = 2; i < count(edit); ++i) {
         const u32 handler = value(edit, i);
+        if (is(value(handler, 0), "char_navigator")) { // those a screen goes through: all there are
+            const u32 all = value(handler, 1);
+            ask(f_002afbd8, all, (u32)people(), 0);
+            for (int one = 0; one < people(); ++one) ask(f_002b8298, at(all, one), at(value(setting("characters"), one + 1), 0), 0);
+        }
         int k = 0;
         const int n = count(own);
         while (k < n && !(kind(own, k) == ARRAY && kind(value(own, k), 0) == SYMBOL && value(value(own, k), 0) == value(handler, 0))) ++k;
@@ -727,7 +848,7 @@ void games_begin(void) { // once, when the first screen is up and scripts can be
     if (!script) { say("games: the menus are not understood\n"); return; }
     const int more = now() == GH2 && count(added("songs")) > 1; // lists to turn to
     for (int i = 0; i < count(script); ++i)
-        if (kind(script, i) == ARRAY && is(value(value(script, i), 0), "amend")) { if (more) amend(value(script, i)); }
+        if (kind(script, i) == ARRAY) { if (is(value(value(script, i), 0), "amend") ? now() == GH2 : more) amend(value(script, i)); }
         else if (kind(script, i) == COMMAND) {
             const u32 made = ask(f_002b7d38, at(script, i), 0, 0);
             if (U32(made + 4) == 4 && U32(made) && is(U32(U32(made) + 20), "ghc_games_screen")) pick_screen = U32(made);
@@ -763,6 +884,21 @@ void n_SetBackgroundVolume__9BeatMatchf(void) {
     R.f[12] = volume;
     f_002397e0();
 }
+static u32 people_answer(u32 what, u32 message, u32* type_out) {
+    if (is(what, "people")) return (u32)people();
+    if (count(message) < 4) return 0;
+    const int which = kind(message, 3) == SYMBOL ? 0 : (s32)ask(f_002b7e28, at(message, 3), message, 0);
+    if (is(what, "person")) { *type_out = SYMBOL; return person(which); }
+    if (is(what, "person_at")) { const u32 who = ask(f_002b7e50, at(message, 3), message, 0); for (int i = 0; i < people(); ++i) if (person(i) == who) return (u32)i; return 0; }
+    if (is(what, "person_drawn")) { char name[128]; *type_out = SYMBOL; return drawn_for(ask(f_002b7e50, at(message, 3), message, 0), name, sizeof name) ? symbol(name) : U32(NOTHING); }
+    if (count(message) < 6 || (u32)which >= 2 || people() < 1) return 0; // "people_glide": whose column, the one picked, whether it only opens
+    struct Column* c = &column[which];
+    const int picked = (s32)ask(f_002b7e28, at(message, 4), message, 0);
+    *type_out = FLOAT;
+    if (ask(f_002b7e28, at(message, 5), message, 0) || c->round != people()) return ps2_bits(column_opens(c, picked, people()));
+    c->to += remainderf((float)picked - c->to, (float)c->round); // the short way round
+    return ps2_bits(column_moves(c));
+}
 // {setup_panel games ...}, asked by the menus
 int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out) {
     *type_out = INTEGER;
@@ -780,6 +916,8 @@ int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out)
         *value_out = 0;
     } else if (is(what, "spot")) { pool_from(message); *value_out = 0; }
     else if (is(what, "shot")) { camera_shot((int)ask(f_002b7e28, at(message, 3), message, 0)); *value_out = 0; }
+    else if (!strncmp(TEXT(what), "people", 6) || !strncmp(TEXT(what), "person", 6)) *value_out = people_answer(what, message, type_out);
+    else if (!strncmp(TEXT(what), "row_", 4)) *value_out = row_answer(what, message, type_out);
     else if (!strncmp(TEXT(what), "outfit", 6)) *value_out = outfit_answer(what, which, message, type_out);
     else return 0;
     return 1;

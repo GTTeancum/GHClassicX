@@ -237,6 +237,8 @@ static const char* pack_files(const struct Pack* p, int which) {
     if (people) for EACH(person, people) {
         const struct Json* const outfits = get(p, person, "outfits");
         if (!length(p, outfits)) return "a character has no outfits";
+        const char* const portrait = text(p, person, "portrait", ""); // the card in the menus' column: 64 by 128, 16 inks
+        if (*portrait && !hold(which, portrait, "ui/image/og/gen/char_%s_gw.bmp_ps2", own(p, text(p, person, "id", "")))) return "a character's portrait is not there";
         for EACH(outfit, outfits) {
             if (!word_ok(text(p, outfit, "id", ""))) return "an outfit has an id that cannot be used";
             const char *const at = text(p, outfit, "files", ""), *const id = own(p, text(p, outfit, "id", ""));
