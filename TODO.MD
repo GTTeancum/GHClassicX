@@ -8,12 +8,11 @@
 6. Custom campaign playlists, including venues.
 7. Import custom characters. Neversoft Guitar Hero characters bring their own animations, possibly Rock Band 2 Wii characters too. Others are handled by animation retargeting: pick a donor character.
 8. Import instruments from Rock Band 2 Wii. Its Stratocaster takes the place of GH1's unused one, which was left out.
-9. A settings file (JSON) made for each Clone Hero song the first time it's played. It takes over from the song's own song.ini and can set more: guitarist, guitar, venue and so on. It starts out with the automatic picks.
-10. Rock Band 3 and Guitar Hero World Tour custom songs, likely the better route: they should come with animation of some sort that can be planned for and translated.
-11. Quickplay setup, as the user's earlier version had: choose the band, your character, your instrument and the venue before a song. Each character can wear their GH1 or GH2 outfit, and the song plays with exactly those picks. Further down the road. Builds on costume select.
-12. In-game rebranding: everywhere the game says "Guitar Hero II", in text or in artwork such as logos, show "Guitar Hero Classic" instead. Done as overrides on top, so GH2's own files stay untouched. Further down the road.
-13. Movies: the intro and the two in the store's videos are skipped, the port cannot play them yet.
-14. Calibration: try the way in from the pause menu.
-15. The game icon: see it in the Xbox's own menus.
-16. Guitars: two at once, a wired 360 guitar, and a guitar through an OGX360.
-17. In-game reset: try it on a real controller, and settle what a guitar should press, having no triggers.
+9. Rock Band 3 and Guitar Hero World Tour custom songs, likely the better route: they should come with animation of some sort that can be planned for and translated.
+10. Quickplay setup, as the user's earlier version had: choose the band, your character, your instrument and the venue before a song. Each character can wear their GH1 or GH2 outfit, and the song plays with exactly those picks. Further down the road. Builds on costume select.
+11. In-game rebranding: everywhere the game says "Guitar Hero II", in text or in artwork such as logos, show "Guitar Hero Classic" instead. Done as overrides on top, so GH2's own files stay untouched. Further down the road.
+12. Movies: the intro and the two in the store's videos are skipped, the port cannot play them yet.
+13. Calibration: try the way in from the pause menu.
+14. The game icon: see it in the Xbox's own menus.
+15. Guitars: two at once, a wired 360 guitar, and a guitar through an OGX360.
+16. In-game reset: try it on a real controller, and settle what a guitar should press, having no triggers.
