@@ -20,6 +20,7 @@
 #include "prepare.h"
 
 #include "library.h"
+#include "slowed.h"
 
 #include "content/games.h"
 #include "content/hidden_guitars.h"
@@ -220,7 +221,7 @@ namespace prepare
                     if (!found || dtb::find(*own, name))
                         continue;
                     dtb::Node entry = *found;
-                    // The 360 slows a song down itself; it has no practice audio.
+                    // The 360 slows a song down itself: what these name is not there.
                     std::erase_if(entry.nodes, [](const dtb::Node &n)
                                   { return keyOf(n) == "practice_speeds" || keyOf(n).rfind("song_practice_", 0u) == 0u; });
                     for (const char *key : {"song", "song_coop"})
@@ -385,8 +386,10 @@ namespace prepare
         // GH2's lists with everything added after what they had.
         std::vector<std::string> s_venues; // added, by name
 
-        void addLists(std::vector<library::File> &out)
+        // The songs that come without practice's slowed recordings.
+        std::vector<slowed::Song> addLists(std::vector<library::File> &out)
         {
+            std::vector<slowed::Song> slow;
             const library::Added &added = library::added();
             const auto put = [&](const std::string &name, const dtb::Node &root)
             {
@@ -400,6 +403,8 @@ namespace prepare
                 if (entry && entry->nodes.size() == 1u && !dtb::find(songs, keyOf(entry->nodes[0])))
                 {
                     ownPicks(entry->nodes[0]);
+                    if (!dtb::find(entry->nodes[0], "practice_speeds"))
+                        slow.push_back(slowed::addTo(entry->nodes[0]));
                     songs.nodes.push_back(entry->nodes[0]);
                 }
                 else
@@ -452,6 +457,7 @@ namespace prepare
                 if (known.insert(token).second)
                     words.nodes.push_back(dtb::array({dtb::symbol(token), dtb::string(text)}));
             put("ui/eng/gen/locale.dtb", words);
+            return slow;
         }
 
         std::vector<uint8_t> whole(const library::File &file)
@@ -841,10 +847,20 @@ namespace prepare
                 addXboxSongs(*at[kGh2x]);
             }
             installGuitarCopy();
-            addLists(listed);
+            const auto slow = addLists(listed);
             installHiddenGuitars(); // the two models of them that each game shares
             addYellowFret();
             files = library::made();
+            const auto sound = [from = files, xbox = at[kGh2x]](const std::string &name) -> std::unique_ptr<vgs::Pcm>
+            {
+                const auto its = std::find_if(from.begin(), from.end(), [&](const library::File &f) { return f.name == name; });
+                if (its == from.end())
+                    return nullptr;
+                // One of the 360's is encoded when it is written: slowed from what that is made of.
+                return its->make && xbox ? mogg::open(*xbox, name.substr(0u, name.size() - 4u) + ".mogg") : slowed::decoded(whole(*its));
+            };
+            for (library::File &file : slowed::files(slow, sound))
+                files.push_back(std::move(file));
             if (at[kGh1])
                 for (library::File &file : library::whenIn(*at[kGh1]))
                 {

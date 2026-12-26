@@ -207,6 +207,7 @@ SaveData1__Fv
 LoadData1__Fv
 +SetSyncOffset__7Optionsf
 +__9BeatMatch
++SetPracticeSpeed__9BeatMatchf
 +GetSongMs__13PlayerMatcher
 +AddTask__7TaskMgrP4TaskQ24Task5Unitsf
 +Swing__11BeatMatcherib
@@ -217,6 +218,7 @@ LoadData1__Fv
 +Localize__C6LocaleG6Symbolb
 OnPlayMovie__9MetaPanelG6Symbol
 # Which game is played, and what is Guitar Hero's own (games.c).
++SetBackgroundVolume__9BeatMatchf
 +AddLoadChar__FRQ211stlpmtx_stdt4list2ZP9CharacterZQ211stlpmtx_stdt12StlNodeAlloc1ZP9CharacterPCcT1
 +SetFullness__10WorldCrowdff
 +func_0019a798

@@ -15,6 +15,7 @@ enum {
 };
 
 extern struct Clock { float ms; u64 at; } song_clock; // what the song clock said when last asked
+extern float song_pace; // how much of the song goes by in a second: less than 1 when practice is slowed down
 void say(const char* format, ...);
 _Noreturn void fail(const char* format, ...);
 const char* function_name(u32 address);

@@ -432,8 +432,8 @@ enum { SETS = sizeof sets / sizeof *sets };
 static int set_now;
 static u8 tier_of[ROWS];
 static int rows; // of a list of ours, or none
-static u32 set_of(int s) { // its list; practice needs the slower takes, which the converted songs have none of
-    if (!s || now() != GH2 || !(mode_is("quickplay") || mode_is("multi_vs") || mode_is("multi_fo") || (mode_is("practice") && s == 2))) return 0;
+static u32 set_of(int s) { // its list
+    if (!s || now() != GH2 || !(mode_is("quickplay") || mode_is("multi_vs") || mode_is("multi_fo") || mode_is("practice"))) return 0;
     return find(added("songs"), sets[s]);
 }
 static int next_set(void) { for (int i = 1; i < SETS; ++i) { const int s = (set_now + i) % SETS; if (!s || set_of(s)) return s; } return 0; }
@@ -445,10 +445,9 @@ static void push(u32 list, u32 one, int size, void (*grow)(void)) { // to one of
     ask(grow, list, end, one);
 }
 // The Xbox 360's songs are among GH2's own, each at the end of the tier it has on its disc, before the encore (which is
-// in the list as an empty row until it is earned). GH2 works the headings and gaps out from the list. Not in practice:
-// the 360 slows a song down itself, so they have no slower takes.
+// in the list as an empty row until it is earned). GH2 works the headings and gaps out from the list.
 static u32 listing; // the list being made or measured
-static u32 of_the_360(void) { return now() == GH2 && listing && U32(listing + QUICK) && !mode_is("practice") ? find(added("songs"), "gh2x") : 0; }
+static u32 of_the_360(void) { return now() == GH2 && listing && U32(listing + QUICK) ? find(added("songs"), "gh2x") : 0; }
 void n_IsStoreSong__C12CampaignDataG6Symbol(void) { // its two bonus songs are under GH2's heading for those
     const u32 song = A1;
     o_IsStoreSong__C12CampaignDataG6Symbol();
@@ -601,6 +600,18 @@ s32 game_screen(const char* from, const char* to, u32 screen) {
     if (!there(GH1) && !there(GH80S)) return 0;
     onward = screen;
     return (s32)pick_screen;
+}
+// Slowed down in practice, GH2 plays the practised part and clicks for the drums, and silences what belongs to no
+// player. Its own slowed recordings hold nothing of that kind. GH1's songs have no such clicks: theirs hold the band,
+// left as loud as practice has it at full speed (installer/slowed.cpp).
+void n_SetBackgroundVolume__9BeatMatchf(void) {
+    const u32 beat = A0;
+    const float volume = R.f[12];
+    o_SetBackgroundVolume__9BeatMatchf();
+    if (!mode_is("practice")) return;
+    R.r[4] = S32(U32(beat + 132) + 28); // its MasterAudio
+    R.f[12] = volume;
+    f_002397e0();
 }
 // {setup_panel games ...}, asked by the menus
 int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out) {

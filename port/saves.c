@@ -81,15 +81,28 @@ static void late_known(void) {
     memcpy(kept, &late, sizeof kept);
     say("saves: picture %d ms late, sound %d ms, %s\n", late.video, late.audio, late.asked ? "as set" : "never set");
 }
+// GH2 takes both off the song's own clock. Slowed down in practice, less of the song goes by while the picture and the
+// sound are on their way.
+float song_pace = 1;
 void n_SetSyncOffset__7Optionsf(void) {
     late_known();
-    R.f[12] = (float)-late.video;
+    R.f[12] = (float)-late.video * song_pace;
     o_SetSyncOffset__7Optionsf();
 }
 void n___9BeatMatch(void) { // reads it for the song it begins
     late_known();
+    song_pace = 1;
     if (U32(OPTIONS)) F32(U32(OPTIONS) + SYNC_OFFSET) = (float)-late.video;
     o___9BeatMatch();
+}
+void n_SetPracticeSpeed__9BeatMatchf(void) { // once the song is there, before it plays
+    const float pace = R.f[12];
+    o_SetPracticeSpeed__9BeatMatchf();
+    if (pace > 0) song_pace = pace;
+    if (!U32(OPTIONS)) return;
+    F32(U32(OPTIONS) + SYNC_OFFSET) = (float)-late.video * song_pace; // the same setting, so nothing to save
+    R.r[4] = (s32)U32(OPTIONS);
+    n_SetSyncOffset__7Optionsf(); // and on to those who play
 }
 // --- How the strums of a song sat on its notes, for the log ---
 // Two early or late readings can both be believed for eleven strums, not for a song's hundreds. Nothing of the game's is touched.
@@ -183,7 +196,7 @@ static void song_ms(u32 self) {
     if (!running) { running = 1; from = R.f[0]; }
     float in = (R.f[0] - from) / 1000;
     in = in < 0 ? 0 : in > 1 ? 1 : in;
-    R.f[0] += in * (float)(late.video - late.audio);
+    R.f[0] += in * (float)(late.video - late.audio) * song_pace;
 }
 void n_GetSongMs__13PlayerMatcher(void) {
     const u32 self = A0;

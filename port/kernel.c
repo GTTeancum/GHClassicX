@@ -456,8 +456,8 @@ void n_Poll__8StreamEE(void) {
     if (!c->n || ahead > c->high) c->high = ahead;
     c->sum += ahead;
     if (++c->n == 60) { say("stream %u: clock ahead of the sound by %d us, %d to %d\n", c->id, (int)(c->sum / 60 * 1000), (int)(c->low * 1000), (int)(c->high * 1000)); 
-        const float out = c->sum / 60 - CLOCK_AHEAD;
-        if (c->high - c->low < CLOCK_SLACK && (out > CLOCK_SLACK || out < -CLOCK_SLACK)) {
+        const float slack = CLOCK_SLACK * song_pace, out = c->sum / 60 - CLOCK_AHEAD * song_pace; // the clock is the song's, which may be slowed down
+        if (c->high - c->low < slack && (out > slack || out < -slack)) {
             R.r[4] = (s32)(self + 304);
             R.f[12] = song_clock.ms - out;
             f_002d3f58();

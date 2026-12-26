@@ -102,6 +102,14 @@
     1}
    kDataUnhandled}))
 (amend qp_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
-(amend practice_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+; A song of GH1's has the guitar alone: nothing to pick on the part screen, so it is passed by, set up as that screen would.
+(amend practice_selsong_screen
+  (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown))))
+  (SELECT_START_MSG
+    {gamecfg set_track_type rhythm}
+    {if_else {== {song_provider get_instrument {gamecfg get_song} 1} ""}
+      {do {gamecfg set_track 0 0} {ui goto_screen practice_diff_screen}}
+      {ui goto_screen practice_selpart_screen}}
+    kDataUnhandled))
 (amend multi_vs_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 (amend multi_fo_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
