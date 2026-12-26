@@ -2,7 +2,7 @@
 
 1. Play a full career of GH1 and of Rocks the 80s, first song to last in one go.
 2. GH1's own rules for hitting notes, as a choice like the PC port's. Its songs play by GH2's for now.
-3. Import the Xbox 360 GH2's downloadable songs. Only the songs, none of its graphics. They join GH2's own setlist under the heading the 360's has for them, "Downloaded Tracks", with slowed-down recordings for practice. There were 24, sold in packs of three and as singles, none on a disc. Twelve are GH1's songs, already here from its own.
+3. The Xbox 360 GH2's 24 downloadable songs, as DLC: they go in the DLC setlist, not GH2's, with slowed-down recordings for practice. Twelve are GH1's songs, already here from its own disc, so twelve are left to find. Rock Band conversions of them would do.
 4. Costume select for characters: choose from any available, including the GH1, GH2 and Rocks the 80s variants of the same character. Later, DLC characters and outfits too. Each character and outfit is added to every menu where one is picked.
 5. Import custom songs and songs from other games (Guitar Hero, Rock Band) as a DLC playlist.
 6. Custom campaign playlists, including venues.
