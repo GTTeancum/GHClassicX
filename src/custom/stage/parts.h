@@ -6,6 +6,8 @@
 #include "custom/stage/stage.h"
 
 #include <map>
+#include <optional>
+#include <string>
 
 namespace gh2::custom
 {
@@ -64,7 +66,7 @@ namespace gh2::custom
         BandBeatLengths beats;
         std::vector<uint32_t> bars;
         std::vector<Chart::Cue> guitaristCues;
-        midi::Track drums, bass, keys, singer, triggers;
+        midi::Track drums, bass, keys, singer, triggers, camera;
     };
 
     // PART GUITAR's play state, then its fret hand: the chart's places
@@ -103,10 +105,14 @@ namespace gh2::custom
     // name's sections are on average kBusier than the median section.
     std::vector<Section> sectionsOf(const BandTracks &band);
 
+    // A Rock Band song's lights and cuts (rock_band.cpp). Returns whether it
+    // has lights of its own.
+    bool addRockBandShow(BandTracks &band);
+
     // EVENTS: the chart's own stage texts, and each section's and solo's
     // mood and lighting where the chart has none of its own. Returns
     // whether it has its own lighting.
-    bool addMoods(BandTracks &band, const std::vector<Section> &sections);
+    bool addMoods(BandTracks &band, const std::vector<Section> &sections, bool lit);
 
     // Without charted crashes, a crash at each section start: every
     // section where the drums are charted, else all but verses.

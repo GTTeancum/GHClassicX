@@ -111,12 +111,12 @@ namespace gh2::custom
         return sections;
     }
 
-    bool addMoods(BandTracks &band, const std::vector<Section> &sections)
+    bool addMoods(BandTracks &band, const std::vector<Section> &sections, bool lit)
     {
         const std::vector<Chart::Cue> authored = authoredStageCues(band.in.chart);
         const auto chartHas = [&](bool (*kind)(const std::string &))
         { return std::any_of(authored.begin(), authored.end(), [&](const Chart::Cue &c) { return kind(c.text); }); };
-        const bool chartHasLighting = chartHas(isLightingCue), chartHasMoods = chartHas(isMoodCue);
+        const bool chartHasLighting = lit || chartHas(isLightingCue), chartHasMoods = chartHas(isMoodCue);
         for (const Chart::Cue &c : authored)
             band.events.events.push_back(midi::text(band.in.toGh2(c.tick), c.text));
         const auto addMood = [&](uint32_t tick, Mood mood, const std::string &name)

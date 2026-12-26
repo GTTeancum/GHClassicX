@@ -179,6 +179,7 @@ add_executable(custom_chart_test EXCLUDE_FROM_ALL
     src/custom/song_facts.cpp
     src/custom/song_ini.cpp
     src/custom/stage/band.cpp
+    src/custom/stage/rock_band.cpp
     src/custom/stage/stage.cpp
     src/custom/stage/venue.cpp
     src/custom/text.cpp

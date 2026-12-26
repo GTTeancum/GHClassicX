@@ -51,7 +51,7 @@
 // charted at twice its song's tempo) plays them at [half_tempo], one under
 // 80 at [double_tempo], each member's and EVENTS' [crowd_..._tempo], and a
 // bar above is the band's: two of the chart's at half, half of one at
-// double.
+// double. A calm chart (Chart::calm) is never doubled.
 //
 // Every tick is GH2's (480 a beat).
 

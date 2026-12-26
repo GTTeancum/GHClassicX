@@ -359,11 +359,26 @@ static u32 outfit_name(u32 outfit) { // what the menus call it: the words given 
     snprintf(token, sizeof token, "%s_outfit", TEXT(outfit));
     return symbol(place || word(token) ? token : "GUITAR HERO II"); // it has no name for the only one a character has
 }
+// Whose turn it is in the list of characters when the next one that way cannot be picked, or there is no next one: GH2's
+// list stops there, and a pack's characters come after those the store still sells. -1 when it goes on by itself.
+static int past_locked(u32 character, int way) {
+    const u32 list = setting("characters");
+    const int n = count(list) - 1;
+    int now = 0;
+    while (now < n && value(value(list, now + 1), 0) != character) ++now;
+    if (now == n || !way) return -1;
+    for (int step = 1; step < n; ++step) {
+        const int next = ((now + way * step) % n + n) % n;
+        if (unlocked(value(value(list, next + 1), 0))) return step == 1 && next == now + way ? -1 : next;
+    }
+    return -1;
+}
 static u32 outfit_answer(u32 what, u32 which, u32 message, u32* type_out) { // of a character, or of an outfit
     u32 found = U32(NOTHING);
     if (is(what, "outfits")) return (u32)wearable(which, -1, 0);
     if (is(what, "outfit")) { wearable(which, (s32)ask(f_002b7e28, at(message, 4), message, 0), &found); *type_out = SYMBOL; return found; }
     if (is(what, "outfit_name")) { *type_out = SYMBOL; return outfit_name(which); }
+    if (is(what, "outfit_past")) return (u32)past_locked(which, (s32)ask(f_002b7e28, at(message, 4), message, 0));
     int place = 0;
     const u32 character = whose(which, &place);
     if (is(what, "outfit_place")) return (u32)place; // among all of them, as GH2 counts
@@ -656,6 +671,8 @@ void n_GetVenueForSong__C12CampaignDataG6Symbol(void) { // of a song no career h
         for (int t = 1, n = count(value(list, s)); t < n; ++t) {
             const u32 set = value(list, s), tier = value(set, t);
             for (int i = 1; i < count(tier); ++i) if (value(tier, i) == song) {
+                static char own[48];
+                if (packs_song_venue(TEXT(song), own, sizeof own)) { R.r[2] = (s32)symbol(own); return; }
                 const char* name = TEXT(value(tier, 0));
                 if (strstr(name, "_store")) name = TEXT(value(value(set, 1), 0));
                 R.r[2] = (s32)symbol(!strncmp(name, "gh2x_", 5) ? name + 5 : name);
@@ -701,6 +718,7 @@ static void amend(u32 edit) {
 }
 void games_begin(void) { // once, when the first screen is up and scripts can be run
     now();
+    packs_settled();
     faces_known();
     const u32 n = (u32)strlen(menus) + 1, text = ask(f_002cf138, n, 0, 0);
     memcpy(AT(text), menus, n);
@@ -761,6 +779,7 @@ int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out)
         if (save_checked("game", &chosen, sizeof chosen)) machine_again();
         *value_out = 0;
     } else if (is(what, "spot")) { pool_from(message); *value_out = 0; }
+    else if (is(what, "shot")) { camera_shot((int)ask(f_002b7e28, at(message, 3), message, 0)); *value_out = 0; }
     else if (!strncmp(TEXT(what), "outfit", 6)) *value_out = outfit_answer(what, which, message, type_out);
     else return 0;
     return 1;

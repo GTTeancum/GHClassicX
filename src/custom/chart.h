@@ -152,6 +152,9 @@ namespace gh2::custom
             std::vector<Mark> marks; // by tick
         };
         std::map<std::string, StageTrack> stage;
+        // A ballad: however slow it is, its band plays at the song's own
+        // beat, never at double (custom/stage/stage.h).
+        bool calm = false;
         // .chart's [Song] Offset, in seconds: the audio's lead.
         double offset = 0.0;
         // The song's own HOPO threshold at 480 a beat, as GH2's songs.dta
