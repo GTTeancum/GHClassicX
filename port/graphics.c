@@ -54,7 +54,7 @@ static void drop(struct Table* t, u32 key) {
     t->all[gap] = (struct Known){0};
 }
 #include "lines.h"
-_Static_assert(sizeof(struct Mesh) <= 64 && sizeof(struct Image) <= 64, "fits");
+_Static_assert(sizeof(struct Mesh) <= sizeof(union Line) && sizeof(struct Image) <= sizeof(union Line), "fits");
 void graphics_tidy(void) { tidy_lines(); }
 // --- Models ---
 static void let_go(struct Mesh* m) {

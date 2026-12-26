@@ -70,8 +70,8 @@ u64 machine_ticks(void) {
     return now;
 }
 void pc_sound(void);
-// Lines of "<picture> <buttons in hex>" or "<picture> {script}", in order.
-extern volatile struct { u32 buttons, script; char line[504]; } remote;
+// Lines of "<picture> <buttons in hex> [player 2's]" or "<picture> {script}", in order; "q" ends it.
+extern volatile struct { u32 buttons, script; char line[504]; u32 second, buttons2, mash, mashed, star, robot; } remote;
 static FILE* steps;
 static void step(void) {
     static char line[600];
@@ -87,14 +87,19 @@ static void step(void) {
         char* what = strchr(line, ' ');
         if (what && what[1] == 'q') machine_stop(0);
         else if (what && what[1] == '{') { snprintf((char*)remote.line, sizeof remote.line, "%s", what + 1); remote.script = 1; }
-        else if (what) remote.buttons = strtoul(what + 1, 0, 16);
+        else if (what) { // a second number: a second guitar is there from then on
+            char* more;
+            remote.buttons = strtoul(what + 1, &more, 16);
+            if (*more == ' ') { remote.buttons2 = strtoul(more, 0, 16); remote.second = 1; }
+        }
         at = 0;
     }
 }
 void machine_wait_frame(void) { ++frames; step(); pc_sound(); }
+static const char* disc = "build/installer/Guitar Hero Classic X"; // the folder the installer made
 int machine_open(const char* name, u64* size) {
     char path[300];
-    snprintf(path, sizeof path, "build/port/disc/%s", name);
+    snprintf(path, sizeof path, "%s/%s", disc, name);
     HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, 0, OPEN_EXISTING, 0, 0);
     if (h == INVALID_HANDLE_VALUE) return -1;
     GetFileSizeEx(h, (LARGE_INTEGER*)size);
@@ -128,14 +133,17 @@ int main(int argc, char** argv) {
     QueryPerformanceFrequency(&rate);
     QueryPerformanceCounter(&began);
     deadline = 294912000ull * (argc > 1 ? atoi(argv[1]) : 20);
-    ps2_base = VirtualAlloc(0, 1ull << 32, MEM_RESERVE, PAGE_READWRITE);
-    VirtualAlloc(ps2_base, MEMORY_SIZE, MEM_COMMIT, PAGE_READWRITE);
-    VirtualAlloc(ps2_base + 0x70000000, 0x4000, MEM_COMMIT, PAGE_READWRITE);
+    // The game's 4 GB begin where this program's do (pc.sh places it), so that the game can be handed what the program
+    // itself holds, as on the Xbox.
+    ps2_base = (unsigned char*)((uintptr_t)&ps2_base & ~0xffffffffull);
+    if (!ps2_base || !VirtualAlloc(ps2_base, MEMORY_SIZE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) ||
+        !VirtualAlloc(ps2_base + 0x70000000, 0x4000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) { printf("the game's memory is taken\n"); return 1; }
     FILE* f = fopen("build/port/image.bin", "rb");
     fread(ps2_base + 0x100000, 1, MEMORY_SIZE - 0x100000, f);
     fclose(f);
     AddVectoredExceptionHandler(1, fault);
-    if (argc > 2) steps = fopen(argv[2], "r");
+    if (argc > 2 && !(steps = fopen(argv[2], "r"))) { printf("no %s\n", argv[2]); return 1; }
+    remote.robot = 1; // it knows its way without a save (remote.c)
     sound_start();
     ConvertThreadToFiber(0);
     game_start();
@@ -145,7 +153,7 @@ int main(int argc, char** argv) {
 // --- No graphics chip here: count what would be drawn ---
 #include "gpu.h"
 #include <math.h>
-struct Block { u32 bytes; };
+struct Block { u32 bytes; u32 unused[3]; }; // what follows is on 16 bytes, as the chip's memory is
 static struct { u32 pictures, draws, triangles, copies, targets, bad; u64 bytes; } shown;
 struct Block* gpu_allocate(u32 n) {
     struct Block* b = calloc(1, sizeof *b + n);
@@ -155,6 +163,22 @@ struct Block* gpu_allocate(u32 n) {
 }
 void gpu_free(struct Block* b) { if (b) { shown.bytes -= b->bytes; free(b); } }
 void* gpu_memory(struct Block* b) { return b + 1; }
+u32 gpu_place(const struct Block* b) { return b != 0; }
+struct Faces* gpu_faces(const u16* corners, u32 count) {
+    struct Faces* f = calloc(1, sizeof *f + count * 2);
+    *f = (struct Faces){.corners = (u16*)(f + 1), .count = count, .sent = count, .users = 1};
+    memcpy(f->corners, corners, count * 2);
+    for (u32 i = 0; i < count; ++i) if (corners[i] > f->most) f->most = corners[i];
+    return f;
+}
+void gpu_let_go(struct Faces* f) { if (f && !--f->users) free(f); }
+u8 gpu_idle;
+u32 gpu_left_out, gpu_who, gpu_crowd[4];
+volatile u32 gpu_trial;
+int gpu_keeping(void) { return 0; }
+void gpu_cut(void) {}
+void gpu_layers(const struct Mesh* m, struct State* s, struct State* next, int own_colours, float alpha) {}
+void* machine_keep(unsigned size) { return calloc(1, size); }
 void gpu_begin(const float c[4]) { (void)c; }
 void gpu_end(void) {
     if (++shown.pictures % 60) return;
@@ -173,18 +197,21 @@ void gpu_draw(const struct Mesh* m, const struct Constants* c, const struct Stat
     for (int i = s->bones ? 0 : 48; i < 108; ++i) if (!isfinite(k[i])) { ++shown.bad; break; }
 }
 
-// --- Sound goes to a file, 1/60 s for each picture ---
+// --- Sound goes to a file if SOUND names one, 1/60 s for each picture ---
 #include "sound.h"
 void machine_lock(void) {}
 void machine_unlock(void) {}
 void machine_tidy(void) {}
 void* sound_memory(unsigned n, int for_good) { (void)for_good; return calloc(1, n); }
+static u64 heard;
+u64 machine_heard(void) { return heard; }
 void pc_sound(void) {
     static FILE* out;
     static s16 piece[800 * 2];
-    if (!out && !(out = fopen("build/port/sound.raw", "wb"))) return;
+    if (!out && getenv("SOUND")) out = fopen(getenv("SOUND"), "wb");
     sound_render(piece, 800);
-    fwrite(piece, 1, sizeof piece, out);
+    heard += 800;
+    if (out) fwrite(piece, 1, sizeof piece, out);
 }
 
 int machine_save_ready(void) { return 0; } // saving and controllers are the Xbox's

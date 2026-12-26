@@ -60,6 +60,11 @@ int game_places(const char* name, const char* in[3]) { // where a file is looked
 
 static u32 symbol(const char* text) {
     static u32 made;
+#ifdef PS2_HOST // where the game can read what has a place in the program, not what is on its stack
+    static char lent[256];
+    snprintf(lent, sizeof lent, "%s", text);
+    text = lent;
+#endif
     R.r[4] = (s32)(u32)&made;
     R.r[5] = (s32)(u32)text;
     f_002d3a48();
