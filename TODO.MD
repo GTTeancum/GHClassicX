@@ -8,7 +8,9 @@
 6. Import custom characters. Neversoft Guitar Hero characters bring their own animations, possibly Rock Band 2 Wii characters too. Others are handled by animation retargeting: pick a donor character.
 7. Import instruments from Rock Band 2 Wii. Its Stratocaster takes the place of GH1's unused one, which was left out.
 8. Rock Band 3 and Guitar Hero World Tour custom songs, likely the better route: they should come with animation of some sort that can be planned for and translated.
-9. Quickplay setup, as the user's earlier version had: choose the band, your character, your instrument and the venue before a song. Each character can wear their GH1 or GH2 outfit, and the song plays with exactly those picks. Further down the road. Builds on costume select.
+9. Quickplay with your own band, as the user's earlier version had. Further down the road. Builds on costume select.
+   - Blue becomes the fourth button on the quickplay setlist. It starts the song just as green does, but with your saved picks. Green keeps the song's own.
+   - The picks are made in a new band menu inside the current Manage Band (Options): the band and your character, outfits for everyone (each can wear their GH1 or GH2 one), your instrument and a favorite venue.
 10. In-game rebranding: everywhere the game says "Guitar Hero II", in text or in artwork such as logos, show "Guitar Hero Classic" instead. Done as overrides on top, so GH2's own files stay untouched. Further down the road.
 11. Movies: the intro and the two in the store's videos are skipped, the port cannot play them yet.
 12. Calibration: try the way in from the pause menu.
