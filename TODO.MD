@@ -2,8 +2,8 @@
 
 1. Play a full career of GH1 and of Rocks the 80s, first song to last in one go.
 2. The Xbox 360 GH2's 24 downloadable songs, as DLC: they go in the DLC setlist, not GH2's, with slowed-down recordings for practice. Twelve are GH1's songs, already here from its own disc, so twelve are left to find. Rock Band conversions of them would do.
-3. Costume select, in career and for both players in multiplayer: built, to be seen on the Xbox. One scrolling list for each character of every outfit it has unlocked, GH2's first, whichever game they are from. What is left:
-   - See it there: the list past four rows, multiplayer's box growing, each outfit moving as in its own game (Pandora's 80s one now has its own moves), and no late pictures while scrolling.
+3. Costume select, in career and for both players in multiplayer: built, and seen working in Xemu in 16:9 and 4:3. One scrolling list for each character of every outfit it has unlocked, GH2's first, whichever game they are from. What is left:
+   - On the Xbox: no late pictures while scrolling, each outfit moving as in its own game, and how long a character is away when both players scroll at once (up to about a second in Xemu, whose loading says little about the Xbox's).
    - GH1's and Rocks the 80s' own careers and multiplayer still offer only their own look.
    - Later, DLC characters and outfits. Each is added to every menu where one is picked; the list has no limit, and outfits scrolled away from are freed. A character is one character in every game, however different the looks. GH1's outfits take about 1.8 times the memory of GH2's largest, as they keep a whole head for each expression.
 4. Import custom songs and songs from other games (Guitar Hero, Rock Band) as a DLC playlist.

@@ -20,7 +20,7 @@ void say(const char* format, ...);
 _Noreturn void fail(const char* format, ...);
 const char* function_name(u32 address);
 
-// One per machine: pc.c and xbox.c.
+// What the machine does: xbox.c.
 void machine_start(void);
 void machine_print(const char* text, unsigned size);
 _Noreturn void machine_stop(int code);

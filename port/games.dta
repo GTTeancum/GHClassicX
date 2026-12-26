@@ -129,7 +129,7 @@
   {$gg_panel set wear_top $gg_top}
   {$gg_panel set wear_at $gg_at}
   {foreach_int $gg_k 0 {min 4 {$gg_panel get wear_many}}
-   {{ghc_row $gg_panel $gg_k} set text_token {setup_panel games outfit_name {setup_panel games outfit $gg_who {+ $gg_top $gg_k}}}}}
+   {{ghc_row $gg_panel $gg_k} set_text {setup_panel games outfit_name {setup_panel games outfit $gg_who {+ $gg_top $gg_k}}}}}
   {$gg_panel set_focus {ghc_row $gg_panel {- $gg_at $gg_top}}}}}
 {func ghc_rows_step
  ($gs_panel $gs_who $gs_way)
@@ -170,7 +170,7 @@
   {sel_skin.tnm animate (units kTaskUISeconds) (period 0.4) (range 0 10)}
   {set [wear_many] {setup_panel games outfits [char_focus]}}
   {set [wear_top] 0}
-  {set [row_first] {if_else {> [wear_many] 3} 140 120}}
+  {set [row_first] {if_else {> [wear_many] 3} 131 120}}
   {set [row_apart] {if_else {> [wear_many] 3} 36 40}}
   {foreach_int $k 0 4
    {do
@@ -178,7 +178,7 @@
     {$row set_showing {< $k [wear_many]}}
     {$row set_local_pos 80 0 {- [row_first] {* $k [row_apart]}}}
     {if_else {< $k [wear_many]} {$this enable $row} {$this disable $row}}}}
-  {sc_char_outfit_blurb.lbl set_local_pos 90 0 {if_else {> [wear_many] 3} -98 {if_else {> [wear_many] 2} -90 -50}}}
+  {sc_char_outfit_blurb.lbl set_local_pos 90 0 {if_else {> [wear_many] 3} -93 {if_else {> [wear_many] 2} -90 -50}}}
   {ghc_rows_go $this [char_focus] {setup_panel games outfit_at [char_outfit]}}
   {$this wear})
  (wear

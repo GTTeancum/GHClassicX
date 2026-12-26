@@ -4,7 +4,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-union Line { union Line* next; uint8_t bytes[16 * sizeof(void*)]; }; // 64 on the Xbox
+union Line { union Line* next; uint8_t bytes[64]; };
 enum { BATCH = 128, BATCHES = 256 };
 static union Line* free_lines;
 static struct Batch { uint8_t* taken; union Line* first; uint32_t unused; } batches[BATCHES];

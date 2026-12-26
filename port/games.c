@@ -60,11 +60,6 @@ int game_places(const char* name, const char* in[3]) { // where a file is looked
 
 static u32 symbol(const char* text) {
     static u32 made;
-#ifdef PS2_HOST // where the game can read what has a place in the program, not what is on its stack
-    static char lent[256];
-    snprintf(lent, sizeof lent, "%s", text);
-    text = lent;
-#endif
     R.r[4] = (s32)(u32)&made;
     R.r[5] = (s32)(u32)text;
     f_002d3a48();
@@ -354,14 +349,15 @@ static u32 whose(u32 outfit, int* place) { // the character's, and how far along
     return character;
 }
 static u32 outfit_name(u32 outfit) { // what the menus call it: the words given with it, or GH2's own for it
-    const u32 own = outfits(whose(outfit, 0));
+    int place = 0;
+    const u32 own = outfits(whose(outfit, &place));
     for (int i = 1; i < count(own); ++i) {
         const u32 one = value(own, i), name = value(one, 0) == outfit ? find(one, "name") : 0;
         if (name) return symbol(TEXT(ask(f_002b7eb0, at(name, 1), name, 0)));
     }
     char token[64];
     snprintf(token, sizeof token, "%s_outfit", TEXT(outfit));
-    return symbol(token);
+    return symbol(place || word(token) ? token : "GUITAR HERO II"); // it has no name for the only one a character has
 }
 static u32 outfit_answer(u32 what, u32 which, u32 message, u32* type_out) { // of a character, or of an outfit
     u32 found = U32(NOTHING);

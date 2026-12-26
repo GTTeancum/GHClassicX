@@ -366,7 +366,6 @@ void n_GotoScreen__9UIManagerP8UIScreenbT2(void) { // this, screen, ...
 }
 
 // --- What GH2 says about its memory card, said about the Xbox's hard drive ---
-#ifndef PS2_HOST
 static const char* const words[][2] = {
     {"mc_title_error", "save error"},
     {"bootup_caution_ps2", "Caution! Guitar Hero II uses an Autosave feature. Continue without saving?"},
@@ -414,15 +413,12 @@ static const char* spoken(unsigned i) {
     }
     return said[i];
 }
-#endif
 void n_Localize__C6LocaleG6Symbolb(void) { // this, word
-#ifndef PS2_HOST // where the program's own text has an address the game can read
     const char* word = A1 ? (const char*)AT(A1) : "";
     if (!strcmp(word, "ghc_more_songs")) { GIVE((u32)games_set()); return; } // games.dta
     const u32 n = (u32)strlen(word);
     if ((n > 4 && !strcmp(word + n - 4, "_ps2")) || !strncmp(word, "mc_title", 8) || !strncmp(word, "ghc_", 4))
         for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)
             if (!strcmp(words[i][0], word)) { GIVE((u32)spoken(i)); return; }
-#endif
     o_Localize__C6LocaleG6Symbolb();
 }
