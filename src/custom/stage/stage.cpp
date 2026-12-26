@@ -42,9 +42,9 @@ namespace gh2::custom
                 uint32_t beat = out.rbegin()->second;
                 if (bpm > kBandFastest)
                     beat = kBeat * 2u;
-                else if (bpm < kBandSlowest)
+                else if (bpm < kBandSlowest && !chart.calm)
                     beat = kBeat / 2u;
-                else if (bpm < kBandFastest * kHysteresis && bpm > kBandSlowest / kHysteresis)
+                else if (bpm < kBandFastest * kHysteresis && (chart.calm || bpm > kBandSlowest / kHysteresis))
                     beat = kBeat;
                 if (beat != out.rbegin()->second)
                     out[toGh2(t.tick)] = beat;
@@ -261,7 +261,7 @@ namespace gh2::custom
         addKeys(band);
         addSinger(band);
         const std::vector<Section> sections = sectionsOf(band);
-        const bool chartHasLighting = addMoods(band, sections);
+        const bool chartHasLighting = addMoods(band, sections, addRockBandShow(band));
         addSectionCrashes(band, sections);
         addWails(band, sections);
         addKeyframes(band, chartHasLighting);
@@ -276,6 +276,8 @@ namespace gh2::custom
             if (made != &band.keys || !band.keys.events.empty())
                 out.push_back(std::move(*made));
         }
+        if (!band.camera.events.empty())
+            out.push_back(std::move(band.camera));
         out.push_back(upcomingDrums(out.front(), kBeat));
         if (midi::Track hand = bassHand(in.chart, in.toGh2); !hand.events.empty())
             out.push_back(std::move(hand));
