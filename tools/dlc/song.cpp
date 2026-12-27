@@ -80,6 +80,17 @@ static Bytes vgsOf(const std::vector<std::vector<int16_t>> &channels, uint32_t r
     return out;
 }
 
+// Where [end] is, in seconds.
+static double endOf(const midi::File &file)
+{
+    const midi::TempoMap tempos(file);
+    for (const midi::Track &track : file.tracks)
+        for (const midi::Event &e : track.events)
+            if (e.status == midi::kMeta && std::string(e.data.begin(), e.data.end()) == "[end]")
+                return tempos.seconds(e.tick);
+    throw std::runtime_error("the notes made have no end");
+}
+
 int main(int argc, char **argv)
 try
 {
@@ -134,7 +145,10 @@ try
 
     // The band but its guitar and bass on 0 and 1, the guitar on 2 and 3,
     // the bass on 4: all by one gain, as loud as goes.
-    std::vector<std::vector<float>> mix(5u, std::vector<float>(frames));
+    // Then silence: the game's clock stops with the sound, so the song's
+    // [end], where the recording ends, is reached only with sound past it.
+    const size_t withEnd = std::max(frames, static_cast<size_t>(std::ceil(endOf(*file) * rate))) + 3u * rate;
+    std::vector<std::vector<float>> mix(5u, std::vector<float>(withEnd));
     std::string of[3] = {"", "", ""};
     for (size_t c = 0u; c < channels; ++c)
         of[what[c] == 'g' ? 1 : what[c] == 'b' ? 2 : 0] += static_cast<char>(c);
@@ -167,8 +181,8 @@ try
     std::vector<std::vector<int16_t>> pcm;
     for (const auto &c : mix)
     {
-        pcm.emplace_back(frames);
-        for (size_t f = 0u; f < frames; ++f)
+        pcm.emplace_back(withEnd);
+        for (size_t f = 0u; f < withEnd; ++f)
             pcm.back()[f] = static_cast<int16_t>(std::lround(c[f] * gain));
     }
     const Bytes vgs = vgsOf(pcm, rate);

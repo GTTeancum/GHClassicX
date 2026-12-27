@@ -441,20 +441,33 @@ namespace gh2::custom
         if (it == chart.parts.end())
             return out;
         for (size_t d = 0; d < 4u; ++d)
-            for (const Gem &g : it->second[d].gems)
+        {
+            const std::vector<Gem> &gems = it->second[d].gems;
+            for (size_t i = 0; i < gems.size(); ++i)
             {
+                const Gem &g = gems[i];
                 const uint8_t frets = (g.lanes & kFretLanes) ? static_cast<uint8_t>(g.lanes & kFretLanes) : 1u;
-                const uint32_t start = toGh2(g.tick), end = std::max(toGh2(g.tick + g.longest()), start + kBeat / 8u);
+                // To the next at most: a second player plays these.
+                const uint32_t start = toGh2(g.tick), next = i + 1u < gems.size() ? toGh2(gems[i + 1u].tick) : UINT32_MAX;
+                const uint32_t end = std::max(std::min(std::max(toGh2(g.tick + g.longest()), start + kBeat / 8u), next), start + 1u);
                 for (uint8_t lane = 0; lane < 5u; ++lane)
                     if (frets & (1u << lane))
                         addNote(out, start, end, static_cast<uint8_t>(60u + 12u * d + lane));
             }
+            for (const Span &s : it->second[d].starPower)
+                addNote(out, toGh2(s.tick), toGh2(s.tick + s.length), static_cast<uint8_t>(67u + 12u * d));
+        }
         if (const auto *track = stageTrack(chart, "PART BASS"))
+        {
+            for (const Chart::Mark &m : track->marks)
+                if (m.pitch >= 40u && m.pitch <= 59u)
+                    addNote(out, toGh2(m.tick), toGh2(m.tick + m.length), m.pitch);
             for (const Chart::Cue &c : track->cues)
                 if (c.text.rfind("[map StrumMap_", 0) == 0)
                     out.events.push_back(midi::text(toGh2(c.tick), c.text == "[map StrumMap_SlapBass]"
                                                                        ? c.text
                                                                        : "[map StrumMap_Default]"));
+        }
         return out;
     }
 

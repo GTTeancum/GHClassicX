@@ -1,10 +1,12 @@
-// A Rock Band song's own show, from its VENUE track (RB3's texts), as GH2
-// puts one on: its light presets as GH2's lighting of nearest look, its
+// A Rock Band song's own show, from its VENUE track (RB3's texts, or RB2's
+// notes for all but its lights and directed cuts), as GH2 puts one on: its light presets as GH2's lighting of nearest look, its
 // [next] and the like as TRIGGERS' keyframes, its bursts as the venue's
 // effect, and its camera cuts on CAMERA, a track of ours: a note a kind of
 // picture, 36 + who * 4 + how near (port/camera.c shows GH2's shot for it).
 
 #include "custom/stage/parts.h"
+
+#include <algorithm>
 
 namespace gh2::custom
 {
@@ -27,6 +29,11 @@ namespace gh2::custom
 
         std::optional<uint8_t> camera(std::string cut)
         {
+            for (const char *how : {"do_directed_cut ", "do_optional_cut "})
+                if (cut.starts_with(how))
+                    cut = cut.substr(std::char_traits<char>::length(how));
+            if (cut.starts_with("directed_duo_"))
+                cut = "directed_" + cut.substr(13u);
             if (cut.starts_with("directed_"))
             {
                 cut = cut.substr(9u);
@@ -42,6 +49,23 @@ namespace gh2::custom
                 if (cut.substr(mid + 1u) == kNear[how])
                     return static_cast<uint8_t>(kCamera + *who * 4u + how);
             return std::nullopt;
+        }
+
+        // RB2's cut (its note 60), by the notes held with it: who is to be
+        // in it (61 the bassist, 62 the drummer, 63 the guitarist, 64 the
+        // singer) and how near (70 not from behind, 71 far, 72 close, 73 not
+        // close). Its own midi_parsers.dta says so (focus_parser).
+        uint8_t cutOf(const std::vector<Chart::Mark> &marks, uint32_t tick)
+        {
+            const auto held = [&](uint8_t pitch)
+            { return std::any_of(marks.begin(), marks.end(), [&](const Chart::Mark &m)
+                                 { return m.pitch == pitch && m.tick <= tick && tick < m.tick + std::max(m.length, 1u); }); };
+            const bool bass = held(61u), drums = held(62u), guitar = held(63u), singer = held(64u);
+            const int people = bass + drums + guitar + singer;
+            const uint8_t who = people > 2 ? 0u : guitar && singer ? 5u : bass && singer ? 6u : bass && guitar ? 7u
+                                : guitar ? 1u : singer ? 2u : bass ? 3u : drums ? 4u : 0u;
+            const uint8_t how = held(71u) ? 0u : held(72u) ? 2u : who ? 1u : 0u;
+            return static_cast<uint8_t>(kCamera + who * 4u + how);
         }
 
         // GH2's lighting adjectives (world_objects.dta) for a preset.
@@ -69,6 +93,23 @@ namespace gh2::custom
         std::optional<uint32_t> cut;
         std::string lights;
         bool lit = false;
+        const auto show = [&](uint32_t tick, uint8_t shot)
+        {
+            if (cut && tick < *cut + kCutsApart)
+                return;
+            addNote(band.camera, tick, tick + 1u, shot);
+            cut = tick;
+        };
+        const auto light = [&](uint32_t tick, const std::string &now)
+        {
+            lit = true;
+            // The same again only holds it, for Rock Band to blend from.
+            if (now != lights)
+                band.events.events.push_back(midi::text(tick, "[lighting " + now + "]"));
+            lights = now;
+        };
+        // RB2's cuts with its directed ones, by tick, a directed one first.
+        std::vector<std::pair<uint32_t, uint8_t>> cuts;
         for (const Chart::Cue &c : venue->cues)
         {
             const uint32_t tick = band.in.toGh2(c.tick);
@@ -80,20 +121,23 @@ namespace gh2::custom
             else if (text.starts_with("bonusfx"))
                 addShortNote(band.triggers, tick, 52u);
             else if (text.starts_with("lighting ("))
-            {
-                lit = true;
-                // The same again only holds it, for Rock Band to blend from.
-                const std::string now = lightsFor(text.substr(10u));
-                if (now != lights)
-                    band.events.events.push_back(midi::text(tick, "[lighting " + now + "]"));
-                lights = now;
-            }
-            else if (const auto shot = camera(text); shot && (!cut || tick >= *cut + kCutsApart))
-            {
-                addNote(band.camera, tick, tick + 1u, *shot);
-                cut = tick;
-            }
+                light(tick, lightsFor(text.substr(10u)));
+            else if (text == "verse" || text == "chorus") // RB2's lights for one
+                light(tick, text == "verse" ? "()" : "(color2)");
+            else if (const auto shot = camera(text))
+                cuts.emplace_back(tick, *shot);
         }
+        for (const Chart::Mark &m : venue->marks)
+        {
+            const uint32_t tick = band.in.toGh2(m.tick);
+            if (m.pitch >= 48u && m.pitch <= 50u)
+                addShortNote(band.triggers, tick, m.pitch);
+            else if (m.pitch == 60u)
+                cuts.emplace_back(tick, cutOf(venue->marks, m.tick));
+        }
+        std::stable_sort(cuts.begin(), cuts.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
+        for (const auto &[tick, shot] : cuts)
+            show(tick, shot);
         band.camera.name = "CAMERA";
         return lit;
     }
