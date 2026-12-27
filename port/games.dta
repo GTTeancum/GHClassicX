@@ -111,6 +111,7 @@
       {do {gamecfg set_track 0 0} {ui goto_screen practice_diff_screen}}
       {ui goto_screen practice_selpart_screen}}
     kDataUnhandled))
+(amend_packs multi_coop_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 (amend_lists multi_vs_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 (amend_lists multi_fo_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 

@@ -300,7 +300,9 @@ void n_CheckUnlockVenue__13CampaignStateG6Symbol(void) { // as GH2 does it on ea
     GIVE(opened);
 }
 static u32 word(const char* token) { return ask(f_002cbaf8, LOCALE, symbol(token), 1); }
+static int packs_listed(void);
 void n_GetBlurb__C12SongProvideri(void) { // under the last song: GH2 speaks of its encore
+    if (packs_listed()) R.r[5] = -1; // a career opens none of the packs' songs: as under a song that is not the last
     o_GetBlurb__C12SongProvideri();
     if (now() != GH1) return;
     const u32 blurb = (u32)R.r[2], easy = word("song_win_easy");
@@ -685,7 +687,7 @@ void n_DrawShowing__8WorldDirQ211RndDrawable8DrawType(void) {
 }
 void n__$_8WorldDir(void) { pool.mesh = 0; o__$_8WorldDir(); }
 
-// --- Song lists beside GH2's own, in quickplay, practice and face-off ---
+// --- Song lists beside GH2's own, in quickplay, practice and face-off, and the packs' in co-op ---
 enum { ROWS = 200, QUICK = 48, HEADERS = 56, LAST_ROW = 72, SONGS = 76, SCENE = 92 };
 static const char* const sets[] = {"gh2", "gh1", "gh80s", "dlc"}; // as they come round; one with nothing to list is passed over
 static const char* const set_names[] = {"GH2", "GH1", "GH80s", "DLC"}; // beside the yellow fret
@@ -693,7 +695,15 @@ enum { SETS = sizeof sets / sizeof *sets };
 static int set_now;
 static u8 tier_of[ROWS];
 static int rows; // of a list of ours, or none
+static int for_two(u32 set) { // has it a song co-op can play
+    for (int t = 1; t < count(set); ++t) for (int i = 1; i < count(value(set, t)); ++i) if (packs_song_for_two(TEXT(value(value(set, t), i)))) return 1;
+    return 0;
+}
 static u32 set_of(int s) { // its list
+    if (s && now() == GH2 && mode_is("multi_coop")) { // GH1's songs have no second part
+        const u32 set = strcmp(sets[s], "dlc") ? 0 : find(added("songs"), sets[s]);
+        return set && for_two(set) ? set : 0;
+    }
     if (!s || now() != GH2 || !(mode_is("quickplay") || mode_is("multi_vs") || mode_is("multi_fo") || mode_is("practice"))) return 0;
     return find(added("songs"), sets[s]);
 }
@@ -748,6 +758,7 @@ void n_GetQuickplaySongs__C8CampaignRQ211stlpmtx_stdt6vector2ZP9DataArrayZQ211st
             U32(to) = song;
         }
 }
+static int packs_listed(void) { return rows && !strcmp(sets[set_now], "dlc"); }
 void n_InitData__12SongProviderP6RndDir(void) {
     const u32 self = A0, scene = A1;
     static struct { u32 row, name; } header;
@@ -762,6 +773,7 @@ void n_InitData__12SongProviderP6RndDir(void) {
         const u32 tier = value(set, t);
         int first = 1;
         for (int i = 1; i < count(tier) && rows < ROWS; ++i) {
+            if (mode_is("multi_coop") && !packs_song_for_two(TEXT(value(tier, i)))) continue;
             if (!(song = ask(f_00118318, self, value(tier, i), 0))) continue;
             if (first) { header.row = (u32)rows; header.name = value(tier, 0); push(self + HEADERS, (u32)&header, 8, f_003175d8); first = 0; }
             push(self + SONGS, (u32)&song, 4, f_003177e0);
@@ -810,7 +822,7 @@ static u32 onward, pick_screen; // the screen a career begins on; ours, to pick 
 static int going; // to which game
 // (amend <object> (<handler> ...) ...): each takes the place of the object's own of that name, or joins them. What it
 // had stays the game's: the object gets a list of its own with the same things in it. (amend_lists ...) is for when GH2
-// has another game's songs to turn to.
+// has another game's songs to turn to, (amend_packs ...) when a pack has songs.
 static void amend(u32 edit) {
     enum { TYPE = 4, SET_TYPE = 0x58, PICKERS = 0x139500, BOXES = 108 }; // SetTypeDef of a MultiSelectScreen
     const u32 object = object_named(edit, 1), type = object ? U32(object + TYPE) : 0;
@@ -848,7 +860,10 @@ void games_begin(void) { // once, when the first screen is up and scripts can be
     if (!script) { say("games: the menus are not understood\n"); return; }
     const int more = now() == GH2 && count(added("songs")) > 1; // lists to turn to
     for (int i = 0; i < count(script); ++i)
-        if (kind(script, i) == ARRAY) { if (is(value(value(script, i), 0), "amend") ? now() == GH2 : more) amend(value(script, i)); }
+        if (kind(script, i) == ARRAY) {
+            const u32 how = value(value(script, i), 0);
+            if (is(how, "amend") ? now() == GH2 : is(how, "amend_packs") ? more && find(added("songs"), "dlc") : more) amend(value(script, i));
+        }
         else if (kind(script, i) == COMMAND) {
             const u32 made = ask(f_002b7d38, at(script, i), 0, 0);
             if (U32(made + 4) == 4 && U32(made) && is(U32(U32(made) + 20), "ghc_games_screen")) pick_screen = U32(made);

@@ -650,6 +650,14 @@ void packs_settled(void) { // the game has read its lists
     for (int l = 0; l < LISTS; ++l) if (list[l].bytes) { freed += list[l].size; machine_drop(list[l].bytes); list[l].bytes = 0; }
     if (freed) say("packs: %u KB of lists given back\n", (unsigned)(freed >> 10));
 }
+int packs_song_for_two(const char* song) { // has a pack's song a part for co-op's second player
+    for ALL_PACKS EVERY(one, get(p, p->tree, "songs"))
+        if (!strcmp(own(p, text(p, one, "id", "")), song)) {
+            const struct Json* const tracks = get(p, get(p, one, "audio"), "tracks");
+            return get(p, tracks, "bass") || get(p, tracks, "rhythm");
+        }
+    return 0;
+}
 int packs_song_venue(const char* song, char* to, unsigned room) { // where a pack's song is played
     for ALL_PACKS EVERY(one, get(p, p->tree, "songs"))
         if (!strcmp(own(p, text(p, one, "id", "")), song)) { snprintf(to, room, "%s", text(p, get(p, one, "quickplay"), "venue", "theatre")); return 1; }
