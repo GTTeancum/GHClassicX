@@ -24,9 +24,10 @@ for i in range(4):
     g=ImageOps.autocontrast(Image.open(OUT+f'ph{i}.png').convert('L').resize((128,128),Image.LANCZOS),1); s=ImageOps.colorize(g,(0,0,0),(214,205,196),(98,90,82)); open(O+f'photo{i}.bmp','wb').write(bmp(s,f'ui/image/og/gen/photo_metal1{i}_keep.bmp_ps2',4)); sheet.paste(s.resize((256,256)),(256*i,0))
 sheet.save(OUT+'photos.png')
 j={'format':1,'id':ID,'name':'Dimebag Test Pack','version':'1.0','songs':[],'guitars':[],
- 'characters':[{'id':'dimebag','name':'Dimebag','show_as':'character','description':'Red beard, camo shorts, and a squeal you can hear from Texas.','moves':'own','donor':'classic','portrait':'characters/dimebag1/portrait.bmp','outfits':[{'id':'dimebag1','name':'CUT-OFFS','files':'characters/dimebag1'}]}]}
+ 'characters':[{'id':'dimebag','name':'Dimebag','show_as':'character','description':'Red beard, camo shorts, and a squeal you can hear from Texas.','base_character':'classic','portrait':'characters/dimebag1/portrait.bmp','outfits':[{'id':'dimebag1','name':'CUT-OFFS','files':'characters/dimebag1'}]}]}
 os.makedirs(W+'disc/DLC',exist_ok=True); out=W+'disc/DLC/dimebag.zip'
 with zipfile.ZipFile(out,'w',zipfile.ZIP_STORED) as z:
     z.writestr('pack.json',json.dumps(j,indent=2))
-    for f in sorted(os.listdir(O)): z.write(O+f,'characters/dimebag1/'+f)
+    for f in sorted(os.listdir(O)):
+        if not f.startswith('moves'): z.write(O+f,'characters/dimebag1/'+f)
 print(out,os.path.getsize(out)>>10,'KB',zipfile.ZipFile(out).namelist())

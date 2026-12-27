@@ -1,4 +1,4 @@
-"""A character as a GH2 character on Clive Winston's rig, moving as Clive does: model.milo, menu.milo and the moves of an outfit in a DLC pack"""
+"""A character as a GH2 character: model.milo and menu.milo of an outfit in a DLC pack. It moves as Clive Winston does, by "base_character" in the pack"""
 import sys,struct,numpy as np
 from fit import *
 import m28
@@ -115,4 +115,3 @@ def model(src,name,out):
 if __name__=='__main__':
     at=PACK; os.makedirs(at,exist_ok=True); name=look.PREFIX+'_'+look.OUTFIT
     for s,n in((DONOR,'model'),(DONOR+'_ui','menu')): model(f'char/{DONOR}/og/gen/{s}.milo_ps2',name,at+n+'.milo')
-    for s,n in(('main','moves'),('ui','moves_menu'),('fret','moves_fret'),('strum','moves_strum')): open(at+n+'.milo','wb').write(gh2.read(f'char/{DONOR}/anims/gen/{DONOR}_{s}.milo_ps2',own=True))

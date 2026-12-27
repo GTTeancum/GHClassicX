@@ -65,7 +65,7 @@ const char* games_set(void); // the song list that is shown
 int game_answer(u32 what, u32 which, u32 message, u32* value, u32* type); // names
 int added_size(const char* name); // kernel.c: of a file of the installer's library, or -1
 int added_read(const char* name, u32 at, void* to, u32 size);
-int packs_find(const char* name, int (*size_of)(const char* name), int (*read)(const char* name, u32 at, void* to, u32 size), u32* part, u32* at, u32* size); // packs.c
+int packs_find(const char* name, int (*size_of)(const char* name), int (*read)(const char* name, u32 at, void* to, u32 size), u32* part, u32* at, u32* size); // packs.c: 0 not theirs, 1 a part of theirs, 2 a part of GH2's own archives
 int packs_size(const char* name);
 u32 packs_part_size(u32 part);
 int packs_read(u32 part, u64 at, void* to, u32 size);

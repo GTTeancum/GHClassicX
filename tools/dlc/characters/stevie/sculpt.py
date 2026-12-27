@@ -120,9 +120,9 @@ dk(blob(0,66.12,.10,.16),(.80,.68,.63),.6); mz=65.60; rag=np.interp(x,[0,.5,1.04
 lipu=(x<1.25)*np.clip(1-np.abs(z-(rag+.14))/(.20*np.clip(1.05-(x/1.28)**2,0,1)+1e-3),0,1); lipl=(x<1.15)*np.clip(1-np.abs(z-(rag-.18))/(.25*np.clip(1.05-(x/1.2)**2,0,1)+1e-3),0,1)
 m=np.clip(lipu*2.2,0,1)[...,None]*front[...,None]*.75; im=im*(1-m)+np.array([176,108,98])*m; m=np.clip(lipl*2.0,0,1)[...,None]*front[...,None]*.7; im=im*(1-m)+np.array([204,134,120])*m
 dk(seg([(0,65.55),(.5,65.63),(1.04,65.62),(1.24,65.59)],.055,.04),(.32,.18,.16),.9); dk(blob(1.30,mz,.11,.12),(.60,.46,.42),.7); dk(blob(0,65.08,.7,.10),(.74,.60,.55),.75); lt(blob(0,64.55,.6,.25),8)
-# shaved this morning: only the faintest blue on the jaw, nothing on the lip
 gr=r.standard_normal(z.shape); line=65.1+.55*np.clip(x-1.2,0,3)+1.0*st(2.4,3.3,x); beard=(1-st(-.5,.5,z-line))*st(-.8,.6,y)*st(63.0,63.6,z)
-b=np.clip(beard*.10,0,.7)*np.clip(1+.3*G(gr,.9)/.28,.3,1.7); im=im*(1-b[...,None])+np.array([96,84,82])*b[...,None]; im*=(1+.014*G(gr,1.2)/.22)[...,None]
+lip=st(65.95,66.12,z)*(1-st(66.40,66.58,z))*(1-st(1.35,1.75,x))*st(1.5,2.6,y); mouth=np.exp(-((z-65.58)/.34)**4)*(x<1.32) # five o'clock: jaw, chin and throat, lighter on the lip, grain in it
+beard=(1-st(-.5,.6,z-line))*st(-1.0,.5,y)*st(62.9,63.7,z)*(1-mouth); b=np.clip(np.clip(beard*.76+lip*.46,0,.85)*np.clip(1+.20*G(gr,.6)/.42,.5,1.5),0,.92); im=im*(1-b[...,None])+np.array([60,52,52])*b[...,None]; im*=(1+.014*G(gr,1.2)/.22)[...,None]
 # under the jaw it is dark, so the chin stands clear of the neck
 under=(1-st(63.0,63.9,z))*st(-2.5,1.0,y); dk(under,(.66,.53,.47),.9)
 # temples: hair starts before the ear and runs up under the hat, all of the scalp behind it
@@ -136,6 +136,19 @@ def bd(m,c,k):
     global B0; m=np.clip(m*k,0,1)[...,None]; B0=B0*(1-m)+B0*np.array(c)*m
 bd((Z_>60.2)*st(60.2,63.4,Z_)*(X_<4.5),(.60,.48,.43),.95); bd(cord((.42,59.9),(2.4,63.2),.28),(.70,.57,.52),.7); bd(cord((.55,59.55),(5.4,60.2),.24),(.64,.51,.46),.8); B0+=cord((.8,59.95),(5.2,60.65),.2)[...,None]*14; bd(np.exp(-(X_/.22)**2-((Z_-59.7)/.35)**2)*fr,(.6,.48,.43),.9); bd(np.exp(-(X_/.25)**2)*(Z_<59)*(Z_>50)*fr,(.78,.66,.61),.6)
 pics['body_skin']=raw['body_skin'].copy(); pics['body_skin'][...,:3]=np.clip(B0,0,255)
+# a white tee in the open shirt, only where it shows: the skin it covers becomes a piece of its own, drawn from the front
+g=geo['body_skin']; F=g['f']; mid=g['p'][F].mean(1); panel=(g['n'][F].mean(1)[:,1]>.1)&(np.abs(mid[:,0])<6)&(mid[:,2]>46)&(mid[:,2]<62)
+ids=np.unique(F[panel]); at=np.full(len(g['p']),-1); at[ids]=np.arange(len(ids)); X0,X1,Z0,Z1=-4.4,4.4,50.2,63.6; N2=256
+T=dict(p=g['p'][ids].copy(),n=g['n'][ids].copy(),w=g['w'][ids].copy(),b=[g['b'][i] for i in ids],f=at[F[panel]],c=len(ids)); T['uv']=np.stack([(T['p'][:,0]-X0)/(X1-X0),(Z1-T['p'][:,2])/(Z1-Z0)],1).astype('f4')
+was=lay(T,np.c_[g['uv'][ids],np.zeros(len(ids))].astype('f8'),N2,N2); own=np.stack([MC(B0[...,c],[was[...,1]*bh-.5,was[...,0]*bw-.5],order=1,mode='nearest') for c in range(3)],-1)
+zz,xx=np.mgrid[:N2,:N2]; xx=X0+(xx+.5)/N2*(X1-X0); zz=Z1-(zz+.5)/N2*(Z1-Z0); ax=np.abs(xx)
+neck=60.05+.10*ax**2; d_=neck-zz; on=st(-.05,.05,d_); L=own.mean(-1); L=np.clip(L/np.median(L[on>.5]),.6,1.15); band=st(.40,.46,d_)
+fold=.5*np.sin(xx*2.1+.5*np.sin(zz*.9)+G(r.standard_normal((N2,N2)),14)*22)*np.clip((58-zz)/5,0,1)
+light=.93+.35*(L-1)+.05*fold-.10*np.exp(-((d_-.50)/.07)**2)+.03*np.sin(xx*46)*(1-band)-.20*st(2.2,3.8,ax)-.13*np.exp(-(ax/.45)**2)*np.exp(-((zz-55)/2.4)**2)
+cloth=np.array([226,221,210.])*np.clip(light,.35,1.08)[...,None]; own=own*(1-.30*np.exp(-(np.clip(-d_,0,9)/.22)**2))[...,None]; o=own*(1-on[...,None])+cloth*on[...,None]
+geo['tee']=T; pics['tee']=np.dstack([np.clip(o,0,255),np.full((N2,N2),255.)]).astype('u1'); Image.fromarray(pics['tee']).save(D+'teetex.png'); g['f']=F[~panel]
+for q in(g,T): # what the shirt covers stays inside it
+    a=np.abs(q['p'][:,0]); q['p']=q['p']-q['n']*(.22*st(2.3,3.0,a)*(a<6)*(q['p'][:,2]>47)*(1-st(57.8,58.8,q['p'][:,2])))[:,None]
 # hair: loose waves
 im=raw['hair'][...,:3].astype('f8'); L=im.mean(-1); L=L/np.percentile(L,95); ph=G(r.standard_normal(L.shape),5); ph/=ph.std(); HP=lay(geo['hair'],new['hair'][1],*L.shape); an=np.arctan2(HP[...,0],-HP[...,1]-.5); rip=np.sin(an*34+1.3*np.sin(HP[...,2]*1.9+ph)+ph*.8)
 put('hair',255*np.clip(L*(1+.22*rip+.08*r.standard_normal(L.shape)),.10,1.3)[...,None]*np.array([.31,.205,.135]))

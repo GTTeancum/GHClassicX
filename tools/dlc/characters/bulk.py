@@ -11,6 +11,8 @@ def normals(p,f):
     for j in range(3): np.add.at(acc,key[f[:,j]],n)
     n=acc[key]; return n/np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-9)
 def bulk(geo,D,much=1.,skip=()):
+    """much: one amount for all of him, or one each for upperArm, foreArm, thigh, knee, chest, back, sides and neck"""
+    M=(lambda k:much.get(k,0.)) if isinstance(much,dict) else (lambda k:much)
     J=lambda k:D[f'bone_{k}.mesh'][3,:3]; hip,sh=J('spine1')[2],J('L-upperArm')[2]; wide=abs(J('L-upperArm')[0]); cy=J('spine3')[1]
     for k,g in geo.items():
         if k in skip: continue
@@ -21,14 +23,14 @@ def bulk(geo,D,much=1.,skip=()):
                 if w<=0: continue
                 n=base(b); w=w/z
                 if n in SEG:
-                    a,c=J(n),J(SEG[n][0]); u=c-a; l=np.linalg.norm(u); u=u/l; v=p[i]-a; t=v@u; d[i]+=w*SEG[n][1](t/l)*(v-t*u); limb[i]+=w
+                    a,c=J(n),J(SEG[n][0]); u=c-a; l=np.linalg.norm(u); u=u/l; v=p[i]-a; t=v@u; d[i]+=M(n[2:])*w*SEG[n][1](t/l)*(v-t*u); limb[i]+=w
                 elif n in('spine1','spine2','spine3','L-clavicle','R-clavicle','neck'): trunk[i]+=w
         # h: 0 at the waist, 1 at the shoulder joints
         h=(p[:,2]-hip)/(sh-hip); up=st(.38,.72,h)*(1-st(1.0,1.12,h)); a=np.abs(p[:,0]); f=st(cy-.3,cy+1.6,p[:,1])
-        d[:,0]+=trunk*up*p[:,0]*.105*(1-st(.82,1.05,a/wide)*.8)
-        d[:,1]+=trunk*up*(f*.80*np.exp(-((a-wide*.42)/(wide*.38))**2)*bell(h,.80,.20)-(1-f)*.50*np.exp(-((a-wide*.5)/(wide*.45))**2)) # pecs with a line between; the back
-        d[:,2]+=trunk*.28*bell(h,1.07,.09)*np.exp(-((a-wide*.5)/(wide*.32))**2) # the slope from neck to shoulder
-        q=p+d*much; n=g['n']+(normals(q,g['f'])-normals(p,g['f'])); g['n']=n/np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-9); g['p']=q
+        d[:,0]+=M('sides')*trunk*up*p[:,0]*.105*(1-st(.82,1.05,a/wide)*.8)
+        d[:,1]+=trunk*up*(M('chest')*f*.80*np.exp(-((a-wide*.42)/(wide*.38))**2)*bell(h,.80,.20)-M('back')*(1-f)*.50*np.exp(-((a-wide*.5)/(wide*.45))**2)) # pecs with a line between; the back
+        d[:,2]+=M('neck')*trunk*.28*bell(h,1.07,.09)*np.exp(-((a-wide*.5)/(wide*.32))**2) # the slope from neck to shoulder
+        q=p+d; n=g['n']+(normals(q,g['f'])-normals(p,g['f'])); g['n']=n/np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-9); g['p']=q
     return geo
 def size(geo,D,skip=()):
     """how much of him there is between ankles and neck: slices of trunk and limbs as filled outlines"""
