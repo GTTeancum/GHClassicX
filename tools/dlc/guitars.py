@@ -11,7 +11,7 @@ NUT={'guitar':(2.9,.25,30.8),'bass':(2.6,.25,35.0)}
 STRAT=['strat_red','strat_blue','strat_black','strat_burst','strat_ash']; TELE=['tele_butter','tele_red','tele_green','tele_burst','tele_ash']
 def listed():
     """id, type, name, about, [(finish's id, name, how it is made)]"""
-    import rbany,hhtele
+    import rbany,hhtele,lp3,ml79
     old=lambda ks:[(k,F.FINISHES[k][4],('old',k)) for k in ks]
     o=[('strat','guitar','Fender Stratocaster','Contoured body, three pickups and a sound that has been on records since 1954.',
         old(STRAT)+[('strat_metal','Metallic Blue',('customs','blue_sss')),('strat_cherry','Cherry Sunburst',('strats2','cherry_sss')),('strat_rallye','Rallye Orange',('strats2','rallye_sss'))]),
@@ -20,9 +20,14 @@ def listed():
        ('tele','guitar','Fender Telecaster','The first solid body electric to sell by the thousand: two pickups, one slab of ash, plenty of twang.',old(TELE)),
        ('teleh','guitar','Fender Telecaster HH','The old slab with a pair of humbuckers: less twang, more teeth.',[('teleh_'+k,v[0],('hhtele',k)) for k,v in hhtele.COLOURS.items()]),
        ('srv','guitar',"SRV's Stratocaster",'Played until the paint gave up, then played some more.',[('srv_worn','Worn Sunburst',('strats2','srv_sss'))]),
-       ('frank','guitar','Frankenstrat','Built from spare parts, bicycle paint and tape. It changed everything.',[('frank_red','Red, White and Black',('frank','frank'))]),
+       ('frank','guitar','Frankenstrat','Built from spare parts, bicycle paint and tape. It changed everything.',[('frank_red','Red, White and Black',('frank','frank')),('frank_yellow','Black and Yellow',('frank','yellow')),('frank_white','White and Black',('frank','white'))]),
        ('dean','guitar','Dean From Hell','Lightning on a Dean ML, won, sold, given back and never put down again.',[('dean_bolt','Lightning',('dean','dean'))]),
-       ('stanley','guitar',"Paul Stanley's Iceman",'One hooked horn, all the attitude. You wanted the best.',[('stanley_black','Black, White Binding',('ps10','black')),('stanley_studs','Studded',('ps10','studs'))])]
+       ('stanley','guitar',"Paul Stanley's Iceman",'One hooked horn, all the attitude. You wanted the best.',[('stanley_black','Black, White Binding',('ps10','black')),('stanley_studs','Studded',('ps10','studs'))]),
+       ('star','guitar',"Paul Stanley's Star",'A star for a star, built in 1980 and covered in crystals.',[('star_crystal','Crystal',('carrstar','crystal'))]),
+       ('redspecial','guitar',"Brian May's Red Special",'Built by a teenager and his dad from an old fireplace. Then it played stadiums.',[('redspecial_red','Mahogany Red',('redspecial','red'))]),
+       ('lpcoil','guitar','Gibson Les Paul Triple Shot','Why stop at two humbuckers? Three of them, coils bare.',[('lp'+k,v[0],('lp3',k)) for k,v in lp3.FINISH.items() if k.startswith('coil')]),
+       ('lpcap','guitar','Gibson Les Paul Triple Crown','Three humbuckers under polished metal, some chrome, some gold.',[('lp'+k,v[0],('lp3',k)) for k,v in lp3.FINISH.items() if k.startswith('cap')]),
+       ('ml','guitar','Dean ML','Three points, a winged V and room for your elbow.',[('ml_'+k,v[0],('ml79',k)) for k,v in ml79.FINISH.items()])]
     about={'falcon':'Big, bright and dressed for the occasion.','5120':'A hollow body with twang to spare.','jaguar01':'Short scale, chrome everywhere, made for the surf.','kingv03':'All points. Handle with care.',
      'precision01':'The bass on more records than any other.','precision02':'Block markers and a matching head, loud as it looks.','precision04':'Where the electric bass began.','precision05':'The workhorse, ready for the road.',
      'jazz01':'Slim neck, two pickups, all growl.','jazz02':'Bright, tight and made to be slapped.','jazz03':'Two octaves of neck and the wood to match.','mustang01':'Small bass, big punch.','jaguarbass':'More switches than you will ever need.',
@@ -62,6 +67,9 @@ def made(how):
         elif kind=='rb2':
             import rbany; q=rbany.main(what); pic=rbany.finish(what,how[2]); s=own_strings(what)
         elif kind=='ps10': import ps10; q=ps10.model(what); pic=ps10.paint(what); s=drawn_strings(ps10.strings())
+        elif kind in('carrstar','redspecial'): mod=__import__(kind); q=mod.model(); pic=mod.paint(); s=drawn_strings(mod.strings())
+        elif kind=='ml79': import ml79; q=ml79.model(what); pic=ml79.paint(what); s=drawn_strings(ml79.strings())
+        elif kind=='lp3': import lp3; q=lp3.model(what); pic=lp3.paint(what); s=drawn_strings(lp3.strings())
         elif kind=='dean': import dean; q=dean.model(); pic=dean.paint(); s=drawn_strings(dean.strings())
         else:
             mod=__import__(kind); q,pic=mod.paint(what); s=own_strings('telecaster04' if kind=='hhtele' else 'stratocaster02' if what.endswith('hss') else 'stratocaster01')
