@@ -1,77 +1,63 @@
-; Which game's career, songs of the other games in GH2's lists, and what Guitar Hero's own screens call for
-; (src/gh1/menus.dta, src/gh1/scripts.dta). {setup_panel games ...} is answered by port/games.c.
+; What the other games bring to GH2's menus: their careers, songs and venues in its lists, and what Guitar Hero's own
+; screens call for. {setup_panel games ...} is answered by port/games.c and careers.c.
 {func ghc_select {synth play_sequence button_select}}
-; Its scripts ask whose band it is: its own, wherever they are run (games.c).
+; Guitar Hero's scripts ask whose band it is: its own, wherever they are run (games.c).
 {func band ($what) {if_else {== $what room_kit} 1 classic}}
 ; Its venues have a pool of light follow the guitarist.
 {func floor_spot ($mesh $light $who) {setup_panel games spot $mesh $light $who}}
-; Its audio settings have two rows more, for playing left handed, which GH2 has with the video settings.
-{func ghc_gh1_audio_rows
- ($panel)
- {do
-  ($dir {$panel loaded_dir})
-  {{$dir find gs_band.sld} set nav_down {$dir find gs_guitar.sld}}
-  {{$dir find gs_guitar.sld} set nav_down {$dir find gs_sfx.sld}}
-  {{$dir find gs_sfx.sld} set nav_down {$dir find gs_stereo.btn}}
-  {{$dir find gs_stereo.btn} set nav_down {$dir find gs_band.sld}}
-  {foreach $o (gs_left_p1.btn gs_left_p2.btn)
-   {if {$dir exists $o}
-    {{$dir find $o} set_showing FALSE}
-    {$panel disable {$dir find $o}}
-    {{$dir find $o} set nav_down {$dir find $o}}}}}}
-{func ghc_gh1_audio_miss ($panel $picked) 0}
 
-; CAREER on the main menu, as main.dta has it.
-{func ghc_career
- {main_panel reset_player_settings}
- {set $main_entered TRUE}
- {gamecfg set mode career}
- {if_else {> {campaign num_profiles} 0}
-  {ui goto_screen chooseprof_screen}
-  {do
-   {nameprof_screen set back_screen main_screen}
-   {nameprof_screen set is_editing FALSE}
-   {nameprof_screen set profile_slot 0}
-   {nameprof_screen set next_screen sel_difficulty_screen}
-   {ui goto_screen nameprof_screen}}}}
+; --- Careers ---
+; CAREER asks whose, once a guest is there. It is four rows; with more careers than that the last turns them over.
 {new GHPanel ghc_games_panel
  (file "ui/sel_speed.milo")
  (focus speed0.btn)
  (buttons (speed0.btn speed1.btn speed2.btn speed3.btn))
- (games (gh1 gh2 gh80s))
- (names ("GUITAR HERO" "GUITAR HERO II" "ROCKS THE 80S"))
+ (first 0)
+ (paged {> {setup_panel games careers} 4})
  (enter
   {title.lbl set_localized "SELECT GAME"}
   {do
+   ($last {setup_panel games career_last})
+   {set [first] {if_else {$this paged} {- $last {mod $last 3}} 0}}
+   {$this lay_rows}
+   {$this set_focus {elem [buttons] {- $last [first]}}}})
+ (lay_rows
+  {do
    ($dir {$this loaded_dir})
-   ($last speed0.btn)
-   ($now {setup_panel games now})
+   ($above speed0.btn)
+   ($rows {if_else {$this paged} 3 4})
    {foreach_int $i 0 4
     {do
      ($btn {elem [buttons] $i})
-     {if_else {&& {< $i 3} {setup_panel games has {elem [games] {min $i 2}}}}
+     ($more {&& {$this paged} {== $i 3}})
+     {if_else {|| $more {&& {< $i $rows} {< {+ [first] $i} {setup_panel games careers}}}}
       {do
-       {{$dir find $btn} set text_token {elem [names] $i}}
+       {{$dir find $btn} set text_token {if_else $more "MORE" {setup_panel games career_title {+ [first] $i}}}}
        {$this enable {$dir find $btn}}
        {{$dir find $btn} set_showing TRUE}
-       {{$dir find $last} set nav_down {$dir find $btn}}
-       {set $last $btn}
-       {if {== $now {elem [games] $i}} {$this set_focus $btn}}}
+       {{$dir find $above} set nav_down {$dir find $btn}}
+       {set $above $btn}}
       {do
        {{$dir find $btn} set_showing FALSE}
        {$this disable {$dir find $btn}}
        {{$dir find $btn} set nav_down {$dir find $btn}}}}}}
-   {{$dir find $last} set nav_down {$dir find speed0.btn}}})
+   {{$dir find $above} set nav_down {$dir find speed0.btn}}})
  (pick
-  ($game)
-  {if_else {== $game {setup_panel games now}}
-   {ui goto_screen {setup_panel games onward}}
-   {do {setup_panel games go $game} {autosave_goto ghc_leave_screen}}})
+  ($row)
+  {if_else {&& {$this paged} {== $row 3}}
+   {do
+    {set [first] {if_else {< {+ [first] 3} {setup_panel games careers}} {+ [first] 3} 0}}
+    {$this lay_rows}
+    {$this set_focus speed0.btn}}
+   {do
+    {setup_panel games career_pick {+ [first] $row}}
+    {ui goto_screen {setup_panel games onward}}}})
  (SELECT_START_MSG
   {switch $component
-   (speed0.btn {$this pick gh1})
-   (speed1.btn {$this pick gh2})
-   (speed2.btn {$this pick gh80s})})}
+   (speed0.btn {$this pick 0})
+   (speed1.btn {$this pick 1})
+   (speed2.btn {$this pick 2})
+   (speed3.btn {$this pick 3})})}
 {new GHScreen ghc_games_screen
  (panels meta ghc_games_panel helpbar)
  (focus ghc_games_panel)
@@ -83,10 +69,159 @@
    {ui goto_screen main_screen}}
   kDataUnhandled)
  (allow_back FALSE)}
-{new GHScreen ghc_leave_screen
+
+; The wall of venues: GH2's, or the one of the career that is played. In multiplayer the yellow fret turns to the next
+; game's, and says whose the one shown is. A career that has none of its own has its venues' names put on GH2's.
+{func ghc_hall_button ($hb_i) {sel_venue_panel find {setup_panel games hall_button $hb_i}}}
+#define GHC_HALLS ((enter
+  {if {setup_panel games hall_lent}
+   {foreach_int $hl 0 8
+    {do
+     ($hl_btn {sel_venue_panel find {setup_panel games hall_place $hl}})
+     {if_else {< $hl {setup_panel games halls}}
+      {$hl_btn set text_token {setup_panel games hall $hl}}
+      {do {$hl_btn set_showing FALSE} {$this disable $hl_btn}}}}}}
+  {foreach_int $hi 0 {setup_panel games halls}
+   {if_else {setup_panel games hall_open $hi}
+    {$this enable {ghc_hall_button $hi}}
+    {$this disable {ghc_hall_button $hi}}}}
+  {game set_career_venue}
+  {do
+   ($hn {setup_panel games hall_now})
+   {{sel_venue_panel find venue_anims.grp} set_frame {+ $hn 1}}
+   {$this set_focus {ghc_hall_button $hn}}})
+ (FOCUS_MSG
+  {if {! {ui in_transition}}
+   {foreach_int $hf 0 {setup_panel games halls}
+    {if {== $new_focus {ghc_hall_button $hf}}
+     {$this set_venue_map_frame {+ $hf 1}}
+     {game set_venue {setup_panel games hall $hf}}}}}))
+(amend sel_venue_screen GHC_HALLS)
+#define GHC_WALLS ((helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_halls) (strum help_updown))))
+ GHC_HALLS
+ (BUTTON_DOWN_MSG
+  {if_else
+   {&& {== $button kPad_Circle} {! {ui in_transition}} {setup_panel games walls}}
+   {do
+    {setup_panel games wall_turn}
+    {synth play_sequence button_toggle}
+    {ui goto_screen ghc_turn_screen}
+    1}
+   kDataUnhandled}))
+(amend_lists multi_vs_venue_screen GHC_WALLS)
+(amend_lists multi_coop_venue_screen GHC_WALLS)
+(amend_lists multi_fo_venue_screen GHC_WALLS)
+{new GHScreen ghc_turn_screen
+ (panels meta helpbar)
  (allow_back FALSE)
  (animate_transition FALSE)
- (TRANSITION_COMPLETE_MSG {setup_panel games leave})}
+ (helpbar (default ()))
+ (TRANSITION_COMPLETE_MSG {ui goto_screen {setup_panel games wall_screen}})}
+
+; What follows a song in a guest's career. Its scenes stand in for GH2's of the same name (careers.c); these are the parts
+; that go otherwise. Guitar Hero's newspaper is of the status reached, where GH2's letter is the next one's sponsor's: it has
+; the player's photo, and lines that take the band's name or the player's.
+(amend status_panel
+ (file
+  {sprint "ui/sponsorship"
+   {cond
+    ({setup_panel games career_is gh1} {max 1 {campaign status}})
+    ({campaign is_max_status} {campaign status})
+    (TRUE {+ {campaign status} 1})}
+   ".milo"})
+ (enter
+  {do
+   ($dir {$this loaded_dir})
+   ($cash {+ {cashaward_screen get new_cash} [new_status_award]})
+   {if_else $cash
+    {sponsor_amount.lbl set_localized_text {sprintf {localize career_cash_format} $cash}}
+    {do {sponsor_cash.lbl set_showing FALSE} {sponsor_amount.lbl set_showing FALSE}}}
+   {cashaward_screen set new_cash 0}
+   {set [new_status] 0}
+   {if {setup_panel games career_is gh1}
+    {do
+     ($photo {setup_panel games career_photo {game get_character}})
+     ($band {campaign profile_name {campaign profile_slot}})
+     {if {!= $photo ""} {status_char1.tex set_bitmap $photo}}
+     {foreach $line
+      ((status_rocker_headline1.lbl status_rocker_week)
+       (status_young_bandname.lbl status_young_gun_interview)
+       (status_shredder_headline2.lbl status_shredder_changing)
+       (status_pro_headline1.lbl status_pro_goes)
+       (status_pro_headline2.lbl status_pro_piece)
+       (status_guitarhero_venue1.lbl status_guitarhero_crash)
+       (status_guitargod_headline5.lbl status_god_depart)
+       (status_guitargod_headline7.lbl status_god_drummer))
+      {if {$dir exists {elem $line 0}}
+       {{$dir find {elem $line 0}} set_localized_text {sprintf {localize {elem $line 1}} $band}}}}
+     {foreach $label
+      (status_guitarhero_headline1.lbl status_guitarhero_headline5.lbl status_guitarlegend_charname.lbl
+       status_guitargod_headline3.lbl status_guitargod_status2.lbl status_guitargod_headline2.lbl)
+      {if {$dir exists $label} {{$dir find $label} set_text {game get_character}}}}}}}))
+(amend status_screen (enter {play_sfx {if_else {setup_panel games career_is gh1} beat_venue cash_award}}))
+(amend win_game_panel
+ (enter
+  {do
+   ($dir {$this loaded_dir})
+   ($band {campaign profile_name {campaign profile_slot}})
+   {if {$dir exists we_bandname.lbl} {{$dir find we_bandname.lbl} set_localized_text $band}}
+   {if {$dir exists wg_diff.lbl} {{$dir find wg_diff.lbl} set_localized_text {sprintf {localize win_diff} {localize {game get_difficulty_sym 0}}}}}
+   {if {$dir exists win_screen1.view} {{$dir find win_screen1.view} set_showing TRUE}}
+   {if {$dir exists win_screen2.view} {{$dir find win_screen2.view} set_showing FALSE}}}))
+; Rocks the 80s goes out on a song of its own, with a scene for it that has GH2's under other names.
+{func ghc_last ($gl_what) {endgame_encore_panel find {sprintf $gl_what {if_else {setup_panel games career_is gh80s} "finalsong" "freebird"}}}}
+{func ghc_asks
+ ($ga_nth)
+ {{ghc_last "%s_moves.tnm"} animate (range {- $ga_nth 1.0} {* $ga_nth 1.0}) (period 0.15) (units k30_fps_ui)}
+ {{ghc_last {sprint "%s" $ga_nth ".grp"}} set_showing TRUE}
+ {endgame_encore_panel set_focus {ghc_last {sprint "yes_%s" $ga_nth ".btn"}}}}
+{func ghc_encore
+ {world play_meta_sfx encore_yes}
+ {game set_song {campaign get_cur_encore}}
+ {game retain_world_bank}
+ {ui goto_screen endgame_encore_unload_screen}}
+(amend endgame_encore_panel
+ (enter
+  {{ghc_last "%s_moves.tnm"} set_frame 0.0}
+  {foreach_int $nth 1 4 {{ghc_last {sprint "%s" $nth ".grp"}} set_showing FALSE}}
+  {$this set_focus yes.btn}
+  {set [cash_award] {cashaward_screen get new_cash}}
+  {score.lbl set_localized_text {sprintf {localize endgame_encore_score} {player0 score}}}
+  {review.lbl set_localized_text {sprintf {localize endgame_encore_review} {player0 num_stars}}}
+  {money.lbl set_localized_text
+   {if_else [cash_award] {sprintf {localize endgame_encore_money} [cash_award]} ""}}
+  {letter2.lbl set_text
+   {if_else [freebird]
+    {if_else {setup_panel games career_is gh80s} endgame_encore_finalsong1 endgame_encore_freebird1}
+    {random_elem (endgame_encore_letter3 endgame_encore_letter4 endgame_encore_letter5 endgame_encore_letter6)}}})
+ (SELECT_START_MSG
+  {synth play_sequence button_select}
+  {cond
+   ({== $component yes.btn} {if_else [freebird] {ghc_asks 1} {ghc_encore}})
+   ({== $component {ghc_last "yes_%s1.btn"}} {ghc_asks 2})
+   ({== $component {ghc_last "yes_%s2.btn"}} {ghc_asks 3})
+   ({== $component {ghc_last "yes_%s3.btn"}} {ghc_encore})
+   (TRUE
+    {world play_meta_sfx encore_no}
+    {encore_stream stop}
+    {ui goto_screen endgame_screen})}
+  kDataUnhandled))
+; The first venue of each career has a headline of its own.
+(amend endgame_panel
+ (set_headline
+  ($label)
+  {do
+   ($mode {gamecfg get mode})
+   ($clean {== {player0 percent_hit} 100})
+   {$label set_localized_text
+    {cond
+     ({|| {== $mode multi_vs} {== $mode multi_fo}} {$this gen_versus_headline})
+     ({|| {&& {== $mode quickplay} $clean} {&& {== $mode multi_coop} $clean {== {player1 percent_hit} 100}}} {$this gen_headline_perfect_coop})
+     ({!= $mode career} {$this {random_elem (gen_headline_qc_1 gen_headline_qc_2)}})
+     ($clean {$this gen_headline_perfect})
+     ({== {game get_venue} gh1_basement} {localize {sprintf "headline_basement_star%i" {max 3 {player0 num_stars}}}})
+     ({find_elem (battle gh80s_battle) {game get_venue}} {$this gen_battle_headline})
+     (TRUE {$this {random_elem (gen_headline_tour_1 gen_headline_tour_2)}})}}}))
 
 ; The yellow fret turns GH2's song lists over to the next game's, and says whose the one shown is.
 (amend_lists sel_song_panel
@@ -113,6 +248,7 @@
     kDataUnhandled))
 (amend_lists multi_vs_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 (amend_lists multi_fo_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend_lists multi_coop_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 
 ; --- The portraits, in career and multiplayer ---
 ; A column that scrolls as it needs to, so there is room for as many characters as are added; in multiplayer one for each

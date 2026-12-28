@@ -53,19 +53,33 @@ int save_checked(const char* name, const void* from, u32 size); // whether it is
 int run_quietly(const char* text, u32* last, int most); // remote.c: the objects its lines made
 int playing_with_gamepad(void);
 int playing_by_itself(void); // a test, which knows its way without a save and must not touch the player's
-// games.c: which of the games is played, and what is its own.
+u8* load_whole(const char* name, u32* size); // of any size, to be freed; 0 when there is none
+// games.c: what the other games bring to GH2.
 void games_begin(void);
 void games_draw(void); // before each picture
-const char* game_save(void);
-const char* game_title(void);
-int game_songs(void);
 int game_places(const char* name, const char* in[3]);
 s32 game_screen(const char* from, const char* to, u32 screen);
 const char* games_set(void); // the song list that is shown
 int game_answer(u32 what, u32 which, u32 message, u32* value, u32* type); // names
+// careers.c: GH2's career is number 0, the guests' follow.
+int careers(void);
+const char* career_name(int c);
+const char* career_title(int c);
+u32 career_set(int c); // its songs, as the installer lists them
+int career_on(void); // the one being played
+int career_is(const char* name); // whether that is it
+int career_songs(void); // how many it has
+int career_ends_with(u32 song);
+int career_beaten(const char* name, void (*how)(void), u32 hard);
+int career_goes(const char* from, const char* to);
+int career_answer(u32 what, u32 which, u32 message, u32* value, u32* type);
+const char* career_front(const char* name); // where a file is looked for before all else, or 0
+const char* career_word(const char* token); // its own text for one of GH2's, or 0
+const char* career_wall(void); // whose venues are shown
+void careers_save(void);
+int second_part(u32 song);
 int added_size(const char* name); // kernel.c: of a file of the installer's library, or -1
 int added_read(const char* name, u32 at, void* to, u32 size);
-void machine_again(void); // the program from its beginning
 // One read at a time goes on while the game does, as the disc drive did it.
 void machine_read_later(int file, u64 at, void* to, unsigned size);
 int machine_reading(int wait);
