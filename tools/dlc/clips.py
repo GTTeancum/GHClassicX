@@ -28,7 +28,7 @@ def value(s,ch,i):
     if s.comp: v=np.frombuffer(b,'<i2').astype(float)/32767; return v if k=='quat' else v
     return np.frombuffer(b,'<f4').astype(float)
 import rig
-ANGLE=1.0
+ANGLE=20. # what a turn in small numbers is a part of
 def turn(q): # GH2's quat as rows
     x,y,z,w=q; return np.array([[1-2*(y*y+z*z),2*(x*y+z*w),2*(x*z-y*w)],[2*(x*y-z*w),1-2*(x*x+z*z),2*(y*z+x*w)],[2*(x*z+y*w),2*(y*z-x*w),1-2*(x*x+y*y)]])
 def pose(b,c,i,angle=None,flip=False):

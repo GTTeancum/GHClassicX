@@ -366,8 +366,9 @@ void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offse
     added_open();
     for (int i = 0, n = *name && added_files ? game_places(name, in) : 0; i < n; ++i) {
         u32 part, at, size;
-        if (!*in[i] && packs_find(name, library_size, added_read, &part, &at, &size)) { // players' packs, after what a guest career or venue has of its own
-            U32(A2) = gh2_parts(A0) + ADDED_PARTS + part;
+        const int packed = !*in[i] ? packs_find(name, library_size, added_read, &part, &at, &size) : 0; // players' packs, after what a guest career or venue has of its own
+        if (packed) {
+            U32(A2) = packed == 2 ? part : gh2_parts(A0) + ADDED_PARTS + part;
             U32(A3) = at;
             U32(R.r[8]) = size;
             U32(R.r[9]) = 0;

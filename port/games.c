@@ -765,7 +765,7 @@ static const char menus[] =
 static u32 onward, pick_screen; // the screen a career begins on; ours, to pick whose
 // (amend <object> (<handler> ...) ...): each takes the place of the object's own of that name, or joins them. What it
 // had stays the game's: the object gets a list of its own with the same things in it. (amend_lists ...) is for when GH2
-// has another game's songs to turn to, (amend_packs ...) when a pack has songs.
+// has other songs to turn to.
 static void amend(u32 edit) {
     enum { TYPE = 4, SET_TYPE = 0x58, PICKERS = 0x139500, BOXES = 108 }; // SetTypeDef of a MultiSelectScreen
     const u32 object = object_named(edit, 1), type = object ? U32(object + TYPE) : 0;

@@ -3,6 +3,7 @@
 // the zip, and its songs, guitars and characters join GH2's own lists as the game reads those (files made here, in
 // memory of the machine's own, given back once read). A pack that is not right is left out and the log says why.
 #include "runtime.h"
+#include "moves.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -215,6 +216,214 @@ static const char* pack_read(struct Pack* p) {
     strcpy(p->id, id);
     return 0;
 }
+// --- Another character's moves (moves.c) ---
+// "base_character" on a character: it moves as that character of GH2's does, its moves fitted to this one's body. They
+// are not in the pack. They are read from the player's own GH2 as the game asks for them, fitted a block at a time in
+// memory of the machine's own, and handed over; the game sees files like any other.
+enum { FITTED = 128, BLOCKS = 64, FIRST_BLOCK = 0x210 };
+struct Bodies { struct Body base, own; };
+struct Source { int file; u64 at; u32 size; }; // a file in an archive or a zip
+static struct Fitted { u64 hash; struct Source moves, base, own; struct Bodies** bodies; u32 size, first, blocks, most_raw, most_packed; u32 packed[BLOCKS], raw[BLOCKS]; } *fitted;
+static struct Bodies* bodies_of[FITTED / 4];
+static int fits;
+static struct { char* text; u32 size; int parts, part[16]; u32 part_size[16]; } gh2; // GH2's own archives: their list, while packs are opened
+static u32 gh2_word(u32 at) { return at <= gh2.size - 4 ? le32((u8*)gh2.text + at) : 0; }
+static int gh2_open(void) {
+    if (gh2.parts) return gh2.parts > 0;
+    gh2.parts = -1;
+    u64 size;
+    const int f = machine_open("GEN\\MAIN.HDR", &size);
+    if (f < 0) return 0;
+    if (size >= 64 && size <= 1 << 20 && (gh2.text = machine_keep((u32)size)) && machine_read(f, 0, gh2.text, (u32)size) == (int)size) {
+        gh2.size = (u32)size;
+        const u32 parts = gh2_word(8);
+        if (gh2_word(0) == 3 && parts && parts <= 16) {
+            u32 i = 0;
+            for (; i < parts; ++i) {
+                char name[32];
+                u64 whole;
+                snprintf(name, sizeof name, "GEN\\MAIN_%u.ARK", (unsigned)i);
+                gh2.part_size[i] = gh2_word(12 + 4 * i);
+                if ((gh2.part[i] = machine_open(name, &whole)) < 0) break;
+            }
+            if (i == parts) gh2.parts = (int)parts;
+        }
+    }
+    machine_close(f);
+    return gh2.parts > 0;
+}
+static int gh2_file(const char* folder, const char* name, struct Source* out) {
+    if (!gh2_open()) return 0;
+    const u32 letters = 12 + 4 * (u32)gh2.parts + 4, bytes = gh2_word(letters - 4), slots = letters + bytes + 4, many = gh2_word(slots - 4);
+    if (bytes > gh2.size || slots > gh2.size || many > gh2.size / 4) return 0;
+    const u32 list = slots + 4 * many + 4, files = gh2_word(list - 4);
+    if (list > gh2.size || files > (gh2.size - list) / 20) return 0;
+    for (u32 i = 0; i < files; ++i) {
+        const u32 e = list + 20 * i;
+        const char* said[2];
+        for (int k = 0; k < 2; ++k) {
+            const u32 slot = gh2_word(e + 4 + 4 * k), at = slot < many ? gh2_word(slots + 4 * slot) : bytes;
+            said[k] = at < bytes && memchr(gh2.text + letters + at, 0, bytes - at) ? gh2.text + letters + at : "";
+        }
+        if (strcmp(said[0], name) || strcmp(said[1][0] == '.' && said[1][1] == '/' ? said[1] + 2 : said[1], folder)) continue;
+        u64 at = gh2_word(e);
+        int part = 0;
+        while (part + 1 < gh2.parts && at >= gh2.part_size[part]) at -= gh2.part_size[part++];
+        if (gh2_word(e + 16)) return 0; // packed down whole
+        *out = (struct Source){gh2.part[part], at, gh2_word(e + 12)};
+        return 1;
+    }
+    return 0;
+}
+static const char* outfit_fitted(const char* base, const char* id, int file) { // after the outfit's own files are held
+    static const char* const kinds[] = {"main", "ui", "fret", "strum"};
+    char folder[64], name[96];
+    struct Source model, own_ = {-1, 0, 0};
+    if (!fitted && !(fitted = machine_keep(FITTED * sizeof *fitted))) return "there is no memory for its moves";
+    if (fits + 4 > FITTED) return "there are too many characters with a base_character";
+    snprintf(name, sizeof name, "char/%s/og/gen/%s.milo_ps2", id, id);
+    const u64 hash = hashed(name);
+    for (u32 i = 0; i < helds; ++i) if (held[i].hash == hash) own_ = (struct Source){file, held[i].at, held[i].size};
+    snprintf(folder, sizeof folder, "char/%s/og/gen", base);
+    snprintf(name, sizeof name, "%s.milo_ps2", base);
+    int ok = own_.file >= 0 && gh2_file(folder, name, &model);
+    snprintf(folder, sizeof folder, "char/%s/anims/gen", base);
+    for (int i = 0; i < 4 && ok; ++i) {
+        struct Fitted* const f = &fitted[fits + i];
+        memset(f, 0, sizeof *f);
+        snprintf(name, sizeof name, "%s_%s.milo_ps2", base, kinds[i]);
+        ok = gh2_file(folder, name, &f->moves);
+        snprintf(name, sizeof name, "char/%s/anims/gen/%s_%s.milo_ps2", id, id, kinds[i]);
+        f->hash = hashed(name);
+        f->base = model; f->own = own_; f->bodies = &bodies_of[fits / 4];
+    }
+    if (!ok) { say("packs: base_character \"%s\": ", base); return "GH2 has no character with that name"; }
+    fits += 4;
+    return 0;
+}
+static int blocks_read(const struct Source* s, u32 packed[BLOCKS], u32* first, u32* kind) { // how many; 0: not a file of that sort
+    static u8 head[16 + 4 * BLOCKS];
+    const u32 n = s->size < sizeof head ? s->size : sizeof head;
+    if (n < 20 || machine_read(s->file, s->at, head, n) != (int)n) return 0;
+    const u32 many = le32(head + 8);
+    *kind = le32(head); *first = le32(head + 4);
+    if ((*kind != 0xcabedeaf && *kind != 0xcbbedeaf) || !many || many > BLOCKS || 16 + 4 * many > n || *first > s->size) return 0;
+    u32 at = *first;
+    for (u32 i = 0; i < many; ++i) { packed[i] = le32(head + 16 + 4 * i); if (!packed[i] || packed[i] > s->size - at) return 0; at += packed[i]; }
+    return (int)many;
+}
+static int body_read(const struct Source* s, struct Body* body) {
+    static u32 packed[BLOCKS];
+    u32 first, kind, most = 0;
+    const int many = blocks_read(s, packed, &first, &kind);
+    memset(body, 0, sizeof *body);
+    for (int i = 0; i < many; ++i) if (packed[i] > most) most = packed[i];
+    struct Things* const things = many && most <= 4 << 20 ? machine_keep(sizeof *things) : 0;
+    u8* const p = things ? machine_keep(most) : 0;
+    int ok = !!p;
+    u64 at = s->at + first;
+    for (int i = 0; i < many && ok; at += packed[i++]) {
+        ok = machine_read(s->file, at, p, packed[i]) == (int)packed[i];
+        if (ok && kind == 0xcbbedeaf) {
+            const int n = unpacked(p, packed[i], 0, 0);
+            u8* const q = n > 0 && n <= 4 << 20 ? machine_keep((u32)n) : 0;
+            ok = q && unpacked(p, packed[i], q, (u32)n) == n && block_done(things, q, (u32)n, !i, body, 0, 0);
+            if (q) machine_drop(q);
+        } else if (ok) ok = block_done(things, p, packed[i], !i, body, 0, 0);
+    }
+    if (p) machine_drop(p);
+    if (things) machine_drop(things);
+    return ok && body_ready(body);
+}
+static struct Work { const struct Fitted* of; u64 reading, unpacking, fitting; u32 next, used; struct Things* things; u8 *raw, *packed; } works[2]; // files being handed over; the block each is at: next - 1
+static void work_done(struct Work* w) {
+    if (w->things) machine_drop(w->things);
+    if (w->raw) machine_drop(w->raw);
+    if (w->packed) machine_drop(w->packed);
+    memset(w, 0, sizeof *w);
+}
+static struct Work* work_for(const struct Fitted* f) {
+    static u32 uses;
+    struct Work* w = works[1].used < works[0].used ? &works[1] : &works[0]; // the one left alone longest
+    for (int i = 0; i < 2; ++i) if (works[i].of == f) { works[i].used = ++uses; return &works[i]; }
+    work_done(w);
+    w->things = machine_keep(sizeof *w->things);
+    w->raw = machine_keep(f->most_raw);
+    w->packed = machine_keep(f->most_packed);
+    if (!w->things || !w->raw || !w->packed) { work_done(w); return 0; }
+    w->of = f;
+    w->used = ++uses;
+    return w;
+}
+static int fitted_ready(struct Fitted* f) { // both bodies, and how long the file will be
+    if (!*f->bodies) {
+        struct Bodies* const b = machine_keep(sizeof *b);
+        if (!b) return 0;
+        if (!body_read(&f->base, &b->base) || !body_read(&f->own, &b->own)) { machine_drop(b); say("packs: a skeleton that moves cannot be fitted to\n"); return 0; }
+        *f->bodies = b;
+    }
+    if (!f->size) {
+        u32 first, kind, whole = FIRST_BLOCK;
+        const int many = blocks_read(&f->moves, f->packed, &first, &kind);
+        if (!many || kind != 0xcbbedeaf) return 0;
+        f->most_packed = f->most_raw = 0;
+        for (int i = 0; i < many; ++i) if (f->packed[i] > f->most_packed) f->most_packed = f->packed[i];
+        u8* const p = f->most_packed <= 1 << 20 ? machine_keep(f->most_packed) : 0;
+        if (!p) return 0;
+        u64 at = f->moves.at + first;
+        int i = 0;
+        for (; i < many; at += f->packed[i++]) {
+            const int n = machine_read(f->moves.file, at, p, f->packed[i]) == (int)f->packed[i] ? unpacked(p, f->packed[i], 0, 0) : -1;
+            if (n <= 0 || n > 1 << 20) break;
+            f->raw[i] = (u32)n; whole += (u32)n;
+            if ((u32)n > f->most_raw) f->most_raw = (u32)n;
+        }
+        machine_drop(p);
+        if (i < many) return 0;
+        f->blocks = (u32)many;
+        f->first = first;
+        f->size = whole;
+    }
+    return !!work_for(f);
+}
+static void fitted_read(const struct Fitted* f, u32 at, u8* to, u32 size) {
+    memset(to, 0, size);
+    if (at >= f->size) return;
+    const u32 end = size < f->size - at ? at + size : f->size;
+    if (at < FIRST_BLOCK) {
+        static u32 head[FIRST_BLOCK / 4];
+        memset(head, 0, sizeof head);
+        head[0] = 0xcabedeaf; head[1] = FIRST_BLOCK; head[2] = f->blocks; head[3] = f->most_raw;
+        memcpy(head + 4, f->raw, f->blocks * 4);
+        const u32 n = (end < FIRST_BLOCK ? end : FIRST_BLOCK) - at;
+        memcpy(to, (u8*)head + at, n);
+    }
+    if (end <= FIRST_BLOCK) return;
+    struct Work* const w = work_for(f);
+    if (!w) fail("packs: no memory to fit moves in");
+    u32 start = FIRST_BLOCK;
+    for (u32 i = 0; i < f->blocks && start < end; start += f->raw[i++]) {
+        if (start + f->raw[i] <= at) continue;
+        if (i + 1 < w->next) w->next = 0; // back again: from the beginning
+        while (w->next <= i) {
+            u64 from = f->moves.at + f->first;
+            for (u32 k = 0; k < w->next; ++k) from += f->packed[k];
+            const u32 k = w->next++;
+            const u64 a = machine_ticks();
+            const int got = machine_read(f->moves.file, from, w->packed, f->packed[k]) == (int)f->packed[k];
+            const u64 b = machine_ticks();
+            if (!got || unpacked(w->packed, f->packed[k], w->raw, f->raw[k]) != (int)f->raw[k]) fail("packs: a character's moves cannot be read");
+            const u64 c = machine_ticks();
+            if (!block_done(w->things, w->raw, f->raw[k], !k, 0, &(*f->bodies)->base, &(*f->bodies)->own)) fail("packs: a character's moves are not understood");
+            w->reading += b - a; w->unpacking += c - b; w->fitting += machine_ticks() - c;
+        }
+        const u32 a = at > start ? at : start, b = end < start + f->raw[i] ? end : start + f->raw[i];
+        memcpy(to + (a - at), w->raw + (a - start), b - a);
+    }
+    if (end < f->size) return;
+    say("packs: %u KB of moves handed over: read %u ms, unpacked %u ms, fitted %u ms\n", (unsigned)(f->size >> 10), (unsigned)(w->reading / 294912), (unsigned)(w->unpacking / 294912), (unsigned)(w->fitting / 294912));
+    work_done(w);
+}
 // Which of the pack's files are what to the game. A song, an outfit and a guitar each say where theirs are.
 static const char* pack_files(const struct Pack* p, int which) {
     char from[160];
@@ -245,9 +454,14 @@ static const char* pack_files(const struct Pack* p, int which) {
             static const char* const parts[][2] = {{"model.milo", "char/%s/og/gen/%s.milo_ps2"}, {"menu.milo", "char/%s/og/gen/%s_ui.milo_ps2"},
                 {"moves.milo", "char/%s/anims/gen/%s_main.milo_ps2"}, {"moves_menu.milo", "char/%s/anims/gen/%s_ui.milo_ps2"},
                 {"moves_fret.milo", "char/%s/anims/gen/%s_fret.milo_ps2"}, {"moves_strum.milo", "char/%s/anims/gen/%s_strum.milo_ps2"}};
-            for (int i = 0; i < 6; ++i) {
+            const char* const base = text(p, person, "base_character", 0); // whose moves it has; without one the pack brings them
+            for (int i = 0; i < (base ? 2 : 6); ++i) {
                 snprintf(from, sizeof from, "%s/%s", at, parts[i][0]);
-                if (!hold(which, from, parts[i][1], id, id)) { say("packs: %s: ", from); return "an outfit's file is not there"; }
+                if (!hold(which, from, parts[i][1], id, id)) { say("packs: %s: ", from); return i < 2 ? "an outfit's file is not there" : "a character has neither moves of its own nor a base_character"; }
+            }
+            if (base) {
+                const char* const wrong = word_ok(base) ? outfit_fitted(base, id, p->file) : "base_character is not a name that can be used";
+                if (wrong) return wrong;
             }
             snprintf(from, sizeof from, "%s/highway.bmp", at);
             if (!hold(which, from, "track/surfaces/gen/%s_keep.bmp_ps2", id)) return "an outfit has no highway";
@@ -280,6 +494,7 @@ void packs_open(void) {
         held_room = HELD;
         struct Pack* const p = &pack[packs];
         const u32 before = helds;
+        const int fits_before = fits;
         u64 size = 0;
         memset(p, 0, sizeof *p);
         snprintf(path, sizeof path, "DLC\\%s", name);
@@ -291,6 +506,7 @@ void packs_open(void) {
         if (wrong) {
             say("packs: %s left out: %s\n", name, wrong);
             helds = before;
+            fits = fits_before;
             machine_close(p->file);
             if (p->text) machine_drop(p->text);
             if (p->tree) machine_drop(p->tree);
@@ -301,6 +517,8 @@ void packs_open(void) {
         ++packs;
     }
     if (entry) { machine_drop(entry); entry = 0; }
+    if (gh2.text) { machine_drop(gh2.text); gh2.text = 0; }
+    if (fits) say("packs: %d outfits move as a character of GH2's\n", fits / 4);
     say("packs: %d in use\n", packs);
 }
 
@@ -474,12 +692,17 @@ static void is_said(const char* token, const char* more, const char* words) {
     snprintf(name, sizeof name, "%s%s", token, more);
     begin(); sym(name); str(words); finish();
 }
+static void headed(const char* set, const char* words) { // in the list of songs, as GH2 heads a tier
+    char token[96];
+    snprintf(token, sizeof token, "song_header_%s", set);
+    is_said(token, "", words);
+}
 static void words_added(void) {
     for ALL_PACKS {
         const struct Json* const lists = get(p, p->tree, "setlists");
-        if (!length(p, lists)) is_said(own(p, "set"), "", text(p, p->tree, "name", p->id));
+        if (!length(p, lists)) headed(own(p, "set"), text(p, p->tree, "name", p->id));
         EVERY(line, get(p, p->tree, "text")) if (line->kind == TEXT_ && line->key && !strncmp(line->key, p->id, strlen(p->id))) is_said(line->key, "", line->text); // its own words only
-        EVERY(set, lists) is_said(own(p, text(p, set, "id", "set")), "", text(p, set, "name", p->id));
+        EVERY(set, lists) headed(own(p, text(p, set, "id", "set")), text(p, set, "name", p->id));
         EVERY(guitar, get(p, p->tree, "guitars")) {
             const char *const id = own(p, text(p, guitar, "id", "")), *const about = text(p, guitar, "description", "");
             is_said(id, "", text(p, guitar, "name", id));
@@ -614,7 +837,8 @@ static int make(int l, int (*read)(const char* name, u32 at, void* to, u32 size)
     return 0;
 }
 
-// --- For the file table (kernel.c): packs are parts 0 to PACKS - 1, the lists after them ---
+// --- For the file table (kernel.c): packs are parts 0 to PACKS - 1, the lists after them, then the fitted moves ---
+enum { FITS = PACKS + LISTS };
 int packs_find(const char* name, int (*size_of)(const char* name), int (*read)(const char* name, u32 at, void* to, u32 size), u32* part, u32* at, u32* size) {
     packs_open();
     if (!packs) return 0;
@@ -626,6 +850,19 @@ int packs_find(const char* name, int (*size_of)(const char* name), int (*read)(c
     }
     const u64 hash = hashed(name);
     for (u32 i = 0; i < helds; ++i) if (held[i].hash == hash) { *part = held[i].pack; *at = held[i].at; *size = held[i].size; return 1; }
+    for (int i = 0; i < fits; ++i) if (fitted[i].hash == hash) {
+        machine_reading(1);
+        const u64 began = machine_ticks();
+        if (!fitted_ready(&fitted[i])) { // the base character's as they are: it plays, only not to its own size
+            say("packs: %s cannot be fitted; the base character's own are used\n", name);
+            for (*part = 0; gh2.part[*part] != fitted[i].moves.file;) ++*part;
+            *at = (u32)fitted[i].moves.at; *size = fitted[i].moves.size;
+            return 2;
+        }
+        say("packs: %s fitted, %u KB, ready in %u ms\n", name, (unsigned)(fitted[i].size >> 10), (unsigned)((machine_ticks() - began) / 294912));
+        *part = FITS + i; *at = 0; *size = fitted[i].size;
+        return 1;
+    }
     return 0;
 }
 int packs_size(const char* name) {
@@ -634,11 +871,12 @@ int packs_size(const char* name) {
     for (u32 i = 0; i < helds; ++i) if (held[i].hash == hash) return (int)held[i].size;
     return -1;
 }
-u32 packs_part_size(u32 part) { return part < (u32)packs ? pack[part].size : part >= PACKS && part < PACKS + LISTS && list[part - PACKS].bytes ? list[part - PACKS].size : 0; }
+u32 packs_part_size(u32 part) { return part >= FITS && part < FITS + (u32)fits ? fitted[part - FITS].size : part < (u32)packs ? pack[part].size : part >= PACKS && part < PACKS + LISTS && list[part - PACKS].bytes ? list[part - PACKS].size : 0; }
 int packs_read(u32 part, u64 at, void* to, u32 size) { // begins it; past the end is nothing
     if (part < (u32)packs) { machine_read_later(pack[part].file, at, to, size); return 1; }
     const u32 there = packs_part_size(part);
     if (!there) return 0;
+    if (part >= FITS) { machine_reading(1); fitted_read(&fitted[part - FITS], at > there ? there : (u32)at, to, size); return 1; }
     const u32 n = at >= there ? 0 : size < there - (u32)at ? size : there - (u32)at;
     machine_reading(1);
     memcpy(to, list[part - PACKS].bytes + (n ? at : 0), n);
