@@ -19,7 +19,7 @@ j={'format':1,'id':ID,'name':'DLC Test Pack','version':'1.0',
  'text':dict((k,pretty(v)) for k,v in sections)}
 if os.path.isdir(P+'characters/midori1'):
     j['characters']=[{'id':'midori','name':'Midori','show_as':'character','description':'Straight from Tokyo, louder than she looks.',
-      'outfits':[{'id':'midori1','name':'SCHOOL\'S OUT','files':'characters/midori1'}]}]
+      'outfits':[{'id':k,'name':n,'files':'characters/'+k} for k,n in (('midori1','SCHOOL\'S OUT'),('midori2','BIG IN JAPAN')) if os.path.isdir(P+'characters/'+k)]}]
 else: j['songs'][0]['quickplay']['outfit']='alterna1'
 text=json.dumps(j,indent=2)
 os.makedirs(S+'disc/DLC',exist_ok=True); out=S+'disc/DLC/testpack.zip'

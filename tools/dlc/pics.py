@@ -20,11 +20,12 @@ def bmp(im,donor,bits):
     else: px=(a[:,::2]|a[:,1::2]<<4).astype('u1').tobytes()
     b=d[:32]+b''.join(bytes(p[3*i:3*i+3])+b'\x80' for i in range(n))+px; assert len(b)==len(d),(len(b),len(d)); return b
 SWAP=0
-def make(out):
+CROPS={'1':((60,0,256,196),(100,40,228,168),(20,0,256,236),(110,70,200,160)),'2':((70,50,256,236),(98,50,214,166),(20,20,256,256),(126,62,196,132))}
+def make(out,which='1'):
     from PIL import ImageOps
     global SWAP; SWAP=1; up=lambda f:load(f,256,256).transpose(Image.FLIP_TOP_BOTTOM)
     open(out+'highway.bmp','wb').write(bmp(up('highway+highway_midori_fm_01.img.ps2').resize((128,256),Image.LANCZOS),'track/surfaces/gen/alterna1_keep.bmp_ps2',8))
-    p=up('magphotos+photo_midori_1.img.ps2')
-    for i,box in enumerate(((60,0,256,196),(100,40,228,168),(20,0,256,236),(110,70,200,160))):
+    p=up(f'magphotos+photo_midori_{which}.img.ps2')
+    for i,box in enumerate(CROPS[which]):
         g=ImageOps.autocontrast(p.crop(box).resize((128,128),Image.LANCZOS).convert('L'),1); s=ImageOps.colorize(g,(0,0,0),(214,205,196),(98,90,82)); open(out+f'photo{i}.bmp','wb').write(bmp(s,f'ui/image/og/gen/photo_alterna1{i}_keep.bmp_ps2',4))
-if __name__=='__main__': make(T+'pack/characters/midori1/')
+if __name__=='__main__': [make(T+f'pack/characters/midori{k}/',k) for k in '12' if os.path.isdir(T+f'pack/characters/midori{k}')]

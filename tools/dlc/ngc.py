@@ -18,7 +18,7 @@ def skeleton(d):
     return [N.get(q,f'{q:08x}') for q in keys],[k.get(q,-1) for q in up],np.frombuffer(d,'<f4',4*n,pos).reshape(n,4)[:,:3],np.frombuffer(d,'<f4',4*n,rot).reshape(n,4),np.frombuffer(d,'<f4',16*n,inv).reshape(n,4,4)
 def skin(d):
     """its meshes, one after another, each behind a tag saying how long it is"""
-    out=[]; o=0x1e0
+    out=[]; o=0x30+0x90*struct.unpack_from("<I",d,4)[0] # behind what it says of each
     while o+16<=len(d):
         t,=struct.unpack_from('<I',d,o); n=(t&0xffff)*16
         if t>>28&7!=6 or not n: break
