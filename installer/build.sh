@@ -25,7 +25,7 @@ SOURCES="installer/disc.cpp installer/answers.cpp installer/prepare.cpp installe
  src/gh1/screen_gh2.cpp src/gh1/screen_objects.cpp src/gh1/screen_pictures.cpp src/gh1/screen_widgets.cpp
  src/gh1/songs.cpp src/gh1/sound.cpp src/gh1/guitars.cpp src/gh1/band.cpp src/content/vgs.cpp src/content/mogg.cpp
  src/content/vorbis.cpp src/content/games.cpp src/custom/lipsync.cpp src/custom/gh2_chart.cpp
- src/custom/chart.cpp src/custom/chart_rules.cpp src/custom/notes_chart.cpp src/custom/notes_mid.cpp src/custom/text.cpp src/custom/stage/band.cpp src/custom/stage/stage.cpp src/custom/stage/venue.cpp
+ src/custom/chart.cpp src/custom/chart_rules.cpp src/custom/notes_chart.cpp src/custom/notes_mid.cpp src/custom/text.cpp src/custom/stage/band.cpp src/custom/stage/stage.cpp src/custom/stage/venue.cpp src/custom/stage/rock_band.cpp
  src/content/hidden_guitars.cpp src/content/payouts.cpp src/gh80s/install.cpp"
 AUDIOS="ogg/src/bitwise ogg/src/framing $(printf 'vorbis/lib/%s ' mdct smallft block envelope window lsp lpc analysis synthesis psy info floor1 floor0 res0 mapping0 registry codebook sharedbook lookup bitrate vorbisfile)"
 for s in $SOURCES; do o=$out/obj/$(echo $s | tr '/' '_').o; echo "$s $o"; done > $out/list

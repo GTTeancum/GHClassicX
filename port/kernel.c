@@ -353,7 +353,8 @@ static const struct Added* added_find(const char* in, const char* name) {
     }
     return from < added_files && added[from].hash == hash ? &added[from] : 0;
 }
-int added_size(const char* name) { const struct Added* f = added_find("", name); return f ? (int)f->size : -1; }
+static int library_size(const char* name) { const struct Added* f = added_find("", name); return f ? (int)f->size : -1; }
+int added_size(const char* name) { const int size = library_size(name); return size < 0 ? packs_size(name) : size; }
 int added_read(const char* name, u32 at, void* to, u32 size) {
     const struct Added* f = added_find("", name);
     if (!f || at > f->size || size > f->size - at) return -1;
@@ -364,6 +365,15 @@ void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offse
     while (name[0] == '.' && name[1] == '/') name += 2;
     added_open();
     for (int i = 0, n = *name && added_files ? game_places(name, in) : 0; i < n; ++i) {
+        u32 part, at, size;
+        if (!*in[i] && packs_find(name, library_size, added_read, &part, &at, &size)) { // players' packs, after what a guest career or venue has of its own
+            U32(A2) = gh2_parts(A0) + ADDED_PARTS + part;
+            U32(A3) = at;
+            U32(R.r[8]) = size;
+            U32(R.r[9]) = 0;
+            GIVE(1);
+            return;
+        }
         const struct Added* f = added_find(in[i], name);
         if (!f) continue;
         U32(A2) = gh2_parts(A0) + f->part;
@@ -378,13 +388,19 @@ void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offse
 }
 void n_IsValidBlock__7Archiveii(void) { // archive, part, block
     const u32 part = A1 - gh2_parts(A0);
+    if ((s32)A1 >= (s32)gh2_parts(A0) && part >= ADDED_PARTS && packs_part_size(part - ADDED_PARTS)) {
+        GIVE((s32)A2 >= 0 && A2 <= (packs_part_size(part - ADDED_PARTS) - 1) / U32(GH2_ARCHIVE_BLOCK));
+        return;
+    }
     if ((s32)A1 < (s32)gh2_parts(A0) || part >= added_parts) { o_IsValidBlock__7Archiveii(); return; }
     GIVE((s32)A2 >= 0 && A2 <= (added_part[part].size - 1) / U32(GH2_ARCHIVE_BLOCK));
 }
 void n_CDRead__FiiiPv(void) { // part, sector, sectors, to; 1 when it could not start
     const u32 part = A0 - gh2_parts(U32(0x3e0000 - 6412)), bytes = A2 * SECTOR; // TheArchive
-    if ((s32)part < 0 || part >= added_parts) { o_CDRead__FiiiPv(); return; }
+    const int packed = (s32)part >= ADDED_PARTS && packs_part_size(part - ADDED_PARTS);
+    if (!packed && ((s32)part < 0 || part >= added_parts)) { o_CDRead__FiiiPv(); return; }
     if (A3 < CODE || A3 + bytes > MEMORY_SIZE) fail("added read of %u bytes to %08x", bytes, A3);
+    if (packed) { packs_read(part - ADDED_PARTS, (u64)A1 * SECTOR, AT(A3), bytes); GIVE(0); return; }
     machine_read_later(added_part[part].file, (u64)A1 * SECTOR, AT(A3), bytes);
     GIVE(0);
 }

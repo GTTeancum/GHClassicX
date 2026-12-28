@@ -632,13 +632,27 @@
    {if {char_single show_char 0 [char_outfit]} {ghc_carry char_single 0 $old}}
    {sc_char_outfit_blurb.lbl set_localized_text {localize {sprint [char_focus] "_outfit_blurb"}}}})
  (FOCUS_MSG kDataUnhandled)
+ (show_person
+  ($n)
+  {character.lst set_selected $n}
+  {synth play_sequence button_toggle}
+  {set [char_focus] {character_provider get_symbol $n}}
+  {set [char_outfit] {if_else {== [char_focus] {game get_character}} {game get_character_outfit} {character_provider get_outfit [char_focus] 0}}}
+  {sc_char_nm.lbl set_text [char_focus]}
+  {sc_char_blurb.lbl set_localized_text {localize {sprint [char_focus] "_blurb"}}}
+  {char_single show_char 0 [char_outfit]}
+  {char_single char_event 0 animate}
+  {set [old_scroll_pos] $n})
  (BUTTON_DOWN_MSG
-  {if_else
-   {&& [skin_select] {ghc_way $button}}
-   {do
+  {cond
+   ({! {ghc_way $button}} kDataUnhandled)
+   ([skin_select]
     {if {&& {! {ui in_transition}} {> [wear_many] 1}} {ghc_rows_step $this 0 {ghc_way $button}} {$this wear}}
-    1}
-   kDataUnhandled}))
+    1)
+   (TRUE
+    {do
+     ($past {setup_panel games outfit_past [char_focus] {ghc_way $button}})
+     {if_else {&& {! {ui in_transition}} {>= $past 0}} {do {$this show_person $past} 1} kDataUnhandled}})}))
 ; In multiplayer the list is in a box for each player, which grows by what a third row takes: its top goes up, its
 ; bottom down, and black goes between them.
 {func ghc_box ($gb_player) {if_else {== $gb_player 0} multi_char_outfit0 multi_char_outfit1}}

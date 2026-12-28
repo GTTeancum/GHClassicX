@@ -79,6 +79,16 @@ void careers_save(void);
 int second_part(u32 song);
 int added_size(const char* name); // kernel.c: of a file of the installer's library, or -1
 int added_read(const char* name, u32 at, void* to, u32 size);
+int packs_find(const char* name, int (*size_of)(const char* name), int (*read)(const char* name, u32 at, void* to, u32 size), u32* part, u32* at, u32* size); // packs.c
+int packs_size(const char* name);
+u32 packs_part_size(u32 part);
+int packs_read(u32 part, u64 at, void* to, u32 size);
+void packs_settled(void);
+int packs_song_venue(const char* song, char* to, unsigned room);
+enum { CAMERA_KINDS = 32 }; // who (all, guitar, singer, bass, drums, guitar and singer, bass and singer, bass and guitar), four of each: far, near, close, from behind
+void camera_shot(int kind); // camera.c
+int machine_list(const char* what, int nth, char* name, unsigned room); // files beside the game, by a pattern
+void machine_drop(void* kept);
 // One read at a time goes on while the game does, as the disc drive did it.
 void machine_read_later(int file, u64 at, void* to, unsigned size);
 int machine_reading(int wait);

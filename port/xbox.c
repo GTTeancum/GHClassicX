@@ -122,6 +122,7 @@ static DWORD WINAPI log_thread(LPVOID unused) {
 }
 void machine_print(const char* text, unsigned n) {
     const KIRQL level = KeRaiseIrqlToDpcLevel(); // several threads have things to say
+    if (log_helped && !journal && log_in - log_out > LOG - (LONG)n) log_out = log_in - (LOG - (LONG)n); // from a disc nothing is written: the newest is kept, for a debugger
     for (; n && log_in - log_out < LOG; --n) { log_text[log_in % LOG] = *text++; ++log_in; }
     KfLowerIrql(level);
     if (log_helped) KeSetEvent(&log_more, 0, FALSE);
@@ -287,6 +288,19 @@ static void helpers_start(void) {
     log_helped = 1;
 }
 void* machine_keep(unsigned size) { return MmAllocateContiguousMemory(size); }
+void machine_drop(void* kept) { MmFreeContiguousMemory(kept); }
+int machine_list(const char* what, int nth, char* name, unsigned room) {
+    char path[160];
+    WIN32_FIND_DATAA found;
+    snprintf(path, sizeof path, "D:\\%s", what);
+    const HANDLE h = FindFirstFileA(path, &found);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    int there = 1;
+    while (there && ((found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) || nth-- > 0)) there = FindNextFileA(h, &found);
+    if (there) snprintf(name, room, "%s", found.cFileName);
+    FindClose(h);
+    return there;
+}
 void machine_close(int f) { CloseHandle(handles[f]); handles[f] = 0; }
 
 // --- The save folder ---
