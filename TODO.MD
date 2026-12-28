@@ -17,5 +17,5 @@
    - The preferences are set and saved in a new band menu inside the current Manage Band (Options): the band and your character, outfits for everyone (each can wear their GH1 or GH2 one), your instrument and a favorite venue.
 9. In-game rebranding: everywhere the game says "Guitar Hero II", in text or in artwork such as logos, show "Guitar Hero Classic" instead. Done as overrides on top, so GH2's own files stay untouched. Further down the road.
 10. Movies: the intro and the two in the store's videos are skipped, the port cannot play them yet.
-11. Guitars: two at once, a wired 360 guitar, and a guitar through an OGX360.
+11. Guitars: two at once, a wired 360 guitar, a guitar through an OGX360, and a PS2 guitar through a PS2 to Xbox adapter (it has to pass on the "left" these guitars always hold down).
 12. In-game reset: try it on a real controller, and settle what a guitar should press, having no triggers.
