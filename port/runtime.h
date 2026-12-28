@@ -75,7 +75,6 @@ int career_goes(const char* from, const char* to);
 int career_answer(u32 what, u32 which, u32 message, u32* value, u32* type);
 const char* career_front(const char* name); // where a file is looked for before all else, or 0
 const char* career_word(const char* token); // its own text for one of GH2's, or 0
-const char* career_wall(void); // whose venues are shown
 void careers_save(void);
 int second_part(u32 song);
 int added_size(const char* name); // kernel.c: of a file of the installer's library, or -1

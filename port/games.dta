@@ -70,10 +70,10 @@
   kDataUnhandled)
  (allow_back FALSE)}
 
-; The wall of venues: GH2's, or the one of the career that is played. In multiplayer the yellow fret turns to the next
-; game's, and says whose the one shown is. A career that has none of its own has its venues' names put on GH2's.
+; The wall of venues in a career: GH2's, or its own. One that has none has its venues' names put on GH2's.
 {func ghc_hall_button ($hb_i) {sel_venue_panel find {setup_panel games hall_button $hb_i}}}
-#define GHC_HALLS ((enter
+(amend sel_venue_screen
+ (enter
   {if {setup_panel games hall_lent}
    {foreach_int $hl 0 8
     {do
@@ -96,27 +96,222 @@
     {if {== $new_focus {ghc_hall_button $hf}}
      {$this set_venue_map_frame {+ $hf 1}}
      {game set_venue {setup_panel games hall $hf}}}}}))
-(amend sel_venue_screen GHC_HALLS)
-#define GHC_WALLS ((helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_halls) (strum help_updown))))
- GHC_HALLS
- (BUTTON_DOWN_MSG
+
+; --- Quickplay and multiplayer: the song, who plays it, on what, and where ---
+; GH2 asks two players for the venue first and, but in co-op, for the characters before the song; and quickplay for no
+; more than the song. Here all go the same way: song, characters, guitars, venue. In quickplay what the song would have
+; had is what each screen opens on.
+(amend multi_panel
+ (SELECT_START_MSG
+  {switch $component
+   (coop.btn {gamecfg set mode multi_coop} {ui goto_screen multi_coop_selsong_screen})
+   (versus.btn {gamecfg set mode multi_vs} {ui goto_screen multi_vs_selsong_screen})
+   (faceoff.btn {gamecfg set mode multi_fo} {ui goto_screen multi_fo_selsong_screen})}))
+(amend multi_vs_seldiff_screen (all_ready {ui goto_screen multi_sel_character_screen}))
+(amend multi_fo_seldiff_screen (next_screen multi_sel_character_screen))
+(amend multi_sel_guitar_screen
+ (check_guitars_selected
   {if_else
-   {&& {== $button kPad_Circle} {! {ui in_transition}} {setup_panel games walls}}
+   {&& {multi_sel_guitar_panel is_select_done 0} {multi_sel_guitar_panel is_select_done 1}}
+   {do {$this set_guitar 0} {$this set_guitar 1} {ui goto_screen ghc_venue_screen} TRUE}
+   FALSE}))
+(amend qp_diff_screen (SELECT_START_MSG {game set_quickplay} {ui goto_screen ghc_character_screen} kDataUnhandled))
+{new GHScreen ghc_character_screen
+ (done_screen ghc_guitar_screen)
+ (back_screen qp_diff_screen)
+ SEL_CHARACTER_COMMON
+ (SELECT_START_MSG SEL_CHARACTER_SELECT_HANDLER kDataUnhandled)}
+(amend sel_guitar_panel (quickplay {!= {gamecfg get mode} career}))
+{new GHScreen ghc_guitar_screen
+ (goto_career
+  {game set_guitar {sel_guitar_panel get_selected_guitar 0} {sel_guitar_panel get_selected_skin 0}}
+  {ui goto_screen ghc_venue_screen})
+ SEL_GUITAR_COMMON
+ (go_back
+  {$this backwards_anim}
+  {synth play_sequence button_back.cue}
+  {ui goto_screen ghc_character_screen})}
+
+; The venues of every game in one list that goes round without end: a strip of film with a photo of each, the one picked
+; in the middle and lit, and on a page beside it that one large, with its name and its game's. The scene is GH2's title
+; screen: its bricks, tape and lettering. Seven lengths of film take turns at the rows, each given its photo when it gets
+; a new one, so that there is room for as many venues as are added. The photos are the installer's (tools/venue_photos.py).
+{func ghc_flat ; a flat thing: its picture, and where in the group it goes
+ ($fl_name $fl_file $fl_at)
+ {do
+  ($fl_mat {new Mat {sprint $fl_name ".mat"}})
+  ($fl_mesh {new {cp_maskingtape5.mesh class_name} {sprint $fl_name ".mesh"}})
+  {$fl_mat copy splash_poster.mat 0}
+  {$fl_mat set prelit FALSE}
+  {$fl_mat set use_environ FALSE}
+  {$fl_mat set z_mode 0}
+  {$fl_mat set blend 3}
+  {if {!= $fl_file none}
    {do
-    {setup_panel games wall_turn}
-    {synth play_sequence button_toggle}
-    {ui goto_screen ghc_turn_screen}
-    1}
-   kDataUnhandled}))
-(amend_lists multi_vs_venue_screen GHC_WALLS)
-(amend_lists multi_coop_venue_screen GHC_WALLS)
-(amend_lists multi_fo_venue_screen GHC_WALLS)
-{new GHScreen ghc_turn_screen
- (panels meta helpbar)
- (allow_back FALSE)
- (animate_transition FALSE)
- (helpbar (default ()))
- (TRANSITION_COMPLETE_MSG {ui goto_screen {setup_panel games wall_screen}})}
+    ($fl_tex {new Tex {sprint $fl_name ".tex"}})
+    {if {!= $fl_file ""} {$fl_tex set_bitmap $fl_file}}
+    {$fl_mat set diffuse_tex $fl_tex}}}
+  {$fl_mesh copy cp_maskingtape5.mesh 1}
+  {$fl_mesh set_mat $fl_mat}
+  {splash.view insert (objects $fl_at) $fl_mesh}}}
+{func ghc_flat_put ; its middle, its size, and the cosine and sine of its turn
+ ($fp_mesh $fp_x $fp_z $fp_wide $fp_tall $fp_cos $fp_sin)
+ {do
+  ($fp_w {/ $fp_wide 100.0})
+  ($fp_h {/ $fp_tall 40.0})
+  {$fp_mesh set_local_rot_mat {* $fp_w $fp_cos} 0 {* $fp_w $fp_sin} 0 1 0 {- 0 {* $fp_h $fp_sin}} 0 {* $fp_h $fp_cos}}
+  {$fp_mesh set_local_pos $fp_x 0 $fp_z}}}
+{func ghc_on_page ; the same on the page, from its middle
+ ($op_mesh $op_x $op_z $op_wide $op_tall)
+ {ghc_flat_put $op_mesh
+  {+ {ghc_venue_panel get page_x} {- {* $op_x 0.99978} {* $op_z 0.02094}}}
+  {+ {ghc_venue_panel get page_z} {+ {* $op_x 0.02094} {* $op_z 0.99978}}}
+  $op_wide $op_tall 0.99978 0.02094}}
+{new GHPanel ghc_venue_panel
+ (file "ui/splash.milo")
+ (joypad (hold_ms 500) (repeat_ms 120))
+ (dark 0.14) ; how light the photos that are not picked are
+ (many 1)
+ (picked 0)
+ (opens TRUE)
+ (rows (-1 -1 -1 -1 -1 -1 -1))
+ (page_x -119)
+ (page_z 14)
+ (page_wide 500)
+ (page_tall 400)
+ (photo_z 52)
+ (photo_wide 428)
+ (photo_tall 241)
+ (name_z -106)
+ (game_z -152)
+ (reel_x 282)
+ (reel_wide 178)
+ (reel_step 112)
+ (reel_photo 140)
+ (reel_high 92)
+ (wide
+  {set [page_x] -119}
+  {set [page_z] 14}
+  {set [page_wide] 500}
+  {set [page_tall] 400}
+  {set [photo_z] 52}
+  {set [photo_wide] 428}
+  {set [photo_tall] 241}
+  {set [name_z] -106}
+  {set [game_z] -152}
+  {set [reel_x] 282}
+  {set [reel_wide] 178}
+  {set [reel_step] 112}
+  {set [reel_photo] 140}
+  {set [reel_high] 92})
+ (narrow
+  {set [page_x] -89}
+  {set [page_z] 20}
+  {set [page_wide] 402}
+  {set [page_tall] 376}
+  {set [photo_z] 53}
+  {set [photo_wide] 346}
+  {set [photo_tall] 215}
+  {set [name_z] -92}
+  {set [game_z] -134}
+  {set [reel_x] 214}
+  {set [reel_wide] 146}
+  {set [reel_step] 98}
+  {set [reel_photo] 116}
+  {set [reel_high] 80})
+ (finish_load
+  {if_else {== {rnd aspect} 2} {$this wide} {$this narrow}} ; as the video options have it
+  {splash_poster.mesh set_showing FALSE}
+  {splash_legal.view set_showing FALSE}
+  {splash.view remove (objects 6)} ; the glow goes behind the rest
+  {splash.view insert (objects 1) light.mesh}
+  {ghc_flat ghc_page_shadow "ui/image/ghc_shadow.png" 2}
+  {ghc_flat ghc_page "ui/image/ghc_paper.png" 3}
+  {ghc_flat ghc_photo_edge none 4}
+  {ghc_flat ghc_photo "" 5}
+  {ghc_flat ghc_reel_shadow "ui/image/ghc_shadow.png" 6}
+  {foreach_int $k 0 7
+   {ghc_flat {sprint "ghc_film" $k} "ui/image/ghc_film.png" 7}
+   {ghc_flat {sprint "ghc_spot" $k} "" 8}}
+  {ghc_photo_edge.mat set diffuse_tex ''}
+  {ghc_photo_edge.mat set color {pack_color 0.08 0.07 0.06}}
+  {do
+   ($game {new {splash_press_start.lbl class_name} ghc_venue_game.lbl})
+   {$game copy splash_press_start.lbl 1}
+   {setup_panel games letters $game hand}
+   {splash.view insert (objects 21) $game}
+   {foreach $label (splash_press_start.lbl ghc_venue_game.lbl)
+    {{$this find $label} set width {- [page_wide] 60}}
+    {{$this find $label} set wrap_width 2000}}
+   {splash_press_start.lbl set all_caps TRUE}
+   {splash_press_start.lbl set height 40}
+   {splash_press_start.lbl set color {pack_color 0.09 0.07 0.06}}
+   {$game set height 24}
+   {$game set color {pack_color 0.64 0.12 0.11}}}
+  {{$this loaded_dir} sync_objects})
+ (enter
+  {set [many] {setup_panel games venues}}
+  {set [picked] {setup_panel games venue_at}}
+  {set [opens] TRUE}
+  {foreach_int $k 0 7 {set_elem [rows] $k -1}} ; the scene is loaded anew each time, without photos
+  {$this lay_page}
+  {$this show_picked}
+  {$this poll})
+ (lay_page
+  {ghc_flat_put ghc_page_shadow.mesh {+ [page_x] 5} {- [page_z] 9} {* [page_wide] 1.3} {* [page_tall] 1.32} 0.99978 0.02094}
+  {ghc_on_page ghc_page.mesh 0 0 [page_wide] [page_tall]}
+  {ghc_on_page ghc_photo_edge.mesh 0 [photo_z] [photo_wide] [photo_tall]}
+  {ghc_on_page ghc_photo.mesh 0 [photo_z] {- [photo_wide] 10} {- [photo_tall] 10}}
+  {foreach $label (splash_press_start.lbl ghc_venue_game.lbl)
+   {do
+    ($down {if_else {== $label ghc_venue_game.lbl} [game_z] [name_z]})
+    {{$this find $label} set_local_rot_mat 0.99978 0 0.02094 0 1 0 -0.02094 0 0.99978}
+    {{$this find $label} set_local_pos {- [page_x] {* $down 0.02094}} 0 {+ [page_z] $down}}}}
+  {cp_maskingtape1.mesh set_local_pos {- [page_x] {- {/ [page_wide] 2.0} 14}} 0 {+ [page_z] {- {/ [page_tall] 2.0} 6}}}
+  {cp_maskingtape5.mesh set_local_pos {+ [page_x] {- {/ [page_wide] 2.0} 14}} 0 {+ [page_z] {/ [page_tall] 2.0}}}
+  {ghc_flat_put ghc_reel_shadow.mesh {- [reel_x] 8} -6 {* [reel_wide] 1.36} 800 0.99619 0.08716})
+ (show_picked
+  {game set_venue {setup_panel games venue [picked]}}
+  {ghc_photo.tex set_bitmap {setup_panel games venue_photo [picked]}}
+  {splash_press_start.lbl set_localized_text {setup_panel games venue_name [picked]}}
+  {ghc_venue_game.lbl set_localized_text {setup_panel games venue_game [picked]}})
+ (poll
+  {do
+   ($dir {$this loaded_dir})
+   ($at {setup_panel games venue_glide [many] [picked] [opens]})
+   ($first {- {int $at} 3})
+   {foreach_int $k 0 7
+    {do
+     ($row {+ $first {mod {+ {- $k {mod {+ $first 7} 7}} 7} 7}})
+     ($one {mod {+ $row [many]} [many]})
+     ($down {* [reel_step] {- $row $at}})
+     ($x {+ [reel_x] {* $down 0.08716}})
+     ($z {- 0 {* $down 0.99619}})
+     ($off {- $row $at})
+     ($near {max 0.0 {- 1.0 {max $off {- 0 $off}}}})
+     ($light {+ [dark] {* $near {- 1 [dark]}}})
+     {if {!= {elem [rows] $k} $one}
+      {set_elem [rows] $k $one}
+      {{$dir find {sprint "ghc_spot" $k ".tex"}} set_bitmap {setup_panel games venue_spot $one}}}
+     {{$dir find {sprint "ghc_spot" $k ".mat"}} set color {pack_color $light $light $light}}
+     {ghc_flat_put {$dir find {sprint "ghc_film" $k ".mesh"}} $x $z [reel_wide] [reel_step] 0.99619 0.08716}
+     {ghc_flat_put {$dir find {sprint "ghc_spot" $k ".mesh"}} $x $z [reel_photo] [reel_high] 0.99619 0.08716}}}}
+  {set [opens] FALSE})
+ (step
+  ($way)
+  {set [picked] {mod {+ [picked] {+ $way [many]}} [many]}}
+  {synth play_sequence button_toggle}
+  {$this show_picked})}
+{new GHScreen ghc_venue_screen
+ (panels meta ghc_venue_panel helpbar)
+ (focus ghc_venue_panel)
+ (helpbar (default ((fret1 help_continue) (fret2 help_back) (strum help_updown))))
+ (BUTTON_DOWN_MSG
+  {cond
+   ({ui in_transition} 1)
+   ({ghc_way $button} {ghc_venue_panel step {ghc_way $button}} 1)
+   ({== $button kPad_X} {ghc_select} {ui goto_screen loading_screen} 1)
+   (TRUE kDataUnhandled)})}
 
 ; What follows a song in a guest's career. Its scenes stand in for GH2's of the same name (careers.c); these are the parts
 ; that go otherwise. Guitar Hero's newspaper is of the status reached, where GH2's letter is the next one's sponsor's: it has

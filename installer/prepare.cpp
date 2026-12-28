@@ -39,6 +39,7 @@
 #include "gh1/venues.h"
 #include "gh80s/install.h"
 #include "milo/milo.h"
+#include "miniz.h"
 #include "ps2_runtime.h"
 #include "runtime/ps2_disc_image.h"
 
@@ -620,6 +621,47 @@ namespace prepare
             ark::addFile(path, milo::write(*scene));
         }
 
+        // The venue picker's pictures: those that come with the installer
+        // (tools/venue_photos.py), and the page of GH2's own setlist.
+        void addVenuePhotos(const fs::path &from)
+        {
+            const auto wrong = [&] { return Failure(L"The venue photos that come with the installer are missing or damaged:\n" + from.wstring()); };
+            std::ifstream in(from, std::ios::binary);
+            const std::vector<uint8_t> packed((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            const auto word = [](const std::vector<uint8_t> &b, size_t at) { uint32_t v; std::memcpy(&v, b.data() + at, 4u); return v; };
+            if (packed.size() < 8u || std::memcmp(packed.data(), "GHCV", 4u) != 0 || word(packed, 4u) > (64u << 20) || word(packed, 4u) < 4u)
+                throw wrong();
+            std::vector<uint8_t> all(word(packed, 4u));
+            if (tinfl_decompress_mem_to_mem(all.data(), all.size(), packed.data() + 8u, packed.size() - 8u, TINFL_FLAG_PARSE_ZLIB_HEADER) != all.size())
+                throw wrong();
+            size_t at = 4u;
+            const auto next = [&]
+            {
+                if (all.size() - at < 4u || word(all, at) > all.size() - at - 4u)
+                    throw wrong();
+                const auto begin = all.begin() + static_cast<std::ptrdiff_t>(at + 4u);
+                const auto end = begin + word(all, at);
+                at = static_cast<size_t>(end - all.begin());
+                return std::vector<uint8_t>(begin, end);
+            };
+            for (uint32_t left = word(all, 0u); left != 0u; --left)
+            {
+                const auto name = next();
+                ark::addFile(std::string(name.begin(), name.end()), next());
+            }
+            const std::string image = "setlist2.png";
+            const auto file = ark::readFile(0u, "ui/gen/sel_song_quickplay.milo_ps2");
+            const auto scene = file ? milo::read(*file) : std::nullopt;
+            const auto page = scene ? milo::find(*scene, "setlist2.tex") : std::nullopt;
+            if (!page)
+                throw Failure(L"Guitar Hero II's setlist is not as expected.");
+            const milo::Bytes &tex = scene->bodies[*page];
+            const auto name = std::search(tex.begin(), tex.end(), image.begin(), image.end());
+            if (static_cast<size_t>(tex.end() - name) < image.size() + 9u + 32u)
+                throw Failure(L"Guitar Hero II's setlist is not as expected.");
+            ark::addFile("ui/image/gen/ghc_paper.png_ps2", {name + static_cast<std::ptrdiff_t>(image.size() + 9u), tex.end()});
+        }
+
         // A script's screens after the panels they name. A screen finds its
         // panels as it is made, and one that is not there yet stops the game:
         // the PC port gives a screen others once all are made (GH1's win
@@ -850,6 +892,7 @@ namespace prepare
             const auto slow = addLists(listed);
             installHiddenGuitars(); // the two models of them that each game shares
             addYellowFret();
+            addVenuePhotos(job.program.parent_path() / "venues.bin");
             files = library::made();
             const auto sound = [from = files, xbox = at[kGh2x]](const std::string &name) -> std::unique_ptr<vgs::Pcm>
             {

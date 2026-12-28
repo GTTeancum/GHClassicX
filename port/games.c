@@ -314,6 +314,15 @@ static float column_moves(struct Column* c) { // the row in the place of the one
     c->last = now_;
     return c->at;
 }
+static u32 column_glides(int which, int round, u32 message, u32* type_out) { // the row in its place now; the message's last two: the one picked, whether the list only opens
+    struct Column* const c = &column[which];
+    const int picked = whole_number(message, count(message) - 2);
+    *type_out = FLOAT;
+    if (round < 1) return 0;
+    if (whole_number(message, count(message) - 1) || c->round != round) return ps2_bits(column_opens(c, picked, round));
+    c->to += remainderf((float)picked - c->to, (float)c->round); // the short way round
+    return ps2_bits(column_moves(c));
+}
 // A row of outfits on its way in or out is drawn fainter: GH2's buttons have no such thing of their own.
 static struct { u32 button, near_; float seen; u64 told; } faint[8]; // four for each player, as told for the picture being made
 static u32 row_answer(u32 what, u32 message, u32* type_out) { // {setup_panel games row_... <player> ...}
@@ -809,13 +818,8 @@ static u32 people_answer(u32 what, u32 message, u32* type_out) {
     if (is(what, "person")) { *type_out = SYMBOL; return person(which); }
     if (is(what, "person_at")) { const u32 who = ask(f_002b7e50, at(message, 3), message, 0); for (int i = 0; i < people(); ++i) if (person(i) == who) return (u32)i; return 0; }
     if (is(what, "person_drawn")) { char name[128]; *type_out = SYMBOL; return drawn_for(ask(f_002b7e50, at(message, 3), message, 0), name, sizeof name) ? symbol(name) : U32(NOTHING); }
-    if (count(message) < 6 || (u32)which >= 2 || people() < 1) return 0; // "people_glide": whose column, the one picked, whether it only opens
-    struct Column* c = &column[which];
-    const int picked = (s32)ask(f_002b7e28, at(message, 4), message, 0);
-    *type_out = FLOAT;
-    if (ask(f_002b7e28, at(message, 5), message, 0) || c->round != people()) return ps2_bits(column_opens(c, picked, people()));
-    c->to += remainderf((float)picked - c->to, (float)c->round); // the short way round
-    return ps2_bits(column_moves(c));
+    if (count(message) < 6 || (u32)which >= 2) return 0; // "people_glide": whose column, the one picked, whether it only opens
+    return column_glides(which, people(), message, type_out);
 }
 // {setup_panel games ...}, asked by the menus
 int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out) {
@@ -827,6 +831,12 @@ int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out)
     else if (!strncmp(TEXT(what), "people", 6) || !strncmp(TEXT(what), "person", 6)) *value_out = people_answer(what, message, type_out);
     else if (!strncmp(TEXT(what), "row_", 4)) *value_out = row_answer(what, message, type_out);
     else if (!strncmp(TEXT(what), "outfit", 6)) *value_out = outfit_answer(what, which, message, type_out);
+    else if (is(what, "venue_glide")) *value_out = count(message) < 6 ? 0 : column_glides(0, whole_number(message, 3), message, type_out); // of how many
+    else if (is(what, "letters")) { // for a label made by a script: what kind they are
+        const u32 label = whole(object_named(message, 3));
+        if (label) ask(f_003b9118, label, ask(f_002b7e50, at(message, 4), message, 0), 0);
+        *value_out = 0;
+    }
     else return career_answer(what, which, message, value_out, type_out);
     return 1;
 }

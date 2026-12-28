@@ -411,7 +411,6 @@ static const char* const words[][2] = {
 void n_Localize__C6LocaleG6Symbolb(void) { // this, word
     const char* word = A1 ? (const char*)AT(A1) : "";
     if (!strcmp(word, "ghc_more_songs")) { GIVE((u32)games_set()); return; } // games.dta
-    if (!strcmp(word, "ghc_more_halls")) { GIVE((u32)career_wall()); return; }
     const u32 n = (u32)strlen(word);
     if ((n > 4 && !strcmp(word + n - 4, "_ps2")) || !strncmp(word, "mc_title", 8) || !strncmp(word, "ghc_", 4))
         for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)
