@@ -33,6 +33,7 @@ struct Mesh { // what a drawing needs of it is in its first 32 bytes
     u32 users;
     u8 solid; // no corner has a see-through colour
     u8 boxed; // the box below holds all of it
+    u8 parts; // its bone weights and normals are kept as so many times less, and its bones are to be sent as so many times more
     float box[2][3]; // lowest and highest
     float (*slots)[2][3]; // the same by bone weight, four of them: what each moves at all. 0: not to be relied on
 };

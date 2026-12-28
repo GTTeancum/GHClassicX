@@ -1,77 +1,63 @@
-; Which game's career, songs of the other games in GH2's lists, and what Guitar Hero's own screens call for
-; (src/gh1/menus.dta, src/gh1/scripts.dta). {setup_panel games ...} is answered by port/games.c.
+; What the other games bring to GH2's menus: their careers, songs and venues in its lists, and what Guitar Hero's own
+; screens call for. {setup_panel games ...} is answered by port/games.c and careers.c.
 {func ghc_select {synth play_sequence button_select}}
-; Its scripts ask whose band it is: its own, wherever they are run (games.c).
+; Guitar Hero's scripts ask whose band it is: its own, wherever they are run (games.c).
 {func band ($what) {if_else {== $what room_kit} 1 classic}}
 ; Its venues have a pool of light follow the guitarist.
 {func floor_spot ($mesh $light $who) {setup_panel games spot $mesh $light $who}}
-; Its audio settings have two rows more, for playing left handed, which GH2 has with the video settings.
-{func ghc_gh1_audio_rows
- ($panel)
- {do
-  ($dir {$panel loaded_dir})
-  {{$dir find gs_band.sld} set nav_down {$dir find gs_guitar.sld}}
-  {{$dir find gs_guitar.sld} set nav_down {$dir find gs_sfx.sld}}
-  {{$dir find gs_sfx.sld} set nav_down {$dir find gs_stereo.btn}}
-  {{$dir find gs_stereo.btn} set nav_down {$dir find gs_band.sld}}
-  {foreach $o (gs_left_p1.btn gs_left_p2.btn)
-   {if {$dir exists $o}
-    {{$dir find $o} set_showing FALSE}
-    {$panel disable {$dir find $o}}
-    {{$dir find $o} set nav_down {$dir find $o}}}}}}
-{func ghc_gh1_audio_miss ($panel $picked) 0}
 
-; CAREER on the main menu, as main.dta has it.
-{func ghc_career
- {main_panel reset_player_settings}
- {set $main_entered TRUE}
- {gamecfg set mode career}
- {if_else {> {campaign num_profiles} 0}
-  {ui goto_screen chooseprof_screen}
-  {do
-   {nameprof_screen set back_screen main_screen}
-   {nameprof_screen set is_editing FALSE}
-   {nameprof_screen set profile_slot 0}
-   {nameprof_screen set next_screen sel_difficulty_screen}
-   {ui goto_screen nameprof_screen}}}}
+; --- Careers ---
+; CAREER asks whose, once a guest is there. It is four rows; with more careers than that the last turns them over.
 {new GHPanel ghc_games_panel
  (file "ui/sel_speed.milo")
  (focus speed0.btn)
  (buttons (speed0.btn speed1.btn speed2.btn speed3.btn))
- (games (gh1 gh2 gh80s))
- (names ("GUITAR HERO" "GUITAR HERO II" "ROCKS THE 80S"))
+ (first 0)
+ (paged {> {setup_panel games careers} 4})
  (enter
   {title.lbl set_localized "SELECT GAME"}
   {do
+   ($last {setup_panel games career_last})
+   {set [first] {if_else {$this paged} {- $last {mod $last 3}} 0}}
+   {$this lay_rows}
+   {$this set_focus {elem [buttons] {- $last [first]}}}})
+ (lay_rows
+  {do
    ($dir {$this loaded_dir})
-   ($last speed0.btn)
-   ($now {setup_panel games now})
+   ($above speed0.btn)
+   ($rows {if_else {$this paged} 3 4})
    {foreach_int $i 0 4
     {do
      ($btn {elem [buttons] $i})
-     {if_else {&& {< $i 3} {setup_panel games has {elem [games] {min $i 2}}}}
+     ($more {&& {$this paged} {== $i 3}})
+     {if_else {|| $more {&& {< $i $rows} {< {+ [first] $i} {setup_panel games careers}}}}
       {do
-       {{$dir find $btn} set text_token {elem [names] $i}}
+       {{$dir find $btn} set text_token {if_else $more "MORE" {setup_panel games career_title {+ [first] $i}}}}
        {$this enable {$dir find $btn}}
        {{$dir find $btn} set_showing TRUE}
-       {{$dir find $last} set nav_down {$dir find $btn}}
-       {set $last $btn}
-       {if {== $now {elem [games] $i}} {$this set_focus $btn}}}
+       {{$dir find $above} set nav_down {$dir find $btn}}
+       {set $above $btn}}
       {do
        {{$dir find $btn} set_showing FALSE}
        {$this disable {$dir find $btn}}
        {{$dir find $btn} set nav_down {$dir find $btn}}}}}}
-   {{$dir find $last} set nav_down {$dir find speed0.btn}}})
+   {{$dir find $above} set nav_down {$dir find speed0.btn}}})
  (pick
-  ($game)
-  {if_else {== $game {setup_panel games now}}
-   {ui goto_screen {setup_panel games onward}}
-   {do {setup_panel games go $game} {autosave_goto ghc_leave_screen}}})
+  ($row)
+  {if_else {&& {$this paged} {== $row 3}}
+   {do
+    {set [first] {if_else {< {+ [first] 3} {setup_panel games careers}} {+ [first] 3} 0}}
+    {$this lay_rows}
+    {$this set_focus speed0.btn}}
+   {do
+    {setup_panel games career_pick {+ [first] $row}}
+    {ui goto_screen {setup_panel games onward}}}})
  (SELECT_START_MSG
   {switch $component
-   (speed0.btn {$this pick gh1})
-   (speed1.btn {$this pick gh2})
-   (speed2.btn {$this pick gh80s})})}
+   (speed0.btn {$this pick 0})
+   (speed1.btn {$this pick 1})
+   (speed2.btn {$this pick 2})
+   (speed3.btn {$this pick 3})})}
 {new GHScreen ghc_games_screen
  (panels meta ghc_games_panel helpbar)
  (focus ghc_games_panel)
@@ -83,13 +69,357 @@
    {ui goto_screen main_screen}}
   kDataUnhandled)
  (allow_back FALSE)}
-{new GHScreen ghc_leave_screen
- (allow_back FALSE)
- (animate_transition FALSE)
- (TRANSITION_COMPLETE_MSG {setup_panel games leave})}
+
+; The wall of venues in a career: GH2's, or its own. One that has none has its venues' names put on GH2's.
+{func ghc_hall_button ($hb_i) {sel_venue_panel find {setup_panel games hall_button $hb_i}}}
+(amend sel_venue_screen
+ (enter
+  {if {setup_panel games hall_lent}
+   {foreach_int $hl 0 8
+    {do
+     ($hl_btn {sel_venue_panel find {setup_panel games hall_place $hl}})
+     {if_else {< $hl {setup_panel games halls}}
+      {$hl_btn set text_token {setup_panel games hall $hl}}
+      {do {$hl_btn set_showing FALSE} {$this disable $hl_btn}}}}}}
+  {foreach_int $hi 0 {setup_panel games halls}
+   {if_else {setup_panel games hall_open $hi}
+    {$this enable {ghc_hall_button $hi}}
+    {$this disable {ghc_hall_button $hi}}}}
+  {game set_career_venue}
+  {do
+   ($hn {setup_panel games hall_now})
+   {{sel_venue_panel find venue_anims.grp} set_frame {+ $hn 1}}
+   {$this set_focus {ghc_hall_button $hn}}})
+ (FOCUS_MSG
+  {if {! {ui in_transition}}
+   {foreach_int $hf 0 {setup_panel games halls}
+    {if {== $new_focus {ghc_hall_button $hf}}
+     {$this set_venue_map_frame {+ $hf 1}}
+     {game set_venue {setup_panel games hall $hf}}}}}))
+
+; --- Quickplay and multiplayer: the song, who plays it, on what, and where ---
+; GH2 asks two players for the venue first and, but in co-op, for the characters before the song; and quickplay for no
+; more than the song. Here all go the same way: song, characters, guitars, venue. In quickplay what the song would have
+; had is what each screen opens on.
+(amend multi_panel
+ (SELECT_START_MSG
+  {switch $component
+   (coop.btn {gamecfg set mode multi_coop} {ui goto_screen multi_coop_selsong_screen})
+   (versus.btn {gamecfg set mode multi_vs} {ui goto_screen multi_vs_selsong_screen})
+   (faceoff.btn {gamecfg set mode multi_fo} {ui goto_screen multi_fo_selsong_screen})}))
+(amend multi_vs_seldiff_screen (all_ready {ui goto_screen multi_sel_character_screen}))
+(amend multi_fo_seldiff_screen (next_screen multi_sel_character_screen))
+(amend multi_sel_guitar_screen
+ (check_guitars_selected
+  {if_else
+   {&& {multi_sel_guitar_panel is_select_done 0} {multi_sel_guitar_panel is_select_done 1}}
+   {do {$this set_guitar 0} {$this set_guitar 1} {ui goto_screen ghc_venue_screen} TRUE}
+   FALSE}))
+(amend qp_diff_screen (SELECT_START_MSG {game set_quickplay} {ui goto_screen ghc_character_screen} kDataUnhandled))
+{new GHScreen ghc_character_screen
+ (done_screen ghc_guitar_screen)
+ (back_screen qp_diff_screen)
+ SEL_CHARACTER_COMMON
+ (SELECT_START_MSG SEL_CHARACTER_SELECT_HANDLER kDataUnhandled)}
+(amend sel_guitar_panel (quickplay {!= {gamecfg get mode} career}))
+{new GHScreen ghc_guitar_screen
+ (goto_career
+  {game set_guitar {sel_guitar_panel get_selected_guitar 0} {sel_guitar_panel get_selected_skin 0}}
+  {ui goto_screen ghc_venue_screen})
+ SEL_GUITAR_COMMON
+ (go_back
+  {$this backwards_anim}
+  {synth play_sequence button_back.cue}
+  {ui goto_screen ghc_character_screen})}
+
+; The venues of every game in one list that goes round without end: a strip of film with a photo of each, the one picked
+; in the middle and lit, and on a page beside it that one large, with its name and its game's. The scene is GH2's title
+; screen: its bricks, tape and lettering. Seven lengths of film take turns at the rows, each given its photo when it gets
+; a new one, so that there is room for as many venues as are added. The photos are the installer's (tools/venue_photos.py).
+{func ghc_flat ; a flat thing: its picture, and where in the group it goes
+ ($fl_name $fl_file $fl_at)
+ {do
+  ($fl_mat {new Mat {sprint $fl_name ".mat"}})
+  ($fl_mesh {new {cp_maskingtape5.mesh class_name} {sprint $fl_name ".mesh"}})
+  {$fl_mat copy splash_poster.mat 0}
+  {$fl_mat set prelit FALSE}
+  {$fl_mat set use_environ FALSE}
+  {$fl_mat set z_mode 0}
+  {$fl_mat set blend 3}
+  {if {!= $fl_file none}
+   {do
+    ($fl_tex {new Tex {sprint $fl_name ".tex"}})
+    {if {!= $fl_file ""} {$fl_tex set_bitmap $fl_file}}
+    {$fl_mat set diffuse_tex $fl_tex}}}
+  {$fl_mesh copy cp_maskingtape5.mesh 1}
+  {$fl_mesh set_mat $fl_mat}
+  {splash.view insert (objects $fl_at) $fl_mesh}}}
+{func ghc_flat_put ; its middle, its size, and the cosine and sine of its turn
+ ($fp_mesh $fp_x $fp_z $fp_wide $fp_tall $fp_cos $fp_sin)
+ {do
+  ($fp_w {/ $fp_wide 100.0})
+  ($fp_h {/ $fp_tall 40.0})
+  {$fp_mesh set_local_rot_mat {* $fp_w $fp_cos} 0 {* $fp_w $fp_sin} 0 1 0 {- 0 {* $fp_h $fp_sin}} 0 {* $fp_h $fp_cos}}
+  {$fp_mesh set_local_pos $fp_x 0 $fp_z}}}
+{func ghc_on_page ; the same on the page, from its middle
+ ($op_mesh $op_x $op_z $op_wide $op_tall)
+ {ghc_flat_put $op_mesh
+  {+ {ghc_venue_panel get page_x} {- {* $op_x 0.99978} {* $op_z 0.02094}}}
+  {+ {ghc_venue_panel get page_z} {+ {* $op_x 0.02094} {* $op_z 0.99978}}}
+  $op_wide $op_tall 0.99978 0.02094}}
+{new GHPanel ghc_venue_panel
+ (file "ui/splash.milo")
+ (joypad (hold_ms 500) (repeat_ms 120))
+ (dark 0.14) ; how light the photos that are not picked are
+ (many 1)
+ (picked 0)
+ (opens TRUE)
+ (rows (-1 -1 -1 -1 -1 -1 -1))
+ (page_x -119)
+ (page_z 14)
+ (page_wide 500)
+ (page_tall 400)
+ (photo_z 52)
+ (photo_wide 428)
+ (photo_tall 241)
+ (name_z -106)
+ (game_z -152)
+ (reel_x 282)
+ (reel_wide 178)
+ (reel_step 112)
+ (reel_photo 140)
+ (reel_high 92)
+ (wide
+  {set [page_x] -119}
+  {set [page_z] 14}
+  {set [page_wide] 500}
+  {set [page_tall] 400}
+  {set [photo_z] 52}
+  {set [photo_wide] 428}
+  {set [photo_tall] 241}
+  {set [name_z] -106}
+  {set [game_z] -152}
+  {set [reel_x] 282}
+  {set [reel_wide] 178}
+  {set [reel_step] 112}
+  {set [reel_photo] 140}
+  {set [reel_high] 92})
+ (narrow
+  {set [page_x] -89}
+  {set [page_z] 20}
+  {set [page_wide] 402}
+  {set [page_tall] 376}
+  {set [photo_z] 53}
+  {set [photo_wide] 346}
+  {set [photo_tall] 215}
+  {set [name_z] -92}
+  {set [game_z] -134}
+  {set [reel_x] 214}
+  {set [reel_wide] 146}
+  {set [reel_step] 98}
+  {set [reel_photo] 116}
+  {set [reel_high] 80})
+ (finish_load
+  {if_else {== {rnd aspect} 2} {$this wide} {$this narrow}} ; as the video options have it
+  {splash_poster.mesh set_showing FALSE}
+  {splash_legal.view set_showing FALSE}
+  {splash.view remove (objects 6)} ; the glow goes behind the rest
+  {splash.view insert (objects 1) light.mesh}
+  {ghc_flat ghc_page_shadow "ui/image/ghc_shadow.png" 2}
+  {ghc_flat ghc_page "ui/image/ghc_paper.png" 3}
+  {ghc_flat ghc_photo_edge none 4}
+  {ghc_flat ghc_photo "" 5}
+  {ghc_flat ghc_reel_shadow "ui/image/ghc_shadow.png" 6}
+  {foreach_int $k 0 7
+   {ghc_flat {sprint "ghc_film" $k} "ui/image/ghc_film.png" 7}
+   {ghc_flat {sprint "ghc_spot" $k} "" 8}}
+  {ghc_photo_edge.mat set diffuse_tex ''}
+  {ghc_photo_edge.mat set color {pack_color 0.08 0.07 0.06}}
+  {do
+   ($game {new {splash_press_start.lbl class_name} ghc_venue_game.lbl})
+   {$game copy splash_press_start.lbl 1}
+   {setup_panel games letters $game hand}
+   {splash.view insert (objects 21) $game}
+   {foreach $label (splash_press_start.lbl ghc_venue_game.lbl)
+    {{$this find $label} set width {- [page_wide] 60}}
+    {{$this find $label} set wrap_width 2000}}
+   {splash_press_start.lbl set all_caps TRUE}
+   {splash_press_start.lbl set height 40}
+   {splash_press_start.lbl set color {pack_color 0.09 0.07 0.06}}
+   {$game set height 24}
+   {$game set color {pack_color 0.64 0.12 0.11}}}
+  {{$this loaded_dir} sync_objects})
+ (enter
+  {set [many] {setup_panel games venues}}
+  {set [picked] {setup_panel games venue_at}}
+  {set [opens] TRUE}
+  {foreach_int $k 0 7 {set_elem [rows] $k -1}} ; the scene is loaded anew each time, without photos
+  {$this lay_page}
+  {$this show_picked}
+  {$this poll})
+ (lay_page
+  {ghc_flat_put ghc_page_shadow.mesh {+ [page_x] 5} {- [page_z] 9} {* [page_wide] 1.3} {* [page_tall] 1.32} 0.99978 0.02094}
+  {ghc_on_page ghc_page.mesh 0 0 [page_wide] [page_tall]}
+  {ghc_on_page ghc_photo_edge.mesh 0 [photo_z] [photo_wide] [photo_tall]}
+  {ghc_on_page ghc_photo.mesh 0 [photo_z] {- [photo_wide] 10} {- [photo_tall] 10}}
+  {foreach $label (splash_press_start.lbl ghc_venue_game.lbl)
+   {do
+    ($down {if_else {== $label ghc_venue_game.lbl} [game_z] [name_z]})
+    {{$this find $label} set_local_rot_mat 0.99978 0 0.02094 0 1 0 -0.02094 0 0.99978}
+    {{$this find $label} set_local_pos {- [page_x] {* $down 0.02094}} 0 {+ [page_z] $down}}}}
+  {cp_maskingtape1.mesh set_local_pos {- [page_x] {- {/ [page_wide] 2.0} 14}} 0 {+ [page_z] {- {/ [page_tall] 2.0} 6}}}
+  {cp_maskingtape5.mesh set_local_pos {+ [page_x] {- {/ [page_wide] 2.0} 14}} 0 {+ [page_z] {/ [page_tall] 2.0}}}
+  {ghc_flat_put ghc_reel_shadow.mesh {- [reel_x] 8} -6 {* [reel_wide] 1.36} 800 0.99619 0.08716})
+ (show_picked
+  {game set_venue {setup_panel games venue [picked]}}
+  {ghc_photo.tex set_bitmap {setup_panel games venue_photo [picked]}}
+  {splash_press_start.lbl set_localized_text {setup_panel games venue_name [picked]}}
+  {ghc_venue_game.lbl set_localized_text {setup_panel games venue_game [picked]}})
+ (poll
+  {do
+   ($dir {$this loaded_dir})
+   ($at {setup_panel games venue_glide [many] [picked] [opens]})
+   ($first {- {int $at} 3})
+   {foreach_int $k 0 7
+    {do
+     ($row {+ $first {mod {+ {- $k {mod {+ $first 7} 7}} 7} 7}})
+     ($one {mod {+ $row [many]} [many]})
+     ($down {* [reel_step] {- $row $at}})
+     ($x {+ [reel_x] {* $down 0.08716}})
+     ($z {- 0 {* $down 0.99619}})
+     ($off {- $row $at})
+     ($near {max 0.0 {- 1.0 {max $off {- 0 $off}}}})
+     ($light {+ [dark] {* $near {- 1 [dark]}}})
+     {if {!= {elem [rows] $k} $one}
+      {set_elem [rows] $k $one}
+      {{$dir find {sprint "ghc_spot" $k ".tex"}} set_bitmap {setup_panel games venue_spot $one}}}
+     {{$dir find {sprint "ghc_spot" $k ".mat"}} set color {pack_color $light $light $light}}
+     {ghc_flat_put {$dir find {sprint "ghc_film" $k ".mesh"}} $x $z [reel_wide] [reel_step] 0.99619 0.08716}
+     {ghc_flat_put {$dir find {sprint "ghc_spot" $k ".mesh"}} $x $z [reel_photo] [reel_high] 0.99619 0.08716}}}}
+  {set [opens] FALSE})
+ (step
+  ($way)
+  {set [picked] {mod {+ [picked] {+ $way [many]}} [many]}}
+  {synth play_sequence button_toggle}
+  {$this show_picked})}
+{new GHScreen ghc_venue_screen
+ (panels meta ghc_venue_panel helpbar)
+ (focus ghc_venue_panel)
+ (helpbar (default ((fret1 help_continue) (fret2 help_back) (strum help_updown))))
+ (BUTTON_DOWN_MSG
+  {cond
+   ({ui in_transition} 1)
+   ({ghc_way $button} {ghc_venue_panel step {ghc_way $button}} 1)
+   ({== $button kPad_X} {ghc_select} {ui goto_screen loading_screen} 1)
+   (TRUE kDataUnhandled)})}
+
+; What follows a song in a guest's career. Its scenes stand in for GH2's of the same name (careers.c); these are the parts
+; that go otherwise. Guitar Hero's newspaper is of the status reached, where GH2's letter is the next one's sponsor's: it has
+; the player's photo, and lines that take the band's name or the player's.
+(amend status_panel
+ (file
+  {sprint "ui/sponsorship"
+   {cond
+    ({setup_panel games career_is gh1} {max 1 {campaign status}})
+    ({campaign is_max_status} {campaign status})
+    (TRUE {+ {campaign status} 1})}
+   ".milo"})
+ (enter
+  {do
+   ($dir {$this loaded_dir})
+   ($cash {+ {cashaward_screen get new_cash} [new_status_award]})
+   {if_else $cash
+    {sponsor_amount.lbl set_localized_text {sprintf {localize career_cash_format} $cash}}
+    {do {sponsor_cash.lbl set_showing FALSE} {sponsor_amount.lbl set_showing FALSE}}}
+   {cashaward_screen set new_cash 0}
+   {set [new_status] 0}
+   {if {setup_panel games career_is gh1}
+    {do
+     ($photo {setup_panel games career_photo {game get_character}})
+     ($band {campaign profile_name {campaign profile_slot}})
+     {if {!= $photo ""} {status_char1.tex set_bitmap $photo}}
+     {foreach $line
+      ((status_rocker_headline1.lbl status_rocker_week)
+       (status_young_bandname.lbl status_young_gun_interview)
+       (status_shredder_headline2.lbl status_shredder_changing)
+       (status_pro_headline1.lbl status_pro_goes)
+       (status_pro_headline2.lbl status_pro_piece)
+       (status_guitarhero_venue1.lbl status_guitarhero_crash)
+       (status_guitargod_headline5.lbl status_god_depart)
+       (status_guitargod_headline7.lbl status_god_drummer))
+      {if {$dir exists {elem $line 0}}
+       {{$dir find {elem $line 0}} set_localized_text {sprintf {localize {elem $line 1}} $band}}}}
+     {foreach $label
+      (status_guitarhero_headline1.lbl status_guitarhero_headline5.lbl status_guitarlegend_charname.lbl
+       status_guitargod_headline3.lbl status_guitargod_status2.lbl status_guitargod_headline2.lbl)
+      {if {$dir exists $label} {{$dir find $label} set_text {game get_character}}}}}}}))
+(amend status_screen (enter {play_sfx {if_else {setup_panel games career_is gh1} beat_venue cash_award}}))
+(amend win_game_panel
+ (enter
+  {do
+   ($dir {$this loaded_dir})
+   ($band {campaign profile_name {campaign profile_slot}})
+   {if {$dir exists we_bandname.lbl} {{$dir find we_bandname.lbl} set_localized_text $band}}
+   {if {$dir exists wg_diff.lbl} {{$dir find wg_diff.lbl} set_localized_text {sprintf {localize win_diff} {localize {game get_difficulty_sym 0}}}}}
+   {if {$dir exists win_screen1.view} {{$dir find win_screen1.view} set_showing TRUE}}
+   {if {$dir exists win_screen2.view} {{$dir find win_screen2.view} set_showing FALSE}}}))
+; Rocks the 80s goes out on a song of its own, with a scene for it that has GH2's under other names.
+{func ghc_last ($gl_what) {endgame_encore_panel find {sprintf $gl_what {if_else {setup_panel games career_is gh80s} "finalsong" "freebird"}}}}
+{func ghc_asks
+ ($ga_nth)
+ {{ghc_last "%s_moves.tnm"} animate (range {- $ga_nth 1.0} {* $ga_nth 1.0}) (period 0.15) (units k30_fps_ui)}
+ {{ghc_last {sprint "%s" $ga_nth ".grp"}} set_showing TRUE}
+ {endgame_encore_panel set_focus {ghc_last {sprint "yes_%s" $ga_nth ".btn"}}}}
+{func ghc_encore
+ {world play_meta_sfx encore_yes}
+ {game set_song {campaign get_cur_encore}}
+ {game retain_world_bank}
+ {ui goto_screen endgame_encore_unload_screen}}
+(amend endgame_encore_panel
+ (enter
+  {{ghc_last "%s_moves.tnm"} set_frame 0.0}
+  {foreach_int $nth 1 4 {{ghc_last {sprint "%s" $nth ".grp"}} set_showing FALSE}}
+  {$this set_focus yes.btn}
+  {set [cash_award] {cashaward_screen get new_cash}}
+  {score.lbl set_localized_text {sprintf {localize endgame_encore_score} {player0 score}}}
+  {review.lbl set_localized_text {sprintf {localize endgame_encore_review} {player0 num_stars}}}
+  {money.lbl set_localized_text
+   {if_else [cash_award] {sprintf {localize endgame_encore_money} [cash_award]} ""}}
+  {letter2.lbl set_text
+   {if_else [freebird]
+    {if_else {setup_panel games career_is gh80s} endgame_encore_finalsong1 endgame_encore_freebird1}
+    {random_elem (endgame_encore_letter3 endgame_encore_letter4 endgame_encore_letter5 endgame_encore_letter6)}}})
+ (SELECT_START_MSG
+  {synth play_sequence button_select}
+  {cond
+   ({== $component yes.btn} {if_else [freebird] {ghc_asks 1} {ghc_encore}})
+   ({== $component {ghc_last "yes_%s1.btn"}} {ghc_asks 2})
+   ({== $component {ghc_last "yes_%s2.btn"}} {ghc_asks 3})
+   ({== $component {ghc_last "yes_%s3.btn"}} {ghc_encore})
+   (TRUE
+    {world play_meta_sfx encore_no}
+    {encore_stream stop}
+    {ui goto_screen endgame_screen})}
+  kDataUnhandled))
+; The first venue of each career has a headline of its own.
+(amend endgame_panel
+ (set_headline
+  ($label)
+  {do
+   ($mode {gamecfg get mode})
+   ($clean {== {player0 percent_hit} 100})
+   {$label set_localized_text
+    {cond
+     ({|| {== $mode multi_vs} {== $mode multi_fo}} {$this gen_versus_headline})
+     ({|| {&& {== $mode quickplay} $clean} {&& {== $mode multi_coop} $clean {== {player1 percent_hit} 100}}} {$this gen_headline_perfect_coop})
+     ({!= $mode career} {$this {random_elem (gen_headline_qc_1 gen_headline_qc_2)}})
+     ($clean {$this gen_headline_perfect})
+     ({== {game get_venue} gh1_basement} {localize {sprintf "headline_basement_star%i" {max 3 {player0 num_stars}}}})
+     ({find_elem (battle gh80s_battle) {game get_venue}} {$this gen_battle_headline})
+     (TRUE {$this {random_elem (gen_headline_tour_1 gen_headline_tour_2)}})}}}))
 
 ; The yellow fret turns GH2's song lists over to the next game's, and says whose the one shown is.
-(amend sel_song_panel
+(amend_lists sel_song_panel
  (BUTTON_DOWN_MSG
   {if_else
    {&& {== $button kPad_Circle} {! {ui in_transition}} {song_provider get_quickplay} {setup_panel games next}}
@@ -101,9 +431,9 @@
     {helpbar set_display ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown))}
     1}
    kDataUnhandled}))
-(amend qp_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend_lists qp_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
 ; A song of GH1's has the guitar alone: nothing to pick on the part screen, so it is passed by, set up as that screen would.
-(amend practice_selsong_screen
+(amend_lists practice_selsong_screen
   (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown))))
   (SELECT_START_MSG
     {gamecfg set_track_type rhythm}
@@ -111,29 +441,123 @@
       {do {gamecfg set_track 0 0} {ui goto_screen practice_diff_screen}}
       {ui goto_screen practice_selpart_screen}}
     kDataUnhandled))
-(amend multi_vs_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
-(amend multi_fo_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend_lists multi_vs_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend_lists multi_fo_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+(amend_lists multi_coop_selsong_screen (helpbar (default ((fret1 help_continue) (fret2 help_back) (fret3 ghc_more_songs) (strum help_updown)))))
+
+; --- The portraits, in career and multiplayer ---
+; A column that scrolls as it needs to, so there is room for as many characters as are added; in multiplayer one for each
+; player. It has a few sheets of paper, each showing whoever's row it is on; the row one is on never changes under it, so
+; a sheet is redrawn only when it goes round. One not to be had yet is GH2's question mark, as is one with no portrait.
+{func ghc_sheet ($sh_set $sh_k $sh_kind) {sprint "ghc_sheet" $sh_set "_" $sh_k $sh_kind}}
+{func ghc_sheets_made
+ ($sm_panel $sm_sets $sm_group)
+ {do
+  ($sm_dir {$sm_panel loaded_dir})
+  {foreach_int $sm_i 0 {setup_panel games people}
+   {do
+    ($sm_who {setup_panel games person $sm_i})
+    {if {$sm_dir exists {sprint "char_" $sm_who ".mesh"}} {{$sm_dir find {sprint "char_" $sm_who ".mesh"}} set_showing FALSE}}
+    {if {! {$sm_dir exists {sprint "char_" $sm_who ".mat"}}}
+     {do
+      ($sm_file {setup_panel games person_drawn $sm_who})
+      {if {!= $sm_file ""}
+       {do
+        ($sm_tex {new Tex {sprint "ghc_char_" $sm_who ".tex"}})
+        ($sm_ink {new Mat {sprint "char_" $sm_who ".mat"}})
+        {$sm_tex set_bitmap $sm_file}
+        {$sm_ink copy char_punk.mat 0}
+        {$sm_ink set diffuse_tex $sm_tex}}}}}}}
+  {foreach_int $sm_set 0 $sm_sets
+   {foreach_int $sm_k 0 7
+    {do
+     ($sm_mat {new Mat {ghc_sheet $sm_set $sm_k ".mat"}})
+     ($sm_mesh {new {char_punk.mesh class_name} {ghc_sheet $sm_set $sm_k ".mesh"}})
+     {$sm_mat copy char_punk.mat 0}
+     {$sm_mesh copy char_punk.mesh 1}
+     {$sm_mesh set trans_parent {char_punk.mesh get trans_parent}}
+     {$sm_mesh set_mat $sm_mat}
+     {$sm_mesh set_showing FALSE}
+     {$sm_group insert (objects 0) $sm_mesh}}}}
+  {$sm_dir sync_objects}
+  {$sm_panel set sheets_new TRUE}}}
+{func ghc_portrait
+ ($sp_dir $sp_who)
+ {{$sp_dir find
+   {if_else {&& {campaign is_unlocked $sp_who} {$sp_dir exists {sprint "char_" $sp_who ".mat"}}} {sprint "char_" $sp_who ".mat"} char_locked.mat}}
+  get diffuse_tex}}
+; Which row is at the top, a part of one at times; the sheets are put where that has them. Past the window they fade.
+{func ghc_sheets_go
+ ($sg_panel $sg_set $sg_picked $sg_x $sg_z $sg_apart $sg_size $sg_clear $sg_fade)
+ {do
+  ($sg_dir {$sg_panel loaded_dir})
+  ($sg_at {setup_panel games people_glide $sg_set $sg_picked {$sg_panel get sheets_new}})
+  ($sg_first {- {int $sg_at} 3})
+  ($sg_many {setup_panel games people})
+  {foreach_int $sg_k 0 7
+   {do
+    ($sg_row {+ $sg_first {mod {+ {- $sg_k {mod {+ $sg_first 7} 7}} 7} 7}})
+    ($sg_mesh {$sg_dir find {ghc_sheet $sg_set $sg_k ".mesh"}})
+    ($sg_mat {$sg_dir find {ghc_sheet $sg_set $sg_k ".mat"}})
+    ($sg_down {- $sg_row $sg_at})
+    ($sg_seen {- 1 {* $sg_fade {max 0 {- {max $sg_down {- 0 $sg_down}} $sg_clear}}}})
+    ($sg_one {mod {+ $sg_row $sg_many} $sg_many})
+    ($sg_turn {* $sg_size {elem (0.03 -0.04 0.07 0.0 -0.05 0.02 -0.02 0.05) {mod $sg_one 8}}})
+    {if_else {<= $sg_seen 0}
+     {$sg_mesh set_showing FALSE}
+     {do
+      ($sg_tex {ghc_portrait $sg_dir {setup_panel games person $sg_one}})
+      {if {!= {$sg_mat get diffuse_tex} $sg_tex} {$sg_mat set diffuse_tex $sg_tex}}
+      {$sg_mat set alpha $sg_seen}
+      {$sg_mesh set_local_rot_mat $sg_size 0 $sg_turn {- 0 $sg_turn} 0 $sg_size 0 -1 0}
+      {$sg_mesh set_local_pos {+ $sg_x {elem (0 1 -1 1 -1 1 0 -1) {mod $sg_one 8}}} 0 {- $sg_z {* $sg_apart $sg_down}}}
+      {$sg_mesh set_showing TRUE}}}}}}}
+(amend multi_sel_character_panel
+ (char_navigator (everyone))
+ (sheets_new TRUE)
+ (finish_load {ghc_sheets_made $this 2 msc_icons.grp})
+ (poll
+  {foreach_int $player 0 2
+   {do
+    ($x {if_else {== $player 0} -78 -32})
+    ($frame {if_else {== $player 0} sc1_highlight.grp sc2_highlight.grp})
+    {$frame set_local_rot 0 0 0}
+    {$frame set_local_pos $x -1 14}
+    {ghc_sheets_go $this $player {setup_panel games person_at {{game get_player_config $player} get_character}} $x 14 37 1.12 1.6 1}}}
+  {set [sheets_new] FALSE}))
 
 ; --- Outfits, in career and multiplayer ---
-; A character's outfits from every game, those it may wear, in one list: four rows are seen at a time and it scrolls,
-; round past either end. GH2 has two buttons for its two; with two they stand where they did. A panel keeps how many
-; there are, the one picked, and the one in its top row. What is kept in memory of them is up to games.c.
+; A character's outfits from every game, those it may wear, in one list that goes round without end. The one picked is in
+; its top row, by the arrow, and the rest slide up or down into it; up to three are seen. Four buttons take turns at the
+; rows, so there is room for as many outfits as are added. What is kept in memory of them is up to games.c.
 ; (What a function is given is named after it: names are shared with whoever calls it.)
-{func ghc_row ($gr_panel $gr_k) {{$gr_panel loaded_dir} find {elem {$gr_panel get rows} $gr_k}}}
-{func ghc_rows_go
- ($gg_panel $gg_who $gg_at)
+{func ghc_row ($gr_panel $gr_k) {{$gr_panel loaded_dir} find {elem {$gr_panel get rows} {mod $gr_k 4}}}}
+{func ghc_rows_pick
+ ($gp_panel $gp_row)
+ {$gp_panel set wear_at {mod $gp_row {$gp_panel get wear_many}}}
+ {$gp_panel set_focus {ghc_row $gp_panel $gp_row}}}
+{func ghc_rows_open ($go_panel $go_set $go_at) {ghc_rows_pick $go_panel {setup_panel games row_open $go_set $go_at {$go_panel get wear_many}}}}
+{func ghc_rows_step ($gs_panel $gs_set $gs_way) {ghc_rows_pick $gs_panel {setup_panel games row_step $gs_set $gs_way}}}
+{func ghc_rows_go ; each picture: where the rows are by now
+ ($gg_panel $gg_set $gg_who $gg_x $gg_z $gg_apart $gg_fade)
  {do
-  ($gg_top {$gg_panel get wear_top})
-  {if {< $gg_at $gg_top} {set $gg_top $gg_at}}
-  {if {> $gg_at {+ $gg_top 3}} {set $gg_top {- $gg_at 3}}}
-  {$gg_panel set wear_top $gg_top}
-  {$gg_panel set wear_at $gg_at}
-  {foreach_int $gg_k 0 {min 4 {$gg_panel get wear_many}}
-   {{ghc_row $gg_panel $gg_k} set text_token {setup_panel games outfit_name {setup_panel games outfit $gg_who {+ $gg_top $gg_k}}}}}
-  {$gg_panel set_focus {ghc_row $gg_panel {- $gg_at $gg_top}}}}}
-{func ghc_rows_step
- ($gs_panel $gs_who $gs_way)
- {ghc_rows_go $gs_panel $gs_who {mod {+ {+ {$gs_panel get wear_at} {$gs_panel get wear_many}} $gs_way} {$gs_panel get wear_many}}}}
+  ($gg_at {setup_panel games row_at $gg_set})
+  ($gg_many {$gg_panel get wear_many})
+  ($gg_last {- {min 3 $gg_many} 1})
+  {foreach_int $gg_k 0 4
+   {do
+    ($gg_row {+ {int $gg_at} $gg_k})
+    ($gg_one {ghc_row $gg_panel $gg_row})
+    ($gg_down {- $gg_row $gg_at})
+    ($gg_seen {- 1 {* $gg_fade {max 0 {max {- 0 $gg_down} {- $gg_down $gg_last}}}}})
+    {if_else {<= $gg_seen 0}
+     {do {$gg_one set_showing FALSE} {$gg_one set_local_pos $gg_x 0 -2000}} ; GH2 shows its own two again
+     {do
+      {if {setup_panel games row_new $gg_set $gg_row}
+       {$gg_one set_text {setup_panel games outfit_name {setup_panel games outfit $gg_who {mod $gg_row $gg_many}}}}}
+      {setup_panel games row_faint $gg_set $gg_row $gg_one $gg_seen}
+      {$gg_one set_local_pos $gg_x 0 {- $gg_z {* $gg_apart $gg_down}}}
+      {$gg_one set_showing TRUE}}}}}}}
 {func ghc_way ($gy_button) {if_else {== $gy_button kPad_DDown} 1 {if_else {== $gy_button kPad_DUp} -1 0}}}
 ; A row more, made as the second button is, in the scene of the panel that asks for it.
 {func ghc_row_more
@@ -153,12 +577,37 @@
    {do {reset_hair $gc_new} {{$gc_new find main.drv} transfer {$gc_old find main.drv}}}
    {$gc_panel char_event $gc_place select}}}}
 (amend sel_character_panel
+ (sheets_new TRUE)
+ (finish_load {ghc_sheets_made $this 1 cs_icons.grp})
+ (poll
+  {scl_loading.lbl set_showing {! {char_single are_chars_loaded}}}
+  {ghc_sheets_go $this 0 {setup_panel games person_at [char_focus]} -51 4 56 1.8 2 1.2}
+  {char_highlight.mesh set_local_rot_mat 1.54 0 0 0 0 1.54 0 -1.2 0}
+  {char_highlight.mesh set_local_pos -50 -1 4}
+  {set [sheets_new] FALSE}
+  {if [skin_select] {$this rows_go}})
+ (rows_go {ghc_rows_go $this 0 [char_focus] 80 120 40 1.5})
+ (SCROLL_MSG
+  {do
+   ($new_scroll_pos {character.lst selected_pos})
+   {if
+    {&& {!= $new_scroll_pos [old_scroll_pos]} {character_provider is_active $new_scroll_pos}}
+    {synth play_sequence button_toggle}
+    {set [char_focus] {character_provider get_symbol $new_scroll_pos}}
+    {if_else
+     {== [char_focus] {game get_character}}
+     {set [char_outfit] {game get_character_outfit}}
+     {set [char_outfit] {character_provider get_outfit [char_focus] 0}}}
+    {if
+     [char_focus]
+     {sc_char_nm.lbl set_text [char_focus]}
+     {sc_char_blurb.lbl set_localized_text {localize {sprint [char_focus] "_blurb"}}}
+     {char_single show_char 0 [char_outfit]}
+     {char_single char_event 0 animate}
+     {$this set old_scroll_pos $new_scroll_pos}}}})
  (rows (outfit1.btn outfit2.btn outfit3.btn outfit4.btn))
  (wear_many 0)
  (wear_at 0)
- (wear_top 0)
- (row_first 120)
- (row_apart 40)
  (choose_skins
   {if {! {{$this loaded_dir} exists outfit3.btn}}
    {ghc_row_more outfit3.btn text_skin.grp 1}
@@ -169,31 +618,20 @@
   {text_skin.grp set_showing TRUE}
   {sel_skin.tnm animate (units kTaskUISeconds) (period 0.4) (range 0 10)}
   {set [wear_many] {setup_panel games outfits [char_focus]}}
-  {set [wear_top] 0}
-  {set [row_first] {if_else {> [wear_many] 3} 140 120}}
-  {set [row_apart] {if_else {> [wear_many] 3} 36 40}}
-  {foreach_int $k 0 4
-   {do
-    ($row {ghc_row $this $k})
-    {$row set_showing {< $k [wear_many]}}
-    {$row set_local_pos 80 0 {- [row_first] {* $k [row_apart]}}}
-    {if_else {< $k [wear_many]} {$this enable $row} {$this disable $row}}}}
-  {sc_char_outfit_blurb.lbl set_local_pos 90 0 {if_else {> [wear_many] 3} -98 {if_else {> [wear_many] 2} -90 -50}}}
-  {ghc_rows_go $this [char_focus] {setup_panel games outfit_at [char_outfit]}}
+  {foreach_int $k 0 4 {$this enable {ghc_row $this $k}}}
+  {cs_arrow.mesh set_local_pos 15 -20 120}
+  {sc_char_outfit_blurb.lbl set_local_pos 90 0 {if_else {> [wear_many] 2} -90 -50}}
+  {ghc_rows_open $this 0 {setup_panel games outfit_at [char_outfit]}}
+  {$this rows_go}
   {$this wear})
  (wear
   {do
    ($old {char_single get_char 0})
    {synth play_sequence button_toggle}
    {set [char_outfit] {setup_panel games outfit [char_focus] [wear_at]}}
-   {cs_arrow.mesh set_local_pos 15 -20 {- [row_first] {* {- [wear_at] [wear_top]} [row_apart]}}}
    {if {char_single show_char 0 [char_outfit]} {ghc_carry char_single 0 $old}}
    {sc_char_outfit_blurb.lbl set_localized_text {localize {sprint [char_focus] "_outfit_blurb"}}}})
  (FOCUS_MSG kDataUnhandled)
- ; A character with no picture on the wall has no frame round one.
- (poll
-  {scl_loading.lbl set_showing {! {char_single are_chars_loaded}}}
-  {char_highlight.mesh set_showing {{$this loaded_dir} exists {sprint "char_" [char_focus] ".mesh"}}})
  (show_person
   ($n)
   {character.lst set_selected $n}
@@ -204,19 +642,18 @@
   {sc_char_blurb.lbl set_localized_text {localize {sprint [char_focus] "_blurb"}}}
   {char_single show_char 0 [char_outfit]}
   {char_single char_event 0 animate}
-  {set [old_scroll_pos] $n}
-  {char_highlight.tnm set_frame $n})
+  {set [old_scroll_pos] $n})
  (BUTTON_DOWN_MSG
   {cond
    ({! {ghc_way $button}} kDataUnhandled)
    ([skin_select]
-    {if {&& {! {ui in_transition}} {> [wear_many] 1}} {ghc_rows_step $this [char_focus] {ghc_way $button}} {$this wear}}
+    {if {&& {! {ui in_transition}} {> [wear_many] 1}} {ghc_rows_step $this 0 {ghc_way $button}} {$this wear}}
     1)
    (TRUE
     {do
      ($past {setup_panel games outfit_past [char_focus] {ghc_way $button}})
      {if_else {&& {! {ui in_transition}} {>= $past 0}} {do {$this show_person $past} 1} kDataUnhandled}})}))
-; In multiplayer the list is in a box for each player, which grows by what the rows more take: its top goes up, its
+; In multiplayer the list is in a box for each player, which grows by what a third row takes: its top goes up, its
 ; bottom down, and black goes between them.
 {func ghc_box ($gb_player) {if_else {== $gb_player 0} multi_char_outfit0 multi_char_outfit1}}
 {func ghc_box_rows
@@ -236,19 +673,13 @@
    {outfit.grp insert (objects 0) $gx_fill}}
   {{$gx_panel loaded_dir} sync_objects}}
  {do
-  ($gx_many {$gx_panel get wear_many})
-  ($gx_more {if_else {> $gx_many 3} 54 {if_else {> $gx_many 2} 27 0}})
+  ($gx_more {if_else {> {$gx_panel get wear_many} 2} 27 0})
   {{outfit1.btn get trans_parent} set_local_pos {if_else {== {$gx_panel get player_num} 0} -165 165} 0 {+ -105 $gx_more}}
   {selectionbox_bottom.mesh set_local_pos 0 0 {- -56 $gx_more}}
   {ghc_fill.mesh set_showing {> $gx_more 0}}
   {if {> $gx_more 0}
    {ghc_fill.mesh set_local_pos 0 0 {/ {- -56 $gx_more} 2.0}}
-   {ghc_fill.mesh set_local_scale 1 1 {/ {- $gx_more 12} 80.0}}}
-  {foreach_int $gx_k 0 4
-   {do
-    ($gx_row {ghc_row $gx_panel $gx_k})
-    {$gx_row set_showing {< $gx_k $gx_many}}
-    {$gx_row set_local_pos 0 0 {- -20 {* 27 $gx_k}}}}}}}
+   {ghc_fill.mesh set_local_scale 1 1 {/ {- $gx_more 12} 80.0}}}}}
 {func ghc_box_wear
  ($gw_panel)
  {do
@@ -260,30 +691,30 @@
   {if {char_multi show_char $gw_player $gw_outfit} {ghc_carry char_multi $gw_player $gw_old}}}}
 {func ghc_box_strum
  ($gt_panel $gt_way)
- {ghc_rows_step $gt_panel {{game get_player_config {$gt_panel get player_num}} get_character} $gt_way}
+ {ghc_rows_step $gt_panel {$gt_panel get player_num} $gt_way}
  {ghc_box_wear $gt_panel}
  1}
 {func ghc_box_open
- ($go_panel $go_config)
+ ($gb_panel $gb_config)
  {do
-  ($go_who {$go_config get_character})
-  ($go_outfit {$go_config get_character_outfit})
-  {$go_panel set_active TRUE}
-  {$go_panel set wear_many {setup_panel games outfits $go_who}}
-  {$go_panel set wear_top 0}
-  {if_else {> {$go_panel get wear_many} 1}
+  ($gb_who {$gb_config get_character})
+  ($gb_outfit {$gb_config get_character_outfit})
+  {$gb_panel set_active TRUE}
+  {$gb_panel set wear_many {setup_panel games outfits $gb_who}}
+  {if_else {> {$gb_panel get wear_many} 1}
    {do
-    {$go_panel lay_rows}
-    {{$go_panel find outfit.grp} set_showing TRUE}
-    {ghc_rows_go $go_panel $go_who {setup_panel games outfit_at $go_outfit}}
-    {ghc_box_wear $go_panel}}
+    {$gb_panel lay_rows}
+    {{$gb_panel find outfit.grp} set_showing TRUE}
+    {ghc_rows_open $gb_panel {$gb_panel get player_num} {setup_panel games outfit_at $gb_outfit}}
+    {$gb_panel rows_go}
+    {ghc_box_wear $gb_panel}}
    {do
-    {{$go_panel find outfit.grp} set_showing FALSE}
-    {$go_panel force_select outfit1.btn}}}}}
+    {{$gb_panel find outfit.grp} set_showing FALSE}
+    {$gb_panel force_select outfit1.btn}}}}}
 {func ghc_box_shut ; back to the characters, each in its first outfit
  ($gd_panel $gd_config)
- {$gd_panel set wear_top 0}
  {$gd_panel set wear_at 0}
+ {$gd_panel set wear_many 0}
  {{$gd_panel find outfit.grp} set_showing TRUE}
  {$gd_panel set_focus {$gd_panel find outfit1.btn}}
  {ghc_box_wear $gd_panel}
@@ -293,7 +724,8 @@
  (rows (outfit1.btn outfit2.btn ghc_p1_outfit3.btn ghc_p1_outfit4.btn))
  (wear_many 0)
  (wear_at 0)
- (wear_top 0)
+ (poll {if {> [wear_many] 1} {$this rows_go}})
+ (rows_go {ghc_rows_go $this [player_num] {{game get_player_config [player_num]} get_character} 0 -20 27 3})
  (lay_rows {ghc_box_rows $this ghc_p1_outfit3.btn ghc_p1_outfit4.btn})
  (FOCUS_MSG kDataUnhandled)
  (BUTTON_DOWN_MSG
@@ -304,7 +736,8 @@
  (rows (outfit1.btn outfit2.btn ghc_p2_outfit3.btn ghc_p2_outfit4.btn))
  (wear_many 0)
  (wear_at 0)
- (wear_top 0)
+ (poll {if {> [wear_many] 1} {$this rows_go}})
+ (rows_go {ghc_rows_go $this [player_num] {{game get_player_config [player_num]} get_character} 0 -20 27 3})
  (lay_rows {ghc_box_rows $this ghc_p2_outfit3.btn ghc_p2_outfit4.btn})
  (FOCUS_MSG kDataUnhandled)
  (BUTTON_DOWN_MSG

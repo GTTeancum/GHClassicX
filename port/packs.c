@@ -446,6 +446,8 @@ static const char* pack_files(const struct Pack* p, int which) {
     if (people) for EACH(person, people) {
         const struct Json* const outfits = get(p, person, "outfits");
         if (!length(p, outfits)) return "a character has no outfits";
+        const char* const portrait = text(p, person, "portrait", ""); // the card in the menus' column: 64 by 128, 16 inks
+        if (*portrait && !hold(which, portrait, "ui/image/og/gen/char_%s_gw.bmp_ps2", own(p, text(p, person, "id", "")))) return "a character's portrait is not there";
         for EACH(outfit, outfits) {
             if (!word_ok(text(p, outfit, "id", ""))) return "an outfit has an id that cannot be used";
             const char *const at = text(p, outfit, "files", ""), *const id = own(p, text(p, outfit, "id", ""));
@@ -692,12 +694,17 @@ static void is_said(const char* token, const char* more, const char* words) {
     snprintf(name, sizeof name, "%s%s", token, more);
     begin(); sym(name); str(words); finish();
 }
+static void headed(const char* set, const char* words) { // in the list of songs, as GH2 heads a tier
+    char token[96];
+    snprintf(token, sizeof token, "song_header_%s", set);
+    is_said(token, "", words);
+}
 static void words_added(void) {
     for ALL_PACKS {
         const struct Json* const lists = get(p, p->tree, "setlists");
-        if (!length(p, lists)) is_said(own(p, "set"), "", text(p, p->tree, "name", p->id));
+        if (!length(p, lists)) headed(own(p, "set"), text(p, p->tree, "name", p->id));
         EVERY(line, get(p, p->tree, "text")) if (line->kind == TEXT_ && line->key && !strncmp(line->key, p->id, strlen(p->id))) is_said(line->key, "", line->text); // its own words only
-        EVERY(set, lists) is_said(own(p, text(p, set, "id", "set")), "", text(p, set, "name", p->id));
+        EVERY(set, lists) headed(own(p, text(p, set, "id", "set")), text(p, set, "name", p->id));
         EVERY(guitar, get(p, p->tree, "guitars")) {
             const char *const id = own(p, text(p, guitar, "id", "")), *const about = text(p, guitar, "description", "");
             if (!*adds_to(p, guitar)) { is_said(id, "", text(p, guitar, "name", id)); is_said(id, "_desc", about); is_said(id, "_shop_desc", about); }

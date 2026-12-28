@@ -42,6 +42,18 @@ int load_checked(const char* name, void* to, u32 size) {
     }
     return wrong;
 }
+u8* load_whole(const char* name, u32* size) { // the same for one that says itself how long it is
+    for (int older = 0; older < 2; ++older) {
+        struct Head h;
+        if (machine_saved(name, older, &h, sizeof h, 0, 0) != sizeof h || h.magic != MAGIC || h.version != VERSION || !h.size || h.size > 4 << 20) continue;
+        u8* const all = malloc(h.size);
+        if (!all) return 0;
+        if (machine_saved(name, older, &h, sizeof h, all, h.size) == (int)(sizeof h + h.size) && h.sum == sum_of(all, h.size)) { *size = h.size; return all; }
+        say("saves: %s is damaged\n", name);
+        free(all);
+    }
+    return 0;
+}
 int save_checked(const char* name, const void* from, u32 size) {
     const struct Head h = {MAGIC, VERSION, size, sum_of(from, size)};
     return machine_save(name, &h, sizeof h, from, size);
@@ -56,14 +68,15 @@ void n_SaveData1__Fv(void) {
     const u32 from = U32(SAVE_BUFFER);
     struct Head h;
     if (!from || U32(from) != U32(SAVE_VERSION)) { GIVE(FINE); return; } // with everything unlocked by a cheat it saves nothing
-    const int there = machine_saved(game_save(), 0, &h, sizeof h, 0, 0) != -1;
+    const int there = machine_saved("save", 0, &h, sizeof h, 0, 0) != -1;
     if (there && !U32(SAVE_REPLACE)) { GIVE(THERE_IS_ONE); return; }
-    const int ok = save_checked(game_save(), AT(from), SAVE_SIZE);
+    const int ok = save_checked("save", AT(from), SAVE_SIZE);
     say("saves: the game %s\n", ok ? "is saved" : "could NOT be saved");
+    if (ok) careers_save();
     GIVE(ok ? FINE : FAILED);
 }
 void n_LoadData1__Fv(void) {
-    const int wrong = load_checked(game_save(), AT(U32(SAVE_BUFFER)), SAVE_SIZE);
+    const int wrong = load_checked("save", AT(U32(SAVE_BUFFER)), SAVE_SIZE);
     say("saves: %s\n", !wrong ? "the game is loaded" : wrong == DAMAGED ? "the save is damaged" : "no save yet");
     GIVE(wrong);
 }
@@ -366,7 +379,6 @@ void n_GotoScreen__9UIManagerP8UIScreenbT2(void) { // this, screen, ...
 }
 
 // --- What GH2 says about its memory card, said about the Xbox's hard drive ---
-#ifndef PS2_HOST
 static const char* const words[][2] = {
     {"mc_title_error", "save error"},
     {"bootup_caution_ps2", "Caution! Guitar Hero II uses an Autosave feature. Continue without saving?"},
@@ -396,33 +408,14 @@ static const char* const words[][2] = {
     {"save_error_ps2", "SAVE ERROR: Data was not saved successfully to the Xbox hard disk. Retry or Continue without saving?"},
     {"save_saving_ps2", "Saving Guitar Hero II data to the Xbox hard disk. Please don't turn off your Xbox console."},
 };
-// The words, with the name of the game that is played. They are kept, as the game's own are.
-static const char* spoken(unsigned i) {
-    static char* said[sizeof words / sizeof *words];
-    static const char named[] = "Guitar Hero II";
-    const char* const title = game_title();
-    if (!said[i]) {
-        const unsigned room = (unsigned)strlen(words[i][1]) + 2 * (unsigned)strlen(title) + 1;
-        char* to = said[i] = malloc(room);
-        if (!to) return words[i][1];
-        for (const char* from = words[i][1]; *from;) {
-            const int name = !strncmp(from, named, sizeof named - 1) && to + strlen(title) < said[i] + room - strlen(from);
-            if (name) { memcpy(to, title, strlen(title)); to += strlen(title); from += sizeof named - 1; }
-            else *to++ = *from++;
-        }
-        *to = 0;
-    }
-    return said[i];
-}
-#endif
 void n_Localize__C6LocaleG6Symbolb(void) { // this, word
-#ifndef PS2_HOST // where the program's own text has an address the game can read
     const char* word = A1 ? (const char*)AT(A1) : "";
     if (!strcmp(word, "ghc_more_songs")) { GIVE((u32)games_set()); return; } // games.dta
     const u32 n = (u32)strlen(word);
     if ((n > 4 && !strcmp(word + n - 4, "_ps2")) || !strncmp(word, "mc_title", 8) || !strncmp(word, "ghc_", 4))
         for (unsigned i = 0; i < sizeof words / sizeof *words; ++i)
-            if (!strcmp(words[i][0], word)) { GIVE((u32)spoken(i)); return; }
-#endif
+            if (!strcmp(words[i][0], word)) { GIVE((u32)words[i][1]); return; }
+    const char* const own = career_word(word);
+    if (own) { GIVE((u32)own); return; }
     o_Localize__C6LocaleG6Symbolb();
 }
