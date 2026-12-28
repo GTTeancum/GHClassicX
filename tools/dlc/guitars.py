@@ -21,7 +21,8 @@ def listed():
        ('teleh','guitar','Fender Telecaster HH','The old slab with a pair of humbuckers: less twang, more teeth.',[('teleh_'+k,v[0],('hhtele',k)) for k,v in hhtele.COLOURS.items()]),
        ('srv','guitar',"SRV's Stratocaster",'Played until the paint gave up, then played some more.',[('srv_worn','Worn Sunburst',('strats2','srv_sss'))]),
        ('frank','guitar','Frankenstrat','Built from spare parts, bicycle paint and tape. It changed everything.',[('frank_red','Red, White and Black',('frank','frank'))]),
-       ('dean','guitar','Dean From Hell','Lightning on a Dean ML, won, sold, given back and never put down again.',[('dean_bolt','Lightning',('dean','dean'))])]
+       ('dean','guitar','Dean From Hell','Lightning on a Dean ML, won, sold, given back and never put down again.',[('dean_bolt','Lightning',('dean','dean'))]),
+       ('stanley','guitar',"Paul Stanley's Iceman",'One hooked horn, all the attitude. You wanted the best.',[('stanley_black','Black, White Binding',('ps10','black')),('stanley_studs','Studded',('ps10','studs'))])]
     about={'falcon':'Big, bright and dressed for the occasion.','5120':'A hollow body with twang to spare.','jaguar01':'Short scale, chrome everywhere, made for the surf.','kingv03':'All points. Handle with care.',
      'precision01':'The bass on more records than any other.','precision02':'Block markers and a matching head, loud as it looks.','precision04':'Where the electric bass began.','precision05':'The workhorse, ready for the road.',
      'jazz01':'Slim neck, two pickups, all growl.','jazz02':'Bright, tight and made to be slapped.','jazz03':'Two octaves of neck and the wood to match.','mustang01':'Small bass, big punch.','jaguarbass':'More switches than you will ever need.',
@@ -60,6 +61,7 @@ def made(how):
             import customs; m,f,a,b,_=F.FINISHES[what]; q=customs.model(m); pic=F.painted(m,f,a,b); s=own_strings(m)
         elif kind=='rb2':
             import rbany; q=rbany.main(what); pic=rbany.finish(what,how[2]); s=own_strings(what)
+        elif kind=='ps10': import ps10; q=ps10.model(what); pic=ps10.paint(what); s=drawn_strings(ps10.strings())
         elif kind=='dean': import dean; q=dean.model(); pic=dean.paint(); s=drawn_strings(dean.strings())
         else:
             mod=__import__(kind); q,pic=mod.paint(what); s=own_strings('telecaster04' if kind=='hhtele' else 'stratocaster02' if what.endswith('hss') else 'stratocaster01')
