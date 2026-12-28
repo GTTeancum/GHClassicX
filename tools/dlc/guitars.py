@@ -9,9 +9,17 @@ SCALE=1.12
 # Where GH2 has the nut of its guitars and its basses, from the player's own place for them: out from the body, across the neck, along it.
 NUT={'guitar':(2.9,.25,30.8),'bass':(2.6,.25,35.0)}
 STRAT=['strat_red','strat_blue','strat_black','strat_burst','strat_ash']; TELE=['tele_butter','tele_red','tele_green','tele_burst','tele_ash']
+ADDS_TO=('explorer','lespaul') # GH2's own guitars: these finishes go into them, and one with a name of GH2's takes that one's place
+REPLACES=('exp_ebony','exp_nat','exp_sun','exp_white','exp_swirl')
+def of_gh2(j): # a pack's list of guitars, told so
+    for g in j:
+        if g['id'] in ADDS_TO: g['adds_to']=g['id']
+        for f in g['finishes']:
+            if f['id'] in REPLACES: f['replaces']=f['id']
+    return j
 def listed():
     """id, type, name, about, [(finish's id, name, how it is made)]"""
-    import rbany,hhtele,lp3,ml79
+    import rbany,hhtele,lp3,ml79,explorer,rick330
     old=lambda ks:[(k,F.FINISHES[k][4],('old',k)) for k in ks]
     o=[('strat','guitar','Fender Stratocaster','Contoured body, three pickups and a sound that has been on records since 1954.',
         old(STRAT)+[('strat_metal','Metallic Blue',('customs','blue_sss')),('strat_cherry','Cherry Sunburst',('strats2','cherry_sss')),('strat_rallye','Rallye Orange',('strats2','rallye_sss'))]),
@@ -27,7 +35,10 @@ def listed():
        ('redspecial','guitar',"Brian May's Red Special",'Built by a teenager and his dad from an old fireplace. Then it played stadiums.',[('redspecial_red','Mahogany Red',('redspecial','red'))]),
        ('lpcoil','guitar','Gibson Les Paul Triple Shot','Why stop at two humbuckers? Three of them, coils bare.',[('lp'+k,v[0],('lp3',k)) for k,v in lp3.FINISH.items() if k.startswith('coil')]),
        ('lpcap','guitar','Gibson Les Paul Triple Crown','Three humbuckers under polished metal, some chrome, some gold.',[('lp'+k,v[0],('lp3',k)) for k,v in lp3.FINISH.items() if k.startswith('cap')]),
-       ('ml','guitar','Dean ML','Three points, a winged V and room for your elbow.',[('ml_'+k,v[0],('ml79',k)) for k,v in ml79.FINISH.items()])]
+       ('ml','guitar','Dean ML','Three points, a winged V and room for your elbow.',[('ml_'+k,v[0],('ml79',k)) for k,v in ml79.FINISH.items()]),
+       ('explorer','guitar','Gibson Explorer','',[(k,v[0],('explorer',k)) for k,v in explorer.FINISH.items()]),
+       ('rick330','guitar','Rickenbacker 330/12','Twelve strings, one very recognisable jangle.',[('rick_'+k,v[0],('rick330',k)) for k,v in rick330.FINISH.items()]),
+       ('lespaul','guitar','Les Paul','',[('lp_woden',lp3.FINISH['two_woden'][0],('lp3','two_woden'))])]
     about={'falcon':'Big, bright and dressed for the occasion.','5120':'A hollow body with twang to spare.','jaguar01':'Short scale, chrome everywhere, made for the surf.','kingv03':'All points. Handle with care.',
      'precision01':'The bass on more records than any other.','precision02':'Block markers and a matching head, loud as it looks.','precision04':'Where the electric bass began.','precision05':'The workhorse, ready for the road.',
      'jazz01':'Slim neck, two pickups, all growl.','jazz02':'Bright, tight and made to be slapped.','jazz03':'Two octaves of neck and the wood to match.','mustang01':'Small bass, big punch.','jaguarbass':'More switches than you will ever need.',
@@ -53,9 +64,9 @@ def own_strings(m):
     v,inv=np.unique(key,axis=0,return_inverse=True); return v[:,:3],v[:,3:6],v[:,6:],inv.reshape(-1,3)
 def drawn_strings(lines): # strings given as lines: a flat strip each
     P=[];U=[];T=[]
-    for a,b,w in lines:
-        a,b=np.array(a,'f4'),np.array(b,'f4'); d=b-a; s=np.cross(d,(0,1,0)); s*=.115/np.linalg.norm(s); k=len(P)
-        P+=[a-s,a+s,b+s,b-s]; U+=[(0,.135),(0,.33),(np.linalg.norm(d)/4,.33),(np.linalg.norm(d)/4,.135)]
+    for a,b,w,*pair in lines: # a pair is one strip with two strings of the picture: twelve strips of their own run together on a TV
+        a,b=np.array(a,'f4'),np.array(b,'f4'); d=b-a; s=np.cross(d,(0,1,0)); s*=(.13 if pair else .115)/np.linalg.norm(s); k=len(P)
+        P+=[a-s,a+s,b+s,b-s]; v0,v1=(0,.29) if pair else (.135,.33); U+=[(0,v0),(0,v1),(np.linalg.norm(d)/4,v1),(np.linalg.norm(d)/4,v0)]
         T+=[(k,k+1,k+2),(k,k+2,k+3)] if np.cross(P[k+1]-P[k],P[k+2]-P[k])[1]>0 else [(k,k+2,k+1),(k,k+3,k+2)]
     P=np.array(P,'f4'); return P,np.tile([0.,1,0],(len(P),1)),np.array(U),np.array(T)
 def made(how):
@@ -68,6 +79,7 @@ def made(how):
             import rbany; q=rbany.main(what); pic=rbany.finish(what,how[2]); s=own_strings(what)
         elif kind=='ps10': import ps10; q=ps10.model(what); pic=ps10.paint(what); s=drawn_strings(ps10.strings())
         elif kind in('carrstar','redspecial'): mod=__import__(kind); q=mod.model(); pic=mod.paint(); s=drawn_strings(mod.strings())
+        elif kind in('explorer','rick330'): import importlib; mod=importlib.import_module(kind); q=mod.model(what); pic=mod.paint(what); s=drawn_strings(mod.strings())
         elif kind=='ml79': import ml79; q=ml79.model(what); pic=ml79.paint(what); s=drawn_strings(ml79.strings())
         elif kind=='lp3': import lp3; q=lp3.model(what); pic=lp3.paint(what); s=drawn_strings(lp3.strings())
         elif kind=='dean': import dean; q=dean.model(); pic=dean.paint(); s=drawn_strings(dean.strings())

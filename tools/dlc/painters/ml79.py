@@ -1,6 +1,6 @@
 """A stock Dean ML: Dimebag's plan with the factory's parts on it (two half cream pickups, a fixed bridge, the strings through a V of metal) and its factory paints.
 python ml79.py counts it"""
-from shapes import *; from dean import BODY,HEAD,HTOP,POSTS as P6; from scipy.ndimage import distance_transform_edt
+from shapes import *; import logos; from dean import BODY,HEAD,HTOP,POSTS as P6; from scipy.ndimage import distance_transform_edt
 # name, about, colours from the middle out, how strong the flame, sides and back, what the metal is, knobs, the edge's line
 FINISH={'black':('Classic Black','Black, cream edge, gold knobs. The one on the poster.',[(13,13,15)]*4,0,(12,12,14),'chrome','gold',(232,220,180)),
  'brazil':('Trans Brazilia','Flamed maple, honey to coffee to black.',[(226,122,38),(212,100,28),(120,44,14),(24,11,9)],.55,(56,22,14),'chrome','gold',(232,220,180)),
@@ -12,10 +12,11 @@ NUT,END,SADDLE=268,747,922; SCALE=SADDLE-NUT; POSTS=[P6[2],P6[1],P6[0],P6[3],P6[
 NECKPU,BRIDGEPU=(381,749,475,796),(381,846,475,893); VEE=[(428,944),(444,962),(502,1034),(428,989),(354,1034),(412,962)]; HOLES=[(428+(i/5-.5)*46,962+abs(i-2.5)*4.6) for i in range(6)]
 KNOBS=[(491,970),(514,1010),(536,1050)]; SWITCH=(548,735); JACK=(577,1172)
 FR,BK,HF,HB,VF=fit(BODY,FRONT),fit(BODY,REAR),fit(HEAD,FACE1),fit(HEAD,FACE2),fit(VEE,BR)
+WINGS=logos.Wings([(1,1,75,193),(69,341,209,424)])
 def model(what='black'):
     M=Mesh(); C={}; mark=lambda n:C.__setitem__(n,len(M.f)-sum(C.values()))
     slab(M,BODY,lambda y:0,lambda y:-1.62,FR,BK,.10,[(0,CREAM),(.22,SIDE)]); mark('body'); slab(M,HEAD,HTOP,lambda y:HTOP(y)-.5,HF,HB,.05,[(0,BLACK)]); mark('headstock'); neck(M,22.3,28.8,NUT,END); mark('neck')
-    box(M,428-22.5,NUT-6,428+22.5,NUT+1.5,.3,.70,EXTRA,taper=.03); [tuner(M,p,b,HTOP(p[1]),PEARL,.95) for p,b in zip(POSTS,BUTTONS)]; mark('nut and tuners')
+    box(M,428-22.5,NUT-6,428+22.5,NUT+1.5,.3,.70,EXTRA,taper=.03); [tuner(M,p,b,HTOP(p[1]),PEARL,.95) for p,b in zip(POSTS,BUTTONS)]; WINGS.lay(M,rng(HEAD,1.2),lambda y:HTOP(y)+.03); mark('nut, tuners and name')
     box(M,*NECKPU,-.02,.40,PU,taper=.03,side=DARK); x0,y0,x1,y1=BRIDGEPU; box(M,x0,y0,x1,y1,-.02,.42,(PU[0],PU[3],PU[2],PU[1]),taper=.03,side=DARK); mark('pickups')
     box(M,384,SADDLE-9,472,SADDLE+9,.14,.62,TP,taper=.05,side=MET); [drum(M,x,SADDLE,.2,-.02,.3,6,MET,MET,1) for x in(388,468)]; plate(M,VEE,-.02,.10,VF); mark('bridge and V')
     for x,y in KNOBS: drum(M,x,y,.52,-.02,.46,10,KN,KS,.88)
@@ -39,11 +40,9 @@ def paint(what='black',size=512):
     b=one*c(*back)+sheen*(.8 if what!='white' else 0); b=b*(1+.05*n2[...,None]*(flame>0)); b=mix(b,c(*steel)*.95,dots(HOLES,4.4)); b=mix(b,c(14,14,15),dots(HOLES,2.0)); cav=[[(478,932),(512,925),(566,1060),(556,1086),(530,1080)],[(536,742),(560,712),(578,712),(570,745),(546,768)]]
     for P in cav: b=mix(b,c(60,60,64),poly(rng(P,-1.3))); b=mix(b,c(20,20,22),poly(P)); b=mix(b,c(150,150,154),dots(rng(P,5.5),1.8))
     # headstock: black, the winged name in the V's foot
-    h=one*c(11,11,13)+sheen*.4; w=[(388,104),(389,116),(393,113),(392,125),(397,122),(397,133),(402,130),(403,141),(407,138),(409,148),(413,146),(417,149),(421,141),(413,133),(404,122),(396,111)]; w=[(x,y+4) for x,y in w]
-    ink=c(226,227,224); h=mix(h,ink,np.maximum(poly(w,.15),poly([(856-x,y) for x,y in w],.15))); h=mix(h,c(11,11,13),layer(lambda d_,p:[d_.line(p([(x if s else 856-x,y),(x2 if s else 856-x2,y2)]),fill=255,width=2) for s in(0,1) for x,y,x2,y2 in((391,118,403,126),(396,127,409,135),(402,135,414,142))],.1)*.8)
-    h=mix(h,ink,words('DEAN','C:/Windows/Fonts/timesbd.ttf',160,(412,151,444,162),0)); bell=[(418,252),(418,232),(422,212),(428,202),(434,212),(438,232),(438,252)]; h=mix(h,c(96,96,100),poly(rng(bell,-1.0),.2)); h=mix(h,c(17,17,19),poly(bell,.2)); h=mix(h,c(150,150,154),dots([(428,214),(428,246)],1.5))
+    h=one*c(11,11,13)+sheen*.4; bell=[(418,252),(418,232),(422,212),(428,202),(434,212),(438,232),(438,252)]; h=mix(h,c(96,96,100),poly(rng(bell,-1.0),.2)); h=mix(h,c(17,17,19),poly(bell,.2)); h=mix(h,c(150,150,154),dots([(428,214),(428,246)],1.5))
     hb=one*c(*(back if what!='white' else (12,12,14)))+sheen*.4; [hb:=mix(hb,c(*steel)*v,dots(POSTS,r)) for r,v in((9.5,.6),(8,1),(3,.55))]
-    s=Sheet(); s.put(f,FR,FRONT); s.put(b,BK,REAR); s.put(h,HF,FACE1); s.put(hb,HB,FACE2)
+    s=Sheet(); s.put(f,FR,FRONT); s.put(b,BK,REAR); s.put(h,HF,FACE1); s.put(hb,HB,FACE2); WINGS.paint(s,(229,230,224),(12,12,14))
     def inlay(d_,fr,w,h_,im):
         for n in(3,5,7,9,12,15,17,19,21): [d_.ellipse(((fr[n]+fr[n-1])/2-r_,h_*y-r_,(fr[n]+fr[n-1])/2+r_,h_*y+r_),fill=(226,226,218)) for r_ in(17 if n<15 else 14,) for y in((.27,.73) if n==12 else (.5,))]
     s.part(BOARD,board(SCALE,END-NUT,22,inlay,wood=(58,33,28),edge=(232,224,196))); s.round(back if what!='white' else (228,227,220),30 if what!='white' else 12)

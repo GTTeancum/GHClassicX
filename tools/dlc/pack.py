@@ -3,7 +3,7 @@ import os,sys;HERE=os.path.dirname(os.path.abspath(__file__)).replace("\\","/")+
 import json,os,sys,zipfile
 S=WORK
 sys.path.insert(0,HERE)
-from guitars import listed
+from guitars import listed,of_gh2
 P=S+'pack/'; ID='testpack'
 sections=[l.rstrip('\n').split('\t') for l in open(P+'songs/godofwine/sections.txt')]
 pretty=lambda s:' '.join(w[:1].upper()+w[1:] if not w[:1].isdigit() else w.upper() for w in s.replace('prechorus','pre-chorus').replace('preverse','pre-verse').split('_'))
@@ -15,7 +15,7 @@ j={'format':1,'id':ID,'name':'DLC Test Pack','version':'1.0',
    'preview':[145000,175000],'anim_tempo':'medium','quickplay':{'outfit':'midori1','guitar':'strat','venue':'small2'},
    'band':{'bass':'metal_bass','drums':'metal_drummer','singer':'metal_singer'}}],
  'setlists':[{'id':'set','name':'DLC Test Pack','songs':['godofwine']}],
- 'guitars':[{'id':k,'type':t,'name':n,'description':d,'finishes':finishes(fs)} for k,t,n,d,fs in listed()],
+ 'guitars':of_gh2([{'id':k,'type':t,'name':n,'description':d,'finishes':finishes(fs)} for k,t,n,d,fs in listed()]),
  'text':dict((k,pretty(v)) for k,v in sections)}
 if os.path.isdir(P+'characters/midori1'):
     j['characters']=[{'id':'midori','name':'Midori','show_as':'character','description':'Straight from Tokyo, louder than she looks.',

@@ -666,17 +666,19 @@ static void songs_added(void) {
         finish();
     }
 }
+static const char* adds_to(const struct Pack* p, const struct Json* guitar) { return text(p, guitar, "adds_to", ""); } // a guitar of GH2's that gets its finishes
+static void finishes_added(const struct Pack* p, const struct Json* guitar) { // one in place of GH2's has that one's name
+    EVERY(one, get(p, guitar, "finishes")) {
+        const char* const id = own(p, text(p, one, "id", ""));
+        begin(); sym(text(p, one, "replaces", id)); pair("outfit", id); pair("mat", text(p, one, "material", "guitar.mat")); finish();
+    }
+}
 static void guitars_added(void) {
-    for ALL_PACKS EVERY(guitar, get(p, p->tree, "guitars")) {
+    for ALL_PACKS EVERY(guitar, get(p, p->tree, "guitars")) if (!*adds_to(p, guitar)) {
         begin();
         sym(own(p, text(p, guitar, "id", "")));
         pair("type", !strcmp(text(p, guitar, "type", "guitar"), "bass") ? "bass" : "guitar");
-        begin(); sym("skins"); 
-        EVERY(finish_, get(p, guitar, "finishes")) {
-            const char* const id = own(p, text(p, finish_, "id", ""));
-            begin(); sym(id); pair("outfit", id); pair("mat", text(p, finish_, "material", "guitar.mat")); finish();
-        }
-        finish();
+        begin(); sym("skins"); finishes_added(p, guitar); finish();
         finish();
     }
 }
@@ -698,10 +700,8 @@ static void words_added(void) {
         EVERY(set, lists) is_said(own(p, text(p, set, "id", "set")), "", text(p, set, "name", p->id));
         EVERY(guitar, get(p, p->tree, "guitars")) {
             const char *const id = own(p, text(p, guitar, "id", "")), *const about = text(p, guitar, "description", "");
-            is_said(id, "", text(p, guitar, "name", id));
-            is_said(id, "_desc", about);
-            is_said(id, "_shop_desc", about);
-            EVERY(one, get(p, guitar, "finishes")) {
+            if (!*adds_to(p, guitar)) { is_said(id, "", text(p, guitar, "name", id)); is_said(id, "_desc", about); is_said(id, "_shop_desc", about); }
+            EVERY(one, get(p, guitar, "finishes")) if (!*text(p, one, "replaces", "")) {
                 const char* const skin = own(p, text(p, one, "id", ""));
                 is_said(skin, "", text(p, one, "name", skin));
                 is_said(skin, "_desc", text(p, one, "description", about));
@@ -764,7 +764,10 @@ static void parsers_added(void) {
     finish(); finish(); finish(); finish();
 }
 
-enum { PEOPLE = 3, MENUS, WORDS, SCENES };
+static const struct Json* finished; // the guitar of joining_pack whose finishes go into one of GH2's
+static void finishes_joined(void) { finishes_added(joining_pack, finished); }
+
+enum { GUITARS = 1, PEOPLE = 3, MENUS, WORDS, SCENES };
 static struct { const char *name, *in[3]; void (*add)(void), (*also)(void); const char* also_in[3]; u8* bytes; u32 size; } list[] = {
     {"config/gen/songs.dtb", {0}, songs_added},
     {"config/gen/guitars.dtb", {0}, guitars_added},
@@ -789,6 +792,18 @@ static void ciphered(u8* b, u32 n, u32 seed) { // PS2's, its own inverse
         j = j + 1 < 0xf9 ? j + 1 : 0;
     }
 }
+static u32 left_out(u32 of, u32 end, const char* key) { // the file's end, once that one is taken from the array
+    u32 n = le16(made.p + of), at = of + 6, next;
+    for (; n--; at = next) {
+        if (!(next = skip(at, end, 0))) break;
+        if (get32(at) != ARRAY || !le16(made.p + at + 4) || get32(at + 10) != SYMBOL || !spelt(at + 10, key)) continue;
+        memmove(made.p + at, made.p + next, end - next);
+        const u32 left = le16(made.p + of) - 1u;
+        made.p[of] = (u8)left; made.p[of + 1] = (u8)(left >> 8);
+        return end - (next - at);
+    }
+    return end;
+}
 static u32 joined(u32 end, const char* const* in_, int l, void (*add)(void)) {
     u32 of = 1;
     for (int i = 0; i < 3 && in_[i]; ++i) if (!(of = in_array(of, end, in_[i]))) { say("packs: %s has no %s\n", list[l].name, in_[i]); return end; }
@@ -809,6 +824,16 @@ static int make(int l, int (*read)(const char* name, u32 at, void* to, u32 size)
         ciphered(made.p, size - 4, seed);
         u32 end = made.p[0] == 1 ? joined(size - 4, list[l].in, l, list[l].add) : 0;
         if (end && list[l].also) end = joined(end, list[l].also_in, l, list[l].also);
+        if (l == GUITARS) for ALL_PACKS EVERY(guitar, get(p, p->tree, "guitars")) if (end && *adds_to(p, guitar)) { // more for a guitar there is
+            const char* const in_[3] = {adds_to(p, guitar), "skins"};
+            joining_pack = p;
+            finished = guitar;
+            EVERY(one, get(p, guitar, "finishes")) {
+                u32 of = *text(p, one, "replaces", "") ? in_array(1, end, in_[0]) : 0;
+                if (of && (of = in_array(of, end, "skins"))) end = left_out(of, end, text(p, one, "replaces", ""));
+            }
+            end = joined(end, in_, l, finishes_joined);
+        }
         if (l == PEOPLE) for ALL_PACKS EVERY(person, get(p, p->tree, "characters")) if (end && joins(p, person)) { // more for a character there is
             joining_pack = p;
             joining = person;

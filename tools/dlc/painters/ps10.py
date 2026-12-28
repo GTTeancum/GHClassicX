@@ -34,6 +34,7 @@ def plate(M,P,lo,hi,g): # thin metal lying on a face
     for q in t: M.tri(*(a[i] for i in q))
     u=(MET[0]+15,MET[1]+20); r=[[M.v((X(x),f(y),Z(y)),(-o[k][0],.4,-o[k][1]),u) for k,(x,y) in enumerate(P)] for f in(h,l)]
     for k in range(N): j=(k+1)%N; M.quad(r[0][k],r[0][j],r[1][j],r[1][k])
+def names(): import logos; return logos.Patch((428.4,151.6),(0,-1),45,13.6,(1,2,216,52)),logos.Patch((427,229.5),(0,-1),51,21.5,(424,350,512,424)) # each name's corner of the picture
 def model(what='black'):
     M=Mesh(); C={}; mark=lambda n:C.__setitem__(n,len(M.f)-sum(C.values())); FACE=0.
     slab(M,BODY,lambda y:FACE,lambda y:FACE-THICK,FR,BK,.10,.42); mark('body'); slab(M,HEAD,HTOP,lambda y:HTOP(y)-.50,HF,HB,.05); mark('headstock')
@@ -46,7 +47,7 @@ def model(what='black'):
         rings.append(r)
     for (a,b),(r,q) in zip(zip(tops,tops[1:]),zip(rings,rings[1:])): M.quad(a[0],a[1],b[1],b[0]); [M.quad(r[k],r[k+1],q[k+1],q[k]) for k in(0,2,3,4,5,6,8)]
     M.quad(*[M.v((X(428-s*29.6),y,Z(END)),(0,0,-1),mid(CREAM)) for s,y in((1,.56),(-1,.56),(-1,0),(1,0))]); mark('neck')
-    c=mid(CREAM); box(M,428-21.5,NUT-6,428+21.5,NUT+1.5,.3,.70,(c[0]-4,c[1]-4,c[0]+4,c[1]+4),taper=.03); plate(M,COVER,HTOP,lambda y:HTOP(y)+.05,HF); mark('nut and rod cover')
+    c=mid(CREAM); box(M,428-21.5,NUT-6,428+21.5,NUT+1.5,.3,.70,(c[0]-4,c[1]-4,c[0]+4,c[1]+4),taper=.03); plate(M,COVER,HTOP,lambda y:HTOP(y)+.05,HF); import logos; NAME,SIGN=names(); NAME.lay(M,NAME.corners(),lambda y:HTOP(y)+.03); SIGN.lay(M,SIGN.within([tuple(p) for p in inset(COVER,.8)[0]]),lambda y:HTOP(y)+.075); mark('nut, rod cover and names')
     for (x,y),(bx,by) in zip(POSTS,BUTTONS):
         s=-1 if x<428 else 1; h=HTOP(y); drum(M,x,y,.24,h-.02,h+.10,8,MET,MET,1); drum(M,x,y,.13,h+.10,h+.44,5,MET,MET,.9); yb=h-.26; tube(M,[(X(x+s*6),yb,Z(y)),(X(bx-s*7),yb,Z(by))],.08,MET,3)
         a=[(-8,-6.2,.10),(-8,6.2,.10),(8,8.8,.13),(8,-8.8,.13)]; uv=lambda dx,dz:(PEARL[0]+15+dx*1.3*s,PEARL[1]+15+dz*1.3) # a pearl button, wider at its end
@@ -74,7 +75,6 @@ def abalone(w,h,seed,cell=5): # broken shell: patches of green, pink and blue
     r=np.random.default_rng(seed); n=int(w*h/cell**2)+4; P=r.uniform(0,1,(n,2))*(w,h); from scipy.spatial import cKDTree
     yy,xx=np.mgrid[0:h,0:w]; d=r.normal(0,cell*.35,(2,h//4+2,w//4+2)); wob=[np.asarray(Image.fromarray(k.astype('f4')).resize((w,h),Image.BICUBIC)) for k in d]
     return SHELL[r.integers(0,len(SHELL),n)][cKDTree(P).query(np.stack([xx+wob[0],yy+wob[1]],-1).reshape(-1,2))[1]].reshape(h,w,3)/255
-FONT='C:/Windows/Fonts/timesbi.ttf'
 def paint(what='black',size=512):
     studs=what=='studs'; IV=c(240,236,222)
     mix=lambda a,b,m:a*(1-m[...,None])+b*m[...,None]; H,W=CH*K,CW*K; n1=rough(1,(9,.6),(24,.4)); poly=lambda P,b=.3:layer(lambda d,p:d.polygon(p(P),fill=255),b); shell=abalone(W,H,4,9)
@@ -101,10 +101,7 @@ def paint(what='black',size=512):
     b=mix(b,c(190,190,194),dots([(ro[0]+21*np.cos(a),ro[1]+21*np.sin(a)) for a in(-1.57,.52,2.62)]+[(e0[0]-12,e0[1]-12),(e0[0]+16,e0[1]+8),(e1[0]-16,e1[1]-8),(e1[0]+12,e1[1]+12)],2.4)); neckbolt=b_([(500,330)]); b=mix(b,c(200,200,204),dots(neckbolt,5)); b=mix(b,c(60,60,64),dots(neckbolt,2.4))
     # headstock: black with a thin cream edge, the name in shell, a chrome cover with his name written on it
     h=np.ones_like(f)*c(206,202,188); h=mix(h,black,poly(rng(HEAD,1.15)))
-    L=850; im=Image.new('L',(L,300)); d=ImageDraw.Draw(im); ft=ImageFont.truetype(FONT,250); d.text((L/2,150),'Ibanez',font=ft,fill=255,anchor='mm',stroke_width=7); bb=im.getbbox(); im=im.crop(bb).rotate(90,expand=True)
-    (x0,y0),(x1,y1)=h_([(388,348),(468,606)]); (x0,y0,x1,y1)=[int(v) for v in((x0-OX)*K,(y0-OY)*K,(x1-OX)*K,(y1-OY)*K)]; m=np.zeros((H,W),'f4'); m[y0:y1,x0:x1]=np.asarray(im.resize((x1-x0,y1-y0),Image.LANCZOS))/255.; h=mix(h,c(222,228,220)*.72+shell*.3,m)
-    h=mix(h,(chrome(.4,1,34)*.35+c(196,197,202)*.72),poly(COVER,.2)); ink=[h_(P) for P in([(440,1150),(415,1155),(402,1125),(440,1100),(470,1112),(400,1085),(385,1050),(480,1075)],[(400,1062),(462,1040),(392,1020),(455,1000),(400,985),(452,968),(410,945),(440,925),(462,945)],[(395,1030),(478,985)],[(462,890),(474,965)],[(436,922),(502,912)],[(480,1010),(490,1040),(470,1020),(496,1020),(476,1042)])]
-    h=mix(h,c(24,24,30),layer(lambda d,p:[d.line(p(P),fill=255,width=3,joint='curve') for P in ink],.25)); h=mix(h,c(70,70,74),dots(h_([(338,1212),(518,1212)]),1.8))
+    h=mix(h,np.ones_like(f)*c(212,213,218),poly(COVER,.2)); h=mix(h,c(70,70,74),dots(h_([(338,1212),(518,1212)]),1.8))
     hb=np.ones_like(f)*black; hb=mix(hb,c(120,120,124),dots(POSTS,9.5)); hb=mix(hb,c(204,204,208),dots(POSTS,8)); hb=mix(hb,c(120,120,124),dots(POSTS,3))
     Q=2; t=np.zeros((T*Q,T*Q,3),'f4')+black; vv,uu=(np.mgrid[0:T*Q,0:T*Q]+.5)/Q
     def put(img,g,r):
@@ -151,5 +148,6 @@ def paint(what='black',size=512):
     part(MET,lambda d,w,hh,im:[d.line((0,y,w,y),fill=tuple(int(v) for v in np.array([208,209,214])*(.72+.34*np.sin(y/hh*np.pi)))) for y in range(hh)]); part(DARK,lambda d,w,hh,im:(d.rectangle((0,0,w,hh),fill=(16,16,18)),d.rectangle((0,0,w,hh*.2),fill=(52,52,56))))
     part(PEARL,lambda d,w,hh,im:im.paste(Image.fromarray((np.clip(.86+.05*np.sin(np.mgrid[0:hh,0:w][0]/26+np.mgrid[0:hh,0:w][1]/60),0,1)[...,None]*np.array([246,247,250])).astype('u1')))); part(CREAM,lambda d,w,hh,im:d.rectangle((0,0,w,hh),fill=(240,236,222))); part(BLACK,lambda d,w,hh,im:d.rectangle((0,0,w,hh),fill=(10,10,12)))
     part(CHROME,lambda d,w,hh,im:d.rectangle((0,0,w,hh),fill=(178,180,185))); part(SW,lambda d,w,hh,im:(d.rectangle((0,0,w,hh),fill=(190,190,194)),d.ellipse((8,8,w-8,hh-8),fill=(238,232,214) if studs else (214,214,218),outline=(150,146,130) if studs else (70,70,74),width=9),d.ellipse((w*.28,hh*.28,w*.72,hh*.72),fill=(18,18,20))))
+    import logos; s=logos.on(t); NAME,SIGN=names(); NAME.paint(s,(9,9,11),lambda shapes,pen,z:shapes(logos.IBANEZ,logos.shell(z,(206,222,206)))); SIGN.paint(s,(212,213,218),lambda shapes,pen,z:shapes(logos.SIGNED,(18,18,22)))
     im=Image.fromarray((np.clip(t,0,1)*255).astype('u1')).resize((size,size),Image.LANCZOS); return np.asarray(im).astype('f4')/255
 if __name__=='__main__': m=model(); print(m.count,'triangles',len(m.f),'points',len(m.v),'box',m.v['p'].min(0).round(1),m.v['p'].max(0).round(1),'uv',m.v['uv'].min(0),m.v['uv'].max(0))

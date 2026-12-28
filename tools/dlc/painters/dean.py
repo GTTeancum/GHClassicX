@@ -58,10 +58,11 @@ def tube(M,pts,r,uv,sides=4):
         for i in range(sides): j=(i+1)%sides; M.quad(a[i],a[j],b[j],b[i])
 FACE=0.; HTOP=lambda y:.42+min(0,(y-258))*S*TILT
 POSTS=[(386,127),(392,162),(399,197),(470,127),(464,162),(457,197)]
+def wings(): import logos; return logos.Wings([(1,1,66,167),(456,51,511,246)],1.13,0) # Dimebag's Dean wears them larger
 def model():
     M=Mesh(); C={}; mark=lambda n:C.__setitem__(n,len(M.f)-sum(C.values()))
     slab(M,BODY,lambda y:FACE,lambda y:FACE-1.62,FR,BK,.13,.13); mark('body')
-    slab(M,HEAD,HTOP,lambda y:HTOP(y)-.52,HF,HB,.05,0); mark('headstock')
+    slab(M,HEAD,HTOP,lambda y:HTOP(y)-.52,HF,HB,.05,0); import logos; w=wings(); w.lay(M,[tuple(p) for p in inset(HEAD,1.0)[0]],lambda y:HTOP(y)+.03,POSTS); mark('headstock and name')
     # neck: flat board, straight board edges, round back
     st=[(262,22.3),(420,24.2),(590,26.6),(747,28.8)]; prof=[(1,.56),(1,.24),(.86,-.18),(.42,-.52),(-.42,-.52),(-.86,-.18),(-1,.24),(-1,.56)]; u=lambda y:(y-262)/485; rings=[];tops=[]
     for y,w in st:
@@ -155,16 +156,8 @@ def paint(size=512):
     b=np.ones_like(f)*blue*.96*(1+.05*n1[...,None]); b=worn(b,BODY,5,[[(352,770),(366,762),(380,790),(384,850),(372,900),(352,905),(346,870),(362,840),(354,800)],[(410,735),(446,735),(440,748),(416,750)]],1.12)
     plates=[[(391,800),(462,800),(462,930),(391,930)],[(478,932),(512,925),(566,1060),(556,1086),(530,1080)],[(536,742),(560,712),(578,712),(570,745),(546,768)]]; b=mix(b,c(8,9,12),layer(lambda d,p:[d.line(p(P+P[:1]),fill=255,width=4*K,joint='curve') for P in plates],1)*.8); b=mix(b,c(25,25,28)*(1+.1*fine),layer(lambda d,p:[d.polygon(p(P),fill=255) for P in plates],.4))
     b=mix(b,c(170,170,172),layer(lambda d,p:[d.ellipse(p([(x-1.8,y-1.8),(x+1.8,y+1.8)]),fill=255) for x,y in((396,805),(457,805),(396,865),(457,865),(396,925),(457,925),(486,936),(508,931),(558,1078),(533,1074),(540,745),(572,716),(550,762))],.2)); b=mix(b,c(150,150,152),layer(lambda d,p:d.ellipse(p([(424,725),(432,733)]),fill=255),.3))
-    # headstock: black, cream wings with his writing on them, tips knocked back to wood
+    # headstock: black, tips knocked back to wood; the yellow wings with his writing on them lie on a sheet of their own
     h=np.ones_like(f)*c(15,15,18)*(1+.1*n1[...,None])
-    L=[(387,80),(389,92),(393,103),(399,113),(407,122),(417,129),(428,132)]; I=[(387,80),(396,97),(406,107),(416,117),(424,125),(428,127)]
-    wing=[(x,y) for x,y in L]+[(856-x,y) for x,y in L[-2::-1]]+[(856-x,y) for x,y in I[1:-1]]+[(428,127)]+I[-2:0:-1]
-    L2=[(384,74),(381,84),(386,87),(383,95),(388,98),(386,106),(392,108),(391,116),(398,117),(399,125),(406,125),(410,132),(417,131),(428,138)]; I=[(384,74),(395,92),(405,105),(416,117),(428,125)]
-    wing=L2+[(856-x,y) for x,y in L2[-2::-1]]+[(856-x,y) for x,y in I[1:-1]]+[(428,125)]+I[-2:0:-1]
-    h=mix(h,c(236,226,190),hard(layer(lambda d,p:d.polygon(p(wing),fill=255),.4),.4)); quill=layer(lambda d,p:[d.line(p([(a+s*0 if s==1 else 856-a,b),(e if s==1 else 856-e,g)]),fill=255,width=int(.9*K)) for s in(1,-1) for a,b,e,g in((386,87,393,95),(388,98,398,103),(392,108,403,110),(399,117,410,117))],.2); h=mix(h,c(120,110,90),quill*.8)
-    mark=lambda P:P+[(856-x,y) for x,y in P] # the marker words, too small to read at this size: strokes along both wings
-    rq=np.random.default_rng(3); st=[(390+t*30+rq.uniform(-1,1),88+t*36-3*np.sin(t*np.pi)) for t in np.linspace(.05,1,11)]
-    h=mix(h,c(26,22,24),layer(lambda d,p:[d.line(p([(x+rq.uniform(-2,0),y-2.6),(x+rq.uniform(0,2),y+2.2)]),fill=255,width=int(1.0*K)) for x,y in mark(st)],.2)*.85)
     bell=[(418,250),(418,232),(421,207),(428,190),(435,207),(438,232),(438,250)]; h=mix(h,c(70,70,74),layer(lambda d,p:d.line(p(bell+bell[:1]),fill=255,width=2*K),.4)); h=mix(h,c(34,34,38),layer(lambda d,p:d.polygon(p(bell),fill=255),.3))
     h=mix(h,c(120,120,124),layer(lambda d,p:[d.ellipse(p([(x-8,y-8),(x+8,y+8)]),fill=255) for x,y in POSTS],.4)); h=mix(h,c(196,196,198),layer(lambda d,p:[d.ellipse(p([(x-6.4,y-6.4),(x+6.4,y+6.4)]),fill=255) for x,y in POSTS],.4))
     tips=[[(350,40),(370,40),(372,55),(364,62),(358,58),(352,74)],[(500,40),(481,40),(482,54),(489,60),(493,70),(498,64)]]; h=worn(h,HEAD,6,tips,1.05); hb=worn(np.ones_like(f)*blue*.94*(1+.05*n1[...,None]),HEAD,7,tips,1.05)
@@ -224,6 +217,7 @@ def paint(size=512):
         d.rectangle((0,0,w,hh),fill=(24,24,27))
         for i in range(3): x=w*(i+.5)/3; d.rounded_rectangle((x-w*.145,hh*.08,x+w*.145,hh*.92),14,fill=(52,52,56),outline=(12,12,13),width=5); d.ellipse((x-17,hh*.5-17,x+17,hh*.5+17),fill=(150,150,153)); d.ellipse((x-8,hh*.5-8,x+8,hh*.5+8),fill=(14,14,14))
     part(CLAMP,clamp); part(WOOD,lambda d,w,hh:[d.rectangle((0,0,w,hh),fill=(120,72,48)),d.rectangle((0,0,w,hh*.45),fill=(74,42,34))])
+    import logos; wings().paint(logos.on(t),(246,232,140),(15,15,18),(52,42,50))
     im=Image.fromarray((np.clip(t,0,1)*255).astype('u1')).resize((size,size),Image.LANCZOS); return np.asarray(im).astype('f4')/255
 if __name__=='__main__':
     import rbany; q=rbany.main('kingv03'); p=q.v['p'][q.f]; c=np.cross(p[:,1]-p[:,0],p[:,2]-p[:,0]); print('RB2 turn',np.sign((c*q.v['n'][q.f].mean(1)).sum(1)).mean()); m=model(); print(m.count,'triangles',len(m.f),'points',len(m.v),'box',m.v['p'].min(0).round(1),m.v['p'].max(0).round(1),'uv',m.v['uv'].min(0),m.v['uv'].max(0))

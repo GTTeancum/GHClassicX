@@ -1,6 +1,6 @@
 """Paul Stanley's star, that Steve Carr built him in 1980: crystals on a black star, one pickup, a bridge strung through the body.
 Built from nothing, traced from the auction's photo. python carrstar.py counts it"""
-from shapes import *
+from shapes import *; import logos
 NUT=268; b_=lambda P:[(428+(y/3+130-275.6)*1.414,NUT+(897.5-(250+x/3))*1.414) for x,y in P]; h_=lambda P:[(428+(y-1246)/6*1.414,NUT+(12.5-x/6)*1.414) for x,y in P] # as measured on the photo, neck to the right, enlarged 3 and 6 times
 BODY=b_([(1040,362),(950,334),(868,306),(858,294),(882,176),(897,66),(895,40),(884,26),(868,22),(850,29),(642,206),(626,211),(112,20),(90,20),(75,34),(75,55),(92,82),(350,424),(353,442),(300,494),(32,712),(18,733),(22,754),(42,766),(72,763),(512,640),(528,646),(722,900),(738,913),(760,912),(776,896),(822,562),(834,550),(940,524),(1040,503)])
 half=[(95,1150),(150,1122),(190,1085),(214,1071),(240,1070),(540,1135),(720,1175),(822,1200),(848,1220)]; HEAD=h_(half+[(858,1246)]+[(x,2492-y) for x,y in half[::-1]])
@@ -8,10 +8,11 @@ P3,B3=[(295,1132),(440,1158),(575,1188)],[(310,1030),(450,1055),(585,1085)]; POS
 COVER=h_([(98,1180),(200,1196),(290,1222),(322,1240),(322,1252),(290,1270),(200,1296),(98,1312)]); KNOBS=b_([(405,553),(306,610),(203,663)]); SWITCH=b_([(797,188)])[0]
 rect=lambda x0,y0,x1,y1:(b_([(x1,y0)])[0]+b_([(x0,y1)])[0]); PICKUP=rect(657,340,758,532); BRIDGE=rect(551,354,634,511); END=b_([(942,0)])[0][1]; SADDLE=NUT+644
 FR,BK,HF,HB=fit(BODY,FRONT),fit(BODY,REAR),fit(HEAD,FACE1),fit(HEAD,FACE2); HTOP=lambda y:.42+min(0,(y-258))*S*.21
+NAME=logos.Patch((428.5,113.8),(0,-1),27.5,29.5,(2,320,150,424)); COVERED=logos.Patch((428,236.2),(0,-1),54,32,(152,320,278,424))
 def model():
     M=Mesh(); C={}; mark=lambda n:C.__setitem__(n,len(M.f)-sum(C.values()))
     slab(M,BODY,lambda y:0,lambda y:-1.65,FR,BK,.10,[(0,BLACK)]); mark('body'); slab(M,HEAD,HTOP,lambda y:HTOP(y)-.5,HF,HB,.05,[(0,BLACK)]); mark('headstock'); neck(M,21.2,30,NUT,END); mark('neck')
-    box(M,428-21.5,NUT-6,428+21.5,NUT+1.5,.3,.70,CREAM,taper=.03); plate(M,COVER,HTOP,lambda y:HTOP(y)+.05,HF); mark('nut and rod cover'); [tuner(M,p,b,HTOP(p[1]),PEARL,.95) for p,b in zip(POSTS,BUTTONS)]; mark('tuners')
+    box(M,428-21.5,NUT-6,428+21.5,NUT+1.5,.3,.70,CREAM,taper=.03); plate(M,COVER,HTOP,lambda y:HTOP(y)+.05,HF); NAME.lay(M,NAME.within(rng(HEAD,1.2)),lambda y:HTOP(y)+.03); COVERED.lay(M,COVERED.within(rng(COVER,.8)),lambda y:HTOP(y)+.075); mark('nut, rod cover and names'); [tuner(M,p,b,HTOP(p[1]),PEARL,.95) for p,b in zip(POSTS,BUTTONS)]; mark('tuners')
     box(M,*PICKUP,-.02,.44,PU,taper=.03,side=DARK); mark('pickup'); x0,y0,x1,y1=BRIDGE; box(M,x0,y0,x1,y1,-.02,.16,BR,taper=.03,side=MET)
     for i in range(6): x=428+(i/5-.5)*56; box(M,x-4.6,SADDLE-6,x+4.6,SADDLE+19,.14,lambda y:.62-.012*(y-SADDLE+6),TP,taper=.03,side=MET)
     mark('bridge')
@@ -35,10 +36,11 @@ def paint(size=512):
     b=mix(b,c(52,52,56),poly(rng(cav,-1.2))); b=mix(b,c(17,17,19),poly(cav)); b=mix(b,c(170,170,174),dots(rng(cav,7),2.2))
     # headstock: black, a star with a blade for its tail, the maker's name in gold, a bright cover with writing on it
     h=one*black; h=mix(h,c(30,30,34),poly(rng(HEAD,.2))*(1-poly(rng(HEAD,1.5)))); (sx,sy),(tx,ty)=h_([(520,1246),(655,1246)]); pale=c(226,230,206); h=mix(h,pale,poly(star(sx,sy,8.5,0,.36),.15)); h=mix(h,pale,poly([(sx-1.7,sy-5),(sx+1.7,sy-5),(tx+.3,ty),(tx-.3,ty)],.1)); h=mix(h,pale,poly([(sx-.9,sy+4),(sx+.9,sy+4),(sx,sy+16)],.1))
-    for text,y0,y1 in(('Steve',1196,1238),('Carr',1244,1290)): (a,q),(e,g)=h_([(790,y0),(672,y1)]); h=mix(h,c(196,166,92),words(text,'C:/Windows/Fonts/segoesc.ttf',160,(a,q,e,g)))
-    h=mix(h,one*c(204,206,211)*(1+.10*np.sin(gy/6))[...,None],poly(COVER,.2)); (a,q),(e,g)=h_([(285,1232),(125,1260)]); h=mix(h,c(74,74,80),words('Paul Stanley','C:/Windows/Fonts/segoesc.ttf',110,(a,q,e,g))*.8); h=mix(h,c(80,80,84),dots(h_([(306,1246)]),1.6))
+    h=mix(h,one*c(204,206,211)*(1+.10*np.sin(gy/6))[...,None],poly(COVER,.2)); h=mix(h,c(80,80,84),dots(h_([(306,1246)]),1.6))
     hb=one*black; [hb:=mix(hb,c(*v),dots(POSTS,r)) for r,v in((9.5,(110,110,114)),(8,(200,200,205)),(3,(110,110,114)))]
     s=Sheet(); s.put(f,FR,FRONT); s.put(b,BK,REAR); s.put(h,HF,FACE1); s.put(hb,HB,FACE2)
+    NAME.paint(s,(10,10,12),lambda shapes,pen,z:[pen(P,.62,(190,176,118)) for P in logos.CARR])
+    AUTO=logos.grown(logos.SIGNED,.86,(426,229),(428.3,240)); COVERED.paint(s,(176,178,184),lambda shapes,pen,z:shapes(AUTO,(240,241,244)))
     def inlay(d,fr,w,h_,im):
         for n in(1,3,5,7,9,12,15,17,19,21):
             m=(fr[n]+fr[n-1])/2; q=1 if n<17 else .8
