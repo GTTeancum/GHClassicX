@@ -21,7 +21,9 @@ static struct Pad {
     volatile u32 reports;
     UTR_T* volatile stopped; // a reading that went wrong and has to be asked for again
     volatile int leaving;
-    int guitar, resting;
+    int guitar, resting; // guitar: SAYS_SO, or PS2_ONE behind an adapter
+    u32 left_since, left_gone; // a PS2 one: when its "left" went down, and since when it is up
+    volatile int touched; // something was pressed without "left"
     // wireless: its two lines, what it said it is, and what is still to be told to it
     UTR_T *in, *out;
     volatile int here, kind, ask, light, answered, shown;
@@ -31,6 +33,10 @@ static struct Pad {
 
 // An Xbox has no guitar kind of its own: a guitar comes through an adapter, as a gamepad. Its whammy bar, on the right
 // stick, rests at the very end of its way, where nobody leaves a stick; and nothing ever comes from its left stick.
+// A PS2 guitar is a PS2 gamepad to its adapter, and so to us. It holds "left" down at all times, which is how GH2 knew it on
+// the PS2 too; its whammy bar is the left stick, from the middle up. Adapters differ in where they put the PS2's shoulder
+// buttons, on the triggers or on black and white; a guitar has only the two of them, so either will do.
+enum { SAYS_SO = 1, PS2_ONE = 2, LEFT_MS = 1000, LEFT_LATE_MS = 3000, LEFT_GONE_MS = 250 };
 static u32 held(const struct Pad* p) {
     const xid_gamepad_in* g = &p->now;
     enum { PUSHED = 0x20, PULLED = 0x40 };
@@ -39,6 +45,15 @@ static u32 held(const struct Pad* p) {
     if (g->dButtons & 2) b |= PAD_DOWN;
     if (g->dButtons & 0x10) b |= START;
     if (g->dButtons & 0x20) b |= SELECT;
+    if (p->guitar == PS2_ONE) {
+        if (g->r > PULLED || g->black > PUSHED) b |= R2; // green, red, yellow, blue, orange
+        if (g->b > PUSHED) b |= CIRCLE;
+        if (g->y > PUSHED) b |= TRIANGLE;
+        if (g->a > PUSHED) b |= CROSS;
+        if (g->x > PUSHED) b |= SQUARE;
+        if (g->l > PULLED || g->white > PUSHED) b |= SELECT; // raised: star power
+        return b;
+    }
     if (p->guitar) {
         if (g->a > PUSHED) b |= R2; // green, red, yellow, blue, orange
         if (g->b > PUSHED) b |= CIRCLE;
@@ -68,6 +83,7 @@ static void took(struct Pad* p) {
     ++p->reports;
     if (!p->guitar && leaves(&p->now)) p->leaving = 1; // a guitar's triggers are its pickup switch, or how it is held
     const u32 b = held(p);
+    if (!p->guitar && b && !(b & PAD_LEFT)) p->touched = 1;
     if (p->reports > 1) p->pressed |= b & ~p->down; // what is held as it comes was not pressed: some rest that way
     p->down = b;
     bar_moved(p);
@@ -108,10 +124,30 @@ static int others(void) { // how many are there that nobody plays with
 }
 static void guess(struct Pad* p) { // one that does not say what it is
     const xid_gamepad_in g = p->now;
+    const u32 ms = GetTickCount();
+    if (g.dButtons & 4) {
+        if (!p->left_since) p->left_since = ms ? ms : 1;
+        p->left_gone = 0;
+        // At once for one that holds it from the start; one that was played without it may be a gamepad held that way.
+        if (!p->guitar && ms - p->left_since > (p->touched ? LEFT_LATE_MS : LEFT_MS)) {
+            p->guitar = PS2_ONE;
+            say("pads: socket %d is a PS2 guitar\n", p->socket + 1);
+        }
+    } else {
+        p->left_since = 0;
+        if (p->guitar == PS2_ONE) {
+            if (!p->left_gone) p->left_gone = ms ? ms : 1;
+            if (ms - p->left_gone <= LEFT_GONE_MS) return; // one bad reading is no reason
+            p->guitar = p->resting = 0;
+            p->touched = 1;
+            say("pads: socket %d is a gamepad\n", p->socket + 1);
+        }
+    }
+    if (p->guitar == PS2_ONE) return;
     const int still = abs(g.leftStickX) < 600 && abs(g.leftStickY) < 600 && !g.l && !g.r;
     if (!p->guitar) {
         p->resting = still && g.rightStickX < -32000 ? p->resting + 1 : 0;
-        if (p->resting > 30) { p->guitar = 1; say("pads: socket %d is a guitar\n", p->socket + 1); }
+        if (p->resting > 30) { p->guitar = SAYS_SO; say("pads: socket %d is a guitar\n", p->socket + 1); }
     } else if (!still && (abs(g.leftStickX) > 16000 || g.l > 128 || g.r > 128)) { p->guitar = p->resting = 0; say("pads: socket %d is a gamepad\n", p->socket + 1); }
 }
 void machine_players(int two) { // once a picture, before the game reads them
@@ -606,7 +642,7 @@ int machine_pad(int player, u32* buttons, u8 sticks[4]) {
     p->pressed = 0;
     KfLowerIrql(level);
     sticks[0] = sticks[1] = sticks[2] = 128;
-    const int bar = p->guitar ? (g.rightStickX + 32768) / 512 : g.leftStickY > 0 ? g.leftStickY / 256 : 0; // 0 to 127
+    const int bar = p->guitar == SAYS_SO ? (g.rightStickX + 32768) / 512 : g.leftStickY > 0 ? g.leftStickY / 256 : 0; // 0 to 127
     sticks[3] = (u8)(128 - bar);
     return p->guitar ? 2 : 1;
 }

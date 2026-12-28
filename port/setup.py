@@ -18,6 +18,6 @@ for name in "setup", "games":
         if line:
             lines.append('"' + line.replace('"', '\\"') + '\\n"')
     put(Path(f"build/port/{name}.h"), "\n".join(lines) + "\n")
-icon = Path("assets/box_art/icon.xbx")
+icon = Path("port/xbox_assets/TitleImage.xbx")
 data = icon.read_bytes() if icon.exists() else b"\0"
 put(Path("build/port/icon.h"), "\n".join(",".join(map(str, data[i:i + 32])) + "," for i in range(0, len(data), 32)) + "\n")
