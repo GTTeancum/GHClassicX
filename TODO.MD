@@ -4,7 +4,6 @@
 2. The Xbox 360 GH2's 24 downloadable songs, as DLC: they go in the DLC setlist, not GH2's, with slowed-down recordings for practice. Twelve are GH1's songs, already here from its own disc, so twelve are left to find. Rock Band conversions of them would do: `tools/dlc/consongs.py` (branch feature-dlc) makes a pack of 360 packages whose recordings are not locked.
 3. Costume select, on the Xbox: no late pictures while scrolling, each outfit moving as in its own game, how long a character is away when both players scroll at once, and Xavier Stone's GH2 entrance, whose sleeve was once drawn wrong in Xemu and never again.
 4. DLC packs, in the game now: songs, characters (with moves of their own or a GH2 character's) and guitars. What is left:
-   - Bring both into main.
    - Songs: how a Face-Off ends, practice, and a whole song below Expert.
    - Songs from other Guitar Hero games. Guitar Hero World Tour's customs should come with animation of some sort that can be planned for and translated.
 5. DLC careers. The game takes any number of careers now, each with its own progress and all with one cash and shop: a list of venues, GH2's or brought, each with its songs. What is left is a way to make one, the DLC packs carrying it, and a venue map for one that has no artwork of its own (it borrows GH2's posters in order, whatever the venues are). Its songs are then a quickplay setlist of their own; DLC songs in no career stay in the DLC setlist.
