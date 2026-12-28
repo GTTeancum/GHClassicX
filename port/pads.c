@@ -75,14 +75,20 @@ static u32 held(const struct Pad* p) {
     if (g->r > PULLED) b |= R2;
     return b;
 }
-// Both triggers, Back and black: to the dashboard at once, by the same measures as Perfect Dark X.
+// To the dashboard at once. A gamepad: both triggers, Back and black, by the same measures as Perfect Dark X. A guitar: all five
+// frets, which no song asks for, and Back; the button itself, as a raised guitar gives the game a SELECT too.
 void machine_go_home(void); // xbox.c
-static int leaves(const xid_gamepad_in* g) { return g->l > 157 && g->r > 157 && g->black > 32 && (g->dButtons & 0x20); }
+static int leaves(const struct Pad* p, u32 b) { // b: what it holds, as held() has it
+    enum { FRETS = R2 | CIRCLE | TRIANGLE | CROSS | SQUARE };
+    const xid_gamepad_in* g = &p->now;
+    if (!(g->dButtons & 0x20)) return 0;
+    return p->guitar ? (b & FRETS) == FRETS : g->l > 157 && g->r > 157 && g->black > 32;
+}
 static void bar_moved(const struct Pad* p);
 static void took(struct Pad* p) {
     ++p->reports;
-    if (!p->guitar && leaves(&p->now)) p->leaving = 1; // a guitar's triggers are its pickup switch, or how it is held
     const u32 b = held(p);
+    if (leaves(p, b)) p->leaving = 1;
     if (!p->guitar && b && !(b & PAD_LEFT)) p->touched = 1;
     if (p->reports > 1) p->pressed |= b & ~p->down; // what is held as it comes was not pressed: some rest that way
     p->down = b;
