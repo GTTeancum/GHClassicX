@@ -16,3 +16,5 @@
 9. In-game rebranding: everywhere the game says "Guitar Hero II", in text or in artwork such as logos, show "Guitar Hero Classic" instead. Done as overrides on top, so GH2's own files stay untouched. Further down the road.
 10. Movies: the intro and the two in the store's videos are skipped, the port cannot play them yet.
 11. Guitars: two at once, a wired 360 guitar, a guitar through an OGX360, and a PS2 guitar through a PS2 to Xbox adapter (it has to pass on the "left" these guitars always hold down).
+12. A new venue picker for multiplayer, in place of the three walls that yellow turns between: one list of every game's venues that loops, the picked one's photo large with its name and its game under it, the rest as photos on a strip of film. Career keeps its walls. The prototype, still being settled, is in `review/main/2026-12-27_2329_venue-picker-prototype`. The installer brings the photos of the stages.
+   - A DLC pack's `pack.json` says the same of each venue it brings: its name, the game it comes from (any text, shown as written) and its photo. Packs hold songs, guitars and characters so far, no venues.
