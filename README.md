@@ -132,3 +132,9 @@ This project is built on top of a lot of excellent work by others. Please give m
 GPL-3.0, see [LICENSE](LICENSE).
 
 This is an unofficial fan project, not affiliated with or endorsed by Activision, Harmonix or RedOctane. Guitar Hero and all related names, marks and games belong to their owners. This repository does not include any game assets. You need your own copy of the game to build or play it.
+
+## Original Xbox artwork
+
+Fan-made Original Xbox packaging artwork for this port. The [complete artwork kit](docs/artwork/README.md) includes print-ready sleeve and disc labels, editable artwork, and XBMC4Gamers assets.
+
+![Guitar Hero Classic Original Xbox box sleeve](docs/artwork/xbox-full-sleeve.jpg)
