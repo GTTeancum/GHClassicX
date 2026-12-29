@@ -65,7 +65,6 @@ To leave the game at any time and return to your dashboard:
 ## Still to come
 
 - Guitars and basses converted from your own Rock Band 2 (Wii) disc.
-- The Xbox 360 game's downloadable songs, as DLC.
 - Careers and venues in DLC packs.
 - Quickplay with your own saved band, guitar and venue.
 - Movies, which are skipped for now.
