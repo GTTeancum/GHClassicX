@@ -182,6 +182,12 @@ static void look(u32 port) {
     else if (pad[port].kind && pad[port].buttons) tested = 0;
     if (tested) pad[port].kind = 0;
 }
+u32 pads_now(void) { // what either player holds or has pressed, while the game does not ask
+    u32 b = remote.buttons, one;
+    u8 sticks[4];
+    for (int i = 0; i < 2; ++i) if (machine_pad(i, &one, sticks)) b |= one;
+    return b;
+}
 // Asked before the game reads the second port, which it only does once told that something is there.
 #define THERE ((PORT == 0 && (tested || machine_pad_there(0))) || (PORT == 1 && (remote.second || pad[1].kind || (!remote.robot && machine_pad_there(1)))))
 ANSWER(scePadInit, 1) ANSWER(scePadPortOpen, 1) ANSWER(scePadGetReqState, 0) ANSWER(scePadInfoAct, 0) ANSWER(scePadInfoPressMode, 0)

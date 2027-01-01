@@ -26,3 +26,5 @@ def boots(serial):  # SLUS-21224 boots SLUS_212.24; a 360's title is as it is
 
 known = tomllib.loads((root / "config/executables.toml").read_text(encoding="utf-8"))["release"]
 put("releases.inc", "".join(f'{{"{r["game"]}", "{boots(r["serial"])}"}},\n' for r in known if r.get("role")))
+
+put("brand.inc", ",".join(map(str, (root / "assets/brand/brand.bin").read_bytes())))  # tools/brand.py

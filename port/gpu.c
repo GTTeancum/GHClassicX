@@ -735,7 +735,7 @@ void gpu_target(struct Image* t) {
     if (t) clear(0, depth ? 0xf3 : 0xf0);
 }
 // Draw one rectangle of an image over all of the current target.
-static void cover(const struct Image* from, float x, float y, float w, float h, int blend, int whole) {
+static void lay(const struct Image* from, float x, float y, float w, float h, int blend, int whole, float left, float top, float wide, float tall) {
     static const s16 white[4] = {32767, 32767, 32767, 32767};
     static u16 order[] = {0, 1, 2, 2, 1, 3};
     struct Mesh m = {.block = gpu_allocate(4 * sizeof(struct Vertex)), .indices = order, .vertices = 4, .count = 6};
@@ -744,8 +744,8 @@ static void cover(const struct Image* from, float x, float y, float w, float h, 
     struct Vertex v[4] = {0};
     for (int i = 0; i < 4; ++i) {
         const float a = i >> 1, b = i & 1;
-        v[i].position[0] = a * target_width();
-        v[i].position[1] = b * target_height();
+        v[i].position[0] = left + a * wide;
+        v[i].position[1] = top + b * tall;
         v[i].uv[0] = x + a * w;
         v[i].uv[1] = y + b * h;
         memcpy(v[i].color, white, 8);
@@ -757,6 +757,8 @@ static void cover(const struct Image* from, float x, float y, float w, float h, 
     gpu_draw(&m, &c, &s);
     gpu_free(m.block);
 }
+static void cover(const struct Image* from, float x, float y, float w, float h, int blend, int whole) { lay(from, x, y, w, h, blend, whole, 0, 0, target_width(), target_height()); }
+void gpu_show(const struct Image* from, float x, float y, float w, float h) { lay(from, 0, 0, from->width, from->height, 1, 1, x, y, w, h); }
 static struct Image drawn_so_far(void) { // the picture, to be read
     return (struct Image){.width = width, .height = height, .format = IMAGE_SCREEN, .levels = 1, .linear = 1,
                           .palette = on_sheet ? sheet : MmGetPhysicalAddress(pb_back_buffer())};
@@ -802,6 +804,7 @@ static volatile u32 last_shown;
 static u64 shown_at[64], polled_at[64];
 static u64 picture_lag; static u32 lag_count;
 u32 gpu_finished(void) { return last_shown; }
+u32 gpu_picture(void) { return frame; }
 u64 gpu_shown_at(u32 picture) { return shown_at[picture % 64]; }
 static u64 began_at[64];
 struct Times { u32 frame, game, wait, draw, draws, triangles, chip, place; } gpu_times[256]; // each of the last pictures, in us; port/times.py reads them

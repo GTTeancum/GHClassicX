@@ -455,14 +455,41 @@ int sound_answer(u32* command, u8 data[16]) {
     memcpy(data, a.words, 12);
     return a.size;
 }
+// A film's sound takes the place of the game's. Everything that plays stands still meanwhile, after fading for a moment.
+static const s16* film_ring;
+static const volatile u32* film_written;
+static u32 film_room, film_at;
+static u64 film_from; // the frame of all that is heard with which it begins
+static float loud = 1; // the game's
+void sound_film(const s16* ring, u32 room, const u32* written) {
+    Lock lock;
+    film_ring = ring; film_room = room; film_written = written;
+    film_at = 0;
+    film_from = rendered;
+}
+s64 sound_film_heard(void) { Lock lock; return s64(machine_heard()) - s64(film_from); }
+static void film_render(s16* out, unsigned frames) { // at half, as the game's master volume has all
+    for (; frames; --frames, ++film_at, ++rendered, out += 2) {
+        const bool there = s32(*film_written - film_at) > 0; // what comes too late is not heard, or all after it would be late
+        const s16* const from = film_ring + (film_at & (film_room - 1)) * 2;
+        out[0] = there ? s16(from[0] >> 1) : 0;
+        out[1] = there ? s16(from[1] >> 1) : 0;
+    }
+}
 void sound_render(s16* out, unsigned frames) {
     static float mix[TICK * 2];
     while (frames) {
         Lock lock;
+        if (film_ring && loud <= 0) { film_render(out, frames); return; }
         if (!to_tick) { tick(); to_tick = TICK; }
         const unsigned n = frames < to_tick ? frames : to_tick;
         memset(mix, 0, n * 8);
         spu->mix(mix, n);
+        if (film_ring || loud < 1) for (unsigned i = 0; i < n; ++i) { // a hundredth of a second
+            loud += film_ring ? -1.f / 480 : 1.f / 480;
+            loud = loud < 0 ? 0 : loud > 1 ? 1 : loud;
+            mix[i * 2] *= loud; mix[i * 2 + 1] *= loud;
+        }
         for (unsigned i = 0; i < n * 2; ++i) out[i] = s16(mix[i] * 32768.f);
         out += n * 2;
         frames -= n;

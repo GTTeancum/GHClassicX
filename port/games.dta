@@ -753,3 +753,60 @@
   ($player)
   {synth play_sequence button_back.cue}
   {ghc_box_shut {ghc_box $player} {game get_player_config $player}}))
+
+; --- The films in Options: GH2's two, Guitar Hero's three, and the packs' ---
+; Five rows for any number of them. Those of the shop are to be bought there; a pack's are its player's already.
+(amend bonus_material_screen
+ (rows (bm_video3.btn bm_video2.btn bm_movie2.btn bm_movie3.btn bm_movie4.btn))
+ (first 0)
+ (picked -1)
+ (is_open
+  ($io)
+  {|| {setup_panel games movie_free $io} {campaign is_video_unlocked {setup_panel games movie $io}}})
+ (next_open ; from that one on, round to itself; -1 when there is none
+  ($no_from $no_step)
+  {do
+   ($no_all {setup_panel games movies})
+   ($no_found -1)
+   {foreach_int $no_k 1 {+ $no_all 1}
+    {do
+     ($no_try {mod {+ {+ $no_from {* $no_step $no_k}} {* $no_all $no_k}} $no_all})
+     {if {&& {== $no_found -1} {$this is_open $no_try}} {set $no_found $no_try}}}}
+   $no_found})
+ (lay_rows
+  {foreach_int $lr 0 5
+   {do
+    ($lr_btn {bonus_material_panel find {elem [rows] $lr}})
+    ($lr_it {+ [first] $lr})
+    ($lr_there {< $lr_it {setup_panel games movies}})
+    {$lr_btn set_showing $lr_there}
+    {if $lr_there {$lr_btn set text_token {setup_panel games movie $lr_it}}}
+    {if_else {&& $lr_there {$this is_open $lr_it}} {$this enable $lr_btn} {$this disable $lr_btn}}}})
+ (go
+  ($go_to)
+  {set [picked] $go_to}
+  {if {< $go_to [first]} {set [first] $go_to}}
+  {if {> $go_to {+ [first] 4}} {set [first] {- $go_to 4}}}
+  {$this lay_rows}
+  {$this set_focus {bonus_material_panel find {elem [rows] {- $go_to [first]}}}})
+ (enter
+  {do
+   ($en_shut FALSE)
+   {foreach_int $en 0 {setup_panel games movies} {if {! {$this is_open $en}} {set $en_shut TRUE}}}
+   {{bonus_material_panel find bm_buy.lbl} set_showing $en_shut}}
+  {if {|| {== [picked] -1} {! {$this is_open [picked]}}} {set [picked] {$this next_open -1 1}}}
+  {if_else {== [picked] -1}
+   {do {$this lay_rows} {$this enable {bonus_material_panel find bm_hidden.btn}} {$this set_focus {bonus_material_panel find bm_hidden.btn}}}
+   {do {$this go [picked]} {$this disable {bonus_material_panel find bm_hidden.btn}}}})
+ (BUTTON_DOWN_MSG
+  {if_else {!= {ghc_way $button} 0}
+   {do
+    {if {!= [picked] -1}
+     {do
+      ($bd {$this next_open [picked] {ghc_way $button}})
+      {if {!= $bd [picked]} {synth play_sequence button_toggle} {$this go $bd}}}}
+    TRUE}
+   {if_else {&& {== [picked] -1} {== $button kPad_X}} TRUE kDataUnhandled}})
+ (SELECT_START_MSG
+  {play_bonus_video_screen set video {setup_panel games movie_file [picked]}}
+  {ui goto_screen play_bonus_video_screen}))

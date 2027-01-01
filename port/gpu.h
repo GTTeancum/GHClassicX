@@ -93,6 +93,8 @@ void gpu_layers(const struct Mesh* mesh, struct State* s, struct State* next, in
 void gpu_let_go(struct Faces* faces);
 void gpu_free(struct Block* block); // once the chip is done with it
 extern volatile u32 gpu_trial;
+void gpu_show(const struct Image* image, float x, float y, float w, float h); // all of it, over that part of the screen
+u32 gpu_picture(void); // the one being drawn, or drawn last
 u32 gpu_finished(void); // the last picture that reached the screen
 u64 gpu_shown_at(u32 picture); // when, by KeQueryPerformanceCounter; kept for 64
 enum { FILM_WIDTH = 512, FILM_HEIGHT = 384 }; // as many dots as the disk takes 60 times a second

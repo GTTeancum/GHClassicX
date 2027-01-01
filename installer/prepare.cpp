@@ -31,6 +31,7 @@
 #include "custom/lipsync.h"
 #include "disc/sha1.h"
 #include "disc/volume.h"
+#include "formats/bitmap.h"
 #include "formats/dtb.h"
 #include "gh1/career.h"
 #include "gh1/clips.h"
@@ -44,6 +45,7 @@
 #include "runtime/ps2_disc_image.h"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <cstring>
 #include <fstream>
@@ -189,6 +191,20 @@ namespace prepare
             if (!root)
                 throw Failure(L"Guitar Hero II's " + wide(path) + L" could not be read.");
             return *root;
+        }
+
+        // What the game calls itself. Its notice of who owns Guitar Hero II,
+        // the name of a guitar that is that game's controller, and its two
+        // videos, which are of that game, stay.
+        void rename(dtb::Node &words)
+        {
+            static const std::set<std::string> stays = {"splash_legal", "guitar_red_octane_gh2", "video2", "video3", "video2_shop_desc", "video3_shop_desc"};
+            const std::string was = "Guitar Hero II", now = "Guitar Hero Classic";
+            for (dtb::Node &line : words.nodes)
+                if (line.type == dtb::kArray && stays.count(keyOf(line)) == 0u)
+                    for (size_t i = 1u; i < line.nodes.size(); ++i)
+                        for (size_t at = 0u; (at = line.nodes[i].text.find(was, at)) != std::string::npos; at += now.size())
+                            line.nodes[i].text.replace(at, was.size(), now);
         }
 
         // The 360's songs that the PS2 game does not have, in its own order.
@@ -457,6 +473,7 @@ namespace prepare
             for (const auto &[token, text] : added.text)
                 if (known.insert(token).second)
                     words.nodes.push_back(dtb::array({dtb::symbol(token), dtb::string(text)}));
+            rename(words);
             put("ui/eng/gen/locale.dtb", words);
             return slow;
         }
@@ -621,6 +638,206 @@ namespace prepare
             ark::addFile(path, milo::write(*scene));
         }
 
+        // The same in its pictures: tools/brand.py's patches over its logo,
+        // in the nearest of each picture's own colours.
+        void addBrand()
+        {
+            static constexpr uint8_t packed[] = {
+#include "brand.inc"
+            };
+            const auto wrong = [] { return Failure(L"Guitar Hero II's pictures of its name are not as expected."); };
+            uint32_t size;
+            std::memcpy(&size, packed + 4, 4u);
+            std::vector<uint8_t> all(size);
+            if (tinfl_decompress_mem_to_mem(all.data(), all.size(), packed + 8, sizeof packed - 8u, TINFL_FLAG_PARSE_ZLIB_HEADER) != all.size())
+                throw wrong();
+            size_t at = 0u;
+            const auto take = [&](size_t n) { if (n > all.size() - at) throw wrong(); const uint8_t *p = all.data() + at; at += n; return p; };
+            const auto word = [&] { uint32_t v; std::memcpy(&v, take(4u), 4u); return v; };
+            const auto half = [&] { uint16_t v; std::memcpy(&v, take(2u), 2u); return size_t{v}; };
+            const auto name = [&] { const size_t n = word(); const uint8_t *p = take(n); return std::string(p, p + n); };
+            for (uint32_t left = word(); left != 0u; --left)
+            {
+                const std::string path = name(), picture = name();
+                const auto file = ark::readFile(0u, path);
+                auto scene = file ? milo::read(*file) : std::nullopt;
+                const auto which = scene ? milo::find(*scene, picture) : std::nullopt;
+                if (!which)
+                    throw wrong();
+                milo::Bytes &tex = scene->bodies[*which];
+                constexpr uint8_t begins[] = {1u, 8u, 3u, 0u, 0u, 0u, 0u}; // a bitmap of 256 colours, without smaller ones
+                const size_t head = static_cast<size_t>(std::search(tex.begin(), tex.end(), std::begin(begins), std::end(begins)) - tex.begin());
+                if (head + 32u > tex.size())
+                    throw wrong();
+                const size_t wide = tex[head + 7u] | tex[head + 8u] << 8, high = tex[head + 9u] | tex[head + 10u] << 8;
+                const size_t colours = head + 32u, dots = colours + 1024u;
+                if (dots + wide * high > tex.size())
+                    throw wrong();
+                const auto colour = [&](size_t index) { return tex.data() + colours + 4u * bitmap::paletteSlot(index, 8u); };
+                std::vector<uint8_t> rgb(wide * high * 3u);
+                for (size_t i = 0u; i < wide * high; ++i)
+                    std::copy_n(colour(tex[dots + i]), 3u, rgb.data() + 3u * i);
+                const std::vector<uint8_t> was = rgb;
+                for (uint32_t layers = word(); layers != 0u; --layers)
+                {
+                    const bool copies = *take(1u) != 0u;
+                    const size_t x = half(), y = half(), w = half(), h = half();
+                    size_t fromX = 0u, fromY = 0u, stepX = 0u, stepY = 0u;
+                    if (copies)
+                        fromX = half(), fromY = half(), stepX = half(), stepY = half();
+                    if (w == 0u || h == 0u || x + w > wide || y + h > high || fromX + (w - 1u) * stepX >= wide || fromY + (h - 1u) * stepY >= high)
+                        throw wrong();
+                    const uint8_t *paint = take(w * h * (copies ? 1u : 4u));
+                    const std::vector<uint8_t> before = copies ? rgb : std::vector<uint8_t>();
+                    for (size_t j = 0u; j < h; ++j)
+                        for (size_t i = 0u; i < w; ++i)
+                        {
+                            const uint8_t *from = copies ? before.data() + 3u * ((fromY + j * stepY) * wide + fromX + i * stepX) : paint + 4u * (j * w + i);
+                            const uint32_t much = copies ? paint[j * w + i] : from[3];
+                            uint8_t *to = rgb.data() + 3u * ((y + j) * wide + x + i);
+                            for (size_t c = 0u; c < 3u; ++c)
+                                to[c] = static_cast<uint8_t>((from[c] * much + to[c] * (255u - much) + 127u) / 255u);
+                        }
+                }
+                for (size_t i = 0u; i < wide * high; ++i)
+                {
+                    const uint8_t *want = rgb.data() + 3u * i;
+                    if (std::equal(want, want + 3, was.data() + 3u * i))
+                        continue;
+                    int best = INT_MAX;
+                    for (size_t k = 0u; k < 256u; ++k)
+                    {
+                        const uint8_t *has = colour(k);
+                        const int r = has[0] - want[0], g = has[1] - want[1], b = has[2] - want[2], off = r * r + g * g + b * b;
+                        if (has[3] >= 127u && off < best)
+                            best = off, tex[dots + i] = static_cast<uint8_t>(k);
+                    }
+                }
+                ark::addFile(path, milo::write(*scene));
+            }
+        }
+
+        // Five rows on the bonus screen for its two, like its second and closer:
+        // the port's script gives each its film, and turns the list when there
+        // are more.
+        void addFilmRows()
+        {
+            const auto wrong = [] { return Failure(L"Guitar Hero II's bonus screen is not as expected."); };
+            const std::string path = "ui/gen/bonus_material.milo_ps2";
+            const auto file = ark::readFile(0u, path);
+            auto scene = file ? milo::read(*file) : std::nullopt;
+            const auto second = scene ? milo::find(*scene, "bm_video2.btn") : std::nullopt, first = scene ? milo::find(*scene, "bm_video3.btn") : std::nullopt;
+            const auto hidden = scene ? milo::find(*scene, "bm_hidden.btn") : std::nullopt, rows = scene ? milo::find(*scene, "bm_buttons.view") : std::nullopt;
+            if (!second || !first || !hidden || !rows)
+                throw wrong();
+            const milo::Bytes like = scene->bodies[*second];
+            const auto height = [&](milo::Bytes &button, float z) // after its font's name: its place, then that in the whole
+            {
+                const std::string font = "helveticablackcondensed";
+                const auto at = std::search(button.begin(), button.end(), font.begin(), font.end());
+                const size_t here = static_cast<size_t>(at - button.begin()) + font.size() + 5u + 44u;
+                if (here + 52u > button.size())
+                    throw wrong();
+                float was, whole;
+                std::memcpy(&was, button.data() + here, 4u);
+                std::memcpy(&whole, button.data() + here + 48u, 4u);
+                whole += (z - was) * 0.85f;
+                std::memcpy(button.data() + here, &z, 4u);
+                std::memcpy(button.data() + here + 48u, &whole, 4u);
+            };
+            constexpr float kTop = 88.0f, kApart = 27.0f;
+            bool good = milo::replaceStr(scene->bodies[*first], "bm_hidden.btn", "bm_video2.btn") && milo::replaceStr(scene->bodies[*hidden], "bm_video2.btn", "bm_video3.btn") &&
+                        milo::replaceStr(scene->bodies[*second], "bm_video3.btn", "bm_movie2.btn");
+            height(scene->bodies[*first], kTop);
+            height(scene->bodies[*second], kTop - kApart);
+            std::string before = "bm_video2.btn";
+            for (int i = 2; i < 5; ++i)
+            {
+                const std::string button = "bm_movie" + std::to_string(i) + ".btn";
+                milo::Bytes body = like;
+                good = good && milo::replaceStr(body, "bm_video3.btn", i < 4 ? "bm_movie" + std::to_string(i + 1) + ".btn" : "bm_hidden.btn") && milo::addAfter(scene->bodies[*rows], before, button);
+                height(body, kTop - kApart * static_cast<float>(i));
+                milo::add(*scene, "BandButton", button, std::move(body));
+                before = button;
+            }
+            if (!good)
+                throw wrong();
+            ark::addFile(path, milo::write(*scene));
+        }
+
+        // Guitar Hero's three videos of its making, in GH2's shop at their own
+        // price and on its bonus screen under its own two (port/games.dta). The
+        // films themselves go beside the archives: copyFilms.
+        constexpr const char *kGh1Videos[] = {"video1", "video2", "video3"};
+        void nameGh1Videos(const dtb::Node &words)
+        {
+            for (const char *video : kGh1Videos)
+            {
+                const dtb::Node *name = dtb::find(words, video), *about = dtb::find(words, std::string(video) + "_shop_desc");
+                if (!name || name->nodes.size() < 2u || !about || about->nodes.size() < 2u)
+                    throw Failure(L"Guitar Hero's videos are not as expected.");
+                locale::add(std::string("gh1_") + video, "Guitar Hero: " + name->nodes[1].text);
+                locale::add(std::string("gh1_") + video + "_shop_desc", about->nodes[1].text);
+            }
+        }
+        void addGh1Videos(size_t disc, const std::vector<library::File> &files, std::vector<library::File> &out)
+        {
+            const auto wrong = [] { return Failure(L"Guitar Hero's videos are not as expected."); };
+            const auto put = [&](const std::string &name, const dtb::Node &root)
+            {
+                const auto made = ark::held(dtb::write(root));
+                out.push_back({name, made.size, 0u, made.read});
+            };
+            // The shop.
+            dtb::Macros none;
+            const auto sold = dtb::read("config/store.dta", none, [disc](const std::string &path) { return ark::readFile(disc, path); });
+            const dtb::Node *theirs = sold ? dtb::find(*sold, "video") : nullptr;
+            const auto its = std::find_if(files.rbegin(), files.rend(), [](const library::File &f) { return f.name == "config/gen/store.dtb"; });
+            auto store = its != files.rend() ? dtb::raw(whole(*its)) : std::optional(lists("config/gen/store.dtb"));
+            dtb::Node *ours = store ? child(*store, "video") : nullptr;
+            if (!theirs || !ours)
+                throw wrong();
+            for (const char *video : kGh1Videos)
+            {
+                const dtb::Node *one = dtb::find(*theirs, video);
+                if (!one)
+                    throw wrong();
+                dtb::Node as = *one;
+                as.nodes[0].text = std::string("gh1_") + video;
+                ours->nodes.push_back(std::move(as));
+            }
+            put("config/gen/store.dtb", *store);
+
+            // The tape in the shop with their own label on.
+            dtb::Node career = lists("ui/gen/career.dtb");
+            dtb::Node *shop = nullptr;
+            for (dtb::Node &n : career.nodes)
+                if (n.type == dtb::kCommand && n.nodes.size() > 2u && n.nodes[0].text == "new" && n.nodes[2].text == "store_panel")
+                    shop = &n;
+            dtb::Node *shown = shop ? child(*shop, "update_store_item_display") : nullptr;
+            const auto line = dtb::parse("(video {{store_video_panel find store_video.mat} set diffuse_tex {store_video_panel find {if_else {find_elem (gh1_video1 gh1_video2 gh1_video3) [item_name]} gh1_video.tex store_video.tex}}})");
+            if (!shown || shown->nodes.size() < 2u || shown->nodes[1].nodes.empty() || !line || line->nodes.size() != 1u)
+                throw wrong();
+            // Before its last, which is what it answers to any other kind.
+            shown->nodes[1].nodes.insert(shown->nodes[1].nodes.end() - 1, line->nodes[0]);
+            put("ui/gen/career.dtb", career);
+
+            const std::string tapes = "ui/gen/store_video.milo_ps2", picture = "../image/videocass.bmp";
+            const auto held = ark::readFile(0u, tapes), label = ark::readFile(disc, "ghui/image/gen/videocass.bmp_ps2");
+            auto tape = held ? milo::read(*held) : std::nullopt;
+            const auto tex = tape ? milo::find(*tape, "store_video.tex") : std::nullopt;
+            if (!tex || !label)
+                throw wrong();
+            milo::Bytes body = tape->bodies[*tex];
+            const auto name = std::search(body.begin(), body.end(), picture.begin(), picture.end());
+            const size_t at = static_cast<size_t>(name - body.begin()) + picture.size() + 9u;
+            if (name == body.end() || at + label->size() != body.size() || !std::equal(label->begin(), label->begin() + 14, body.begin() + static_cast<std::ptrdiff_t>(at)))
+                throw wrong();
+            std::copy(label->begin(), label->end(), body.begin() + static_cast<std::ptrdiff_t>(at));
+            milo::add(*tape, "Tex", "gh1_video.tex", std::move(body));
+            ark::addFile(tapes, milo::write(*tape));
+        }
+
         // The venue picker's pictures: those that come with the installer
         // (tools/venue_photos.py), and the page of GH2's own setlist.
         void addVenuePhotos(const fs::path &from)
@@ -745,6 +962,7 @@ namespace prepare
             auto words = its != theirs.end() ? dtb::raw(whole(its->second)) : std::optional(lists(locale));
             if (!words)
                 throw Failure(L"The words of " + wide(game) + L" could not be read.");
+            rename(*words);
             std::set<std::string> known;
             for (const dtb::Node &line : words->nodes)
                 known.insert(keyOf(line));
@@ -866,6 +1084,8 @@ namespace prepare
                     if (line && line->nodes.size() > 1u)
                         locale::add(std::string("gh1_") + name, line->nodes[1].text);
                 }
+                if (words)
+                    nameGh1Videos(*words);
                 addGuitarList(*at[kGh1], listed);
             }
             if (at[kGh80s])
@@ -892,8 +1112,15 @@ namespace prepare
             const auto slow = addLists(listed);
             installHiddenGuitars(); // the two models of them that each game shares
             addYellowFret();
+            addBrand();
             addVenuePhotos(job.program.parent_path() / "venues.bin");
+            addFilmRows();
             files = library::made();
+            if (at[kGh1])
+            {
+                addGh1Videos(*at[kGh1], files, listed);
+                files = library::made();
+            }
             const auto sound = [from = files, xbox = at[kGh2x]](const std::string &name) -> std::unique_ptr<vgs::Pcm>
             {
                 const auto its = std::find_if(from.begin(), from.end(), [&](const library::File &f) { return f.name == name; });
@@ -979,7 +1206,7 @@ namespace prepare
 
         void writeLibrary(Job &job, std::vector<library::File> &files)
         {
-            Step step(job, 450, 960, L"Writing the added songs, characters and venues");
+            Step step(job, 450, 920, L"Writing the added songs, characters and venues");
             // A song still to be encoded counts as an usual one's size.
             uint64_t all = 0u, done = 0u;
             for (const library::File &file : files)
@@ -1077,6 +1304,47 @@ namespace prepare
             list.close();
         }
 
+        // The films the shop sells, as they are on their discs. Not the games'
+        // openings, which are never shown.
+        void copyFilms(Job &job, DiscImage &game, const std::optional<size_t> &gh1)
+        {
+            Step step(job, 920, 960, L"Copying the videos");
+            const fs::path to = job.to / "VIDEOS";
+            std::error_code none;
+            fs::create_directories(to, none);
+            constexpr uint64_t kAll = 1800u << 20;
+            uint64_t done = 0u;
+            for (const char *name : {"HMX.PSS", "WG.PSS"})
+            {
+                copyFromDisc(game, std::string("VIDEOS/") + name, to / name, step, done, kAll);
+                done += fs::file_size(to / name);
+            }
+            if (!gh1)
+                return;
+            size_t copied = 0u;
+            std::vector<uint8_t> buffer(kChunk);
+            for (const library::File &file : library::disc(*gh1, "videos/"))
+                for (const auto &[name, as] : {std::pair("videos/wavegroup.pss", "WAVEGROUP.PSS"), std::pair("videos/character.pss", "CHARACTER.PSS"), std::pair("videos/venues.pss", "VENUES.PSS")})
+                    if (file.name == name)
+                    {
+                        step.say(L"Copying the videos: Guitar Hero");
+                        Out out(to / as);
+                        for (uint32_t at = 0u; at < file.size;)
+                        {
+                            const size_t want = std::min<size_t>(kChunk, file.size - at);
+                            if (file.read(at, buffer.data(), want) != want)
+                                throw Failure(L"The Guitar Hero disc image ends too soon. It may be a bad copy.");
+                            out.write(buffer.data(), want);
+                            at += static_cast<uint32_t>(want);
+                            step.at(done += want, kAll);
+                        }
+                        out.close();
+                        ++copied;
+                    }
+            if (copied != std::size(kGh1Videos))
+                throw Failure(L"Guitar Hero's videos are not as expected.");
+        }
+
         void copyLocal(const fs::path &from, const fs::path &to)
         {
             std::ifstream in(from, std::ios::binary);
@@ -1128,8 +1396,10 @@ namespace prepare
             uint64_t needed = 64u << 20, have = room("MAIN_0.ARK");
             for (int n = 0; const auto size = room(("ADDED_" + std::to_string(n) + ".ARK").c_str()); ++n)
                 have += size;
-            needed += uint64_t(arc.size);
-            if (!job.disc[kGh1].empty()) needed += 1300u << 20;
+            needed += uint64_t(arc.size) + (820u << 20); // and its films
+            for (const auto &film : fs::directory_iterator(job.to / "VIDEOS", none))
+                have += film.file_size(none);
+            if (!job.disc[kGh1].empty()) needed += 2150u << 20;
             if (!job.disc[kGh80s].empty()) needed += 1500u << 20;
             if (!job.disc[kGh2x].empty()) needed += 700u << 20;
             const auto space = fs::space(job.to, none);
@@ -1156,6 +1426,7 @@ namespace prepare
                     throw Failure(std::wstring(L"Could not read the archive of ") + kNames[d] + L".");
             auto files = convert(job, at);
             writeLibrary(job, files);
+            copyFilms(job, *game, at[kGh1]);
 
             Step last(job, 960, 999, L"Checking what was written");
             std::vector<uint8_t> ours(kChunk), disc(kChunk);

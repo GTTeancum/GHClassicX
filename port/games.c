@@ -859,6 +859,6 @@ int game_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_out)
         if (label) ask(f_003b9118, label, ask(f_002b7e50, at(message, 4), message, 0), 0);
         *value_out = 0;
     }
-    else return career_answer(what, which, message, value_out, type_out);
+    else return movie_answer(what, message, value_out, type_out) || career_answer(what, which, message, value_out, type_out);
     return 1;
 }

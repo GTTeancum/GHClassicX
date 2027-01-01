@@ -12,6 +12,8 @@ void sound_upload(u32 address, const u8* data, u32 size);
 float sound_heard(u32 stream);
 u64 machine_heard(void); // how many frames have left the speakers
 int sound_answer(u32* command, u8 data[16]);
+void sound_film(const s16* ring, u32 frames, const u32* written); // a film's, in place of the game's, which waits. 0: no more
+s64 sound_film_heard(void); // how many frames of it have left the speakers
 void sound_render(s16* stereo, unsigned frames); // 48 kHz, on the machine's sound thread
 void machine_lock(void); // between the game and that thread
 void machine_unlock(void);

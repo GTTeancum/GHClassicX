@@ -18,7 +18,7 @@ typedef uint32_t ogg_uint32_t; typedef int64_t ogg_int64_t; typedef uint64_t ogg
 H
 INC="-Iinstaller -Iinstaller/shim -I$out/include -Isrc -isystem $STRETCH/linear/include -isystem $STRETCH/signalsmith-stretch/include"
 SOURCES="installer/disc.cpp installer/answers.cpp installer/prepare.cpp installer/slowed.cpp installer/window.cpp
- src/disc/volume.cpp src/disc/crypt.cpp src/disc/sha1.cpp src/formats/dtb.cpp src/formats/dtb_text.cpp src/formats/midi.cpp
+ src/disc/volume.cpp src/disc/crypt.cpp src/disc/sha1.cpp src/formats/dtb.cpp src/formats/dtb_text.cpp src/formats/midi.cpp src/formats/bitmap.cpp
  src/milo/milo.cpp src/milo/objects.cpp src/gh1/install.cpp src/gh1/scene.cpp src/gh1/rig.cpp src/gh1/clips.cpp
  src/gh1/clip_set.cpp src/gh1/cameras.cpp src/gh1/crowd.cpp src/gh1/venues.cpp src/gh1/venue_scene.cpp src/gh1/scripts.cpp
  src/gh1/career.cpp src/gh1/menus.cpp src/gh1/menu_scripts.cpp src/gh1/look.cpp src/gh1/screen.cpp src/gh1/screens.cpp

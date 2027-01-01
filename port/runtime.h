@@ -55,6 +55,10 @@ int playing_with_gamepad(void);
 int playing_by_itself(void); // a test, which knows its way without a save and must not touch the player's
 u8* load_whole(const char* name, u32* size); // of any size, to be freed; 0 when there is none
 // games.c: what the other games bring to GH2.
+int movie_answer(u32 what, u32 message, u32* value, u32* type); // movies.c
+int packs_movie(int nth, char* token, unsigned room); // packs.c: 0 past the last
+int packs_film(const char* name, int* file, u64* at, u64* size);
+u32 pads_now(void); // remote.c
 void games_begin(void);
 void games_draw(void); // before each picture
 int game_places(const char* name, const char* in[3]);

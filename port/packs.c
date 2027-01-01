@@ -427,8 +427,8 @@ static void fitted_read(const struct Fitted* f, u32 at, u8* to, u32 size) {
 // Which of the pack's files are what to the game. A song, an outfit and a guitar each say where theirs are.
 static const char* pack_files(const struct Pack* p, int which) {
     char from[160];
-    static const char* const lists[] = {"songs", "characters", "guitars"};
-    for (int i = 0; i < 3; ++i) {
+    static const char* const lists[] = {"songs", "characters", "guitars", "movies"};
+    for (int i = 0; i < 4; ++i) {
         const struct Json* const all = get(p, p->tree, lists[i]);
         if (all) for EACH(one, all) if (!word_ok(text(p, one, "id", ""))) return "something in it has an id that cannot be used";
     }
@@ -480,6 +480,8 @@ static const char* pack_files(const struct Pack* p, int which) {
             if (!hold(which, text(p, finish, "model", ""), "char/og/guitars/gen/%s.milo_ps2", own(p, text(p, finish, "id", "")))) return "a guitar's model is not there";
         }
     }
+    const struct Json* const movies = get(p, p->tree, "movies");
+    if (movies) for EACH(movie, movies) if (!hold(which, text(p, movie, "file", ""), "videos/%s.pss", own(p, text(p, movie, "id", "")))) return "a movie's file is not there";
     return 0;
 }
 void packs_open(void) {
@@ -512,8 +514,8 @@ void packs_open(void) {
             if (p->tree) machine_drop(p->tree);
             continue;
         }
-        say("packs: %s, \"%s\": %d songs, %d characters, %d guitars\n", name, text(p, p->tree, "name", p->id), length(p, get(p, p->tree, "songs")),
-            length(p, get(p, p->tree, "characters")), length(p, get(p, p->tree, "guitars")));
+        say("packs: %s, \"%s\": %d songs, %d characters, %d guitars, %d movies\n", name, text(p, p->tree, "name", p->id), length(p, get(p, p->tree, "songs")),
+            length(p, get(p, p->tree, "characters")), length(p, get(p, p->tree, "guitars")), length(p, get(p, p->tree, "movies")));
         ++packs;
     }
     if (entry) { machine_drop(entry); entry = 0; }
@@ -715,6 +717,7 @@ static void words_added(void) {
                 is_said(skin, "_shop_desc", text(p, one, "description", about));
             }
         }
+        EVERY(movie, get(p, p->tree, "movies")) { const char* const id = own(p, text(p, movie, "id", "")); is_said(id, "", text(p, movie, "name", id)); }
         EVERY(person, get(p, p->tree, "characters")) {
             const char *const id = own(p, text(p, person, "id", "")), *const about = text(p, person, "description", "");
             is_said(id, "", text(p, person, "name", id));
@@ -916,5 +919,19 @@ void packs_settled(void) { // the game has read its lists
 int packs_song_venue(const char* song, char* to, unsigned room) { // where a pack's song is played
     for ALL_PACKS EVERY(one, get(p, p->tree, "songs"))
         if (!strcmp(own(p, text(p, one, "id", "")), song)) { snprintf(to, room, "%s", text(p, get(p, one, "quickplay"), "venue", "theatre")); return 1; }
+    return 0;
+}
+
+// --- Movies ---
+int packs_movie(int nth, char* token, unsigned room) { // 0 past the last
+    packs_open();
+    for ALL_PACKS EVERY(one, get(p, p->tree, "movies")) if (!nth--) { snprintf(token, room, "%s", own(p, text(p, one, "id", ""))); return 1; }
+    return 0;
+}
+int packs_film(const char* name, int* file, u64* at, u64* size) { // where a pack's movie lies in its zip
+    char path[96];
+    snprintf(path, sizeof path, "videos/%s", name);
+    const u64 hash = hashed(path);
+    for (u32 i = 0; i < helds; ++i) if (held[i].hash == hash) { *file = pack[held[i].pack].file; *at = held[i].at; *size = held[i].size; return 1; }
     return 0;
 }

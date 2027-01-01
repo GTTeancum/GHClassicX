@@ -16,8 +16,9 @@ This is not an emulator and not a remake. The PS2 game's own program is translat
 - **The Xbox 360 songs.** The ten extra songs on the Xbox 360 disc of Guitar Hero II sit in its setlist.
 - **Two players.** Face-off, pro face-off and co-op, with a venue picker for every venue you have installed.
 - **Practice mode**, including slowed-down recordings for the songs that never had them.
+- **The behind-the-scenes videos** of Guitar Hero and Guitar Hero II, bought in the shop and watched from the options menu.
 - **Calibration** for picture and sound on first start, and again whenever you like from the options or pause menu.
-- **DLC packs.** Songs, characters and guitars can be added as zip files in the game's `DLC` folder.
+- **DLC packs.** Songs, characters, guitars and videos can be added as zip files in the game's `DLC` folder.
 - **480i or 480p, in 4:3 or 16:9**, following your Xbox's own video settings.
 
 The target is a steady 60 frames a second on a stock 64 MB console without cutting back the picture. It is close. The busiest moments can still drop a frame.
@@ -25,7 +26,7 @@ The target is a steady 60 frames a second on a stock 64 MB console without cutti
 ## What you need
 
 - An original Xbox that can run homebrew. The standard 64 MB of memory is enough.
-- About 8 GB free on its hard drive with all four discs.
+- About 9 GB free on its hard drive with all four discs.
 - A Windows PC to prepare the game.
 - Your own disc images, as `.iso`:
 
@@ -67,7 +68,6 @@ To leave the game at any time and return to your dashboard:
 - Guitars and basses converted from your own Rock Band 2 (Wii) disc.
 - Careers and venues in DLC packs.
 - Quickplay with your own saved band, guitar and venue.
-- Movies, which are skipped for now.
 
 The full list is in [TODO.MD](TODO.MD).
 
