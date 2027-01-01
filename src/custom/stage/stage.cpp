@@ -279,7 +279,7 @@ namespace gh2::custom
         if (!band.camera.events.empty())
             out.push_back(std::move(band.camera));
         out.push_back(upcomingDrums(out.front(), kBeat));
-        if (midi::Track hand = bassHand(in.chart, in.toGh2); !hand.events.empty())
+        if (midi::Track hand = bassHand(band); !hand.events.empty())
             out.push_back(std::move(hand));
         return out;
     }

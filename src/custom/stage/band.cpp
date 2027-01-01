@@ -158,10 +158,9 @@ namespace gh2::custom
         // in a solo, AllChords where half its notes are chords, Linear
         // where three in five single notes are a lane from the one before
         // (trills and runs, a finger a lane), else Default. `places` and
-        // `maps` say which to make.
-        void fretHand(BandTracks &band, bool places, bool maps)
+        // `maps` say which to make, on `out`, for the part `lead` is.
+        void fretHand(const BandTracks &band, const Difficulty &lead, midi::Track &out, bool places, bool maps)
         {
-            const Difficulty &lead = band.in.lead;
             const auto &toGh2 = band.in.toGh2;
             const std::vector<uint32_t> &bars = band.bars;
             const size_t n = bars.size();
@@ -315,7 +314,7 @@ namespace gh2::custom
             if (maps && !partNotes[0])
             {
                 lastMap = "Default";
-                band.guitar.events.push_back(midi::text(0u, "[map HandMap_" + lastMap + kOpenHandMap + "]"));
+                out.events.push_back(midi::text(0u, "[map HandMap_" + lastMap + kOpenHandMap + "]"));
             }
             for (size_t i = 0; i < parts.size(); ++i)
             {
@@ -323,9 +322,9 @@ namespace gh2::custom
                 if (!partNotes[i])
                     continue;
                 if (places && k.fret != last)
-                    addShortNote(band.guitar, parts[i].from, static_cast<uint8_t>(39u + k.fret));
+                    addShortNote(out, parts[i].from, static_cast<uint8_t>(39u + k.fret));
                 if (maps && k.map() != lastMap)
-                    band.guitar.events.push_back(
+                    out.events.push_back(
                         midi::text(parts[i].from, std::string("[map HandMap_") + k.map() + kOpenHandMap + "]"));
                 last = k.fret;
                 lastMap = k.map();
@@ -433,8 +432,10 @@ namespace gh2::custom
         }
     }
 
-    midi::Track bassHand(const Chart &chart, const TickMap &toGh2)
+    midi::Track bassHand(const BandTracks &band)
     {
+        const Chart &chart = band.in.chart;
+        const auto &toGh2 = band.in.toGh2;
         midi::Track out;
         out.name = "PART BASS";
         const auto it = chart.parts.find(Part::Bass);
@@ -457,17 +458,30 @@ namespace gh2::custom
             for (const Span &s : it->second[d].starPower)
                 addNote(out, toGh2(s.tick), toGh2(s.tick + s.length), static_cast<uint8_t>(67u + 12u * d));
         }
-        if (const auto *track = stageTrack(chart, "PART BASS"))
+        const Difficulty &most = fullest(it->second);
+        if (most.gems.empty())
+            return out;
+        // Co-op's second player stands in for BAND BASS's bassist and goes
+        // by this track (midi_parsers.dta, player1_parser): without its
+        // [play] they idle through the song.
+        const auto *track = stageTrack(chart, "PART BASS");
+        addMemberCues(out, memberCues(track), playingRuns(toGh2Sorted(ticksOf(most.gems), toGh2)), toGh2);
+        bool placed = false;
+        if (track)
         {
             for (const Chart::Mark &m : track->marks)
                 if (m.pitch >= 40u && m.pitch <= 59u)
+                {
                     addNote(out, toGh2(m.tick), toGh2(m.tick + m.length), m.pitch);
+                    placed = true;
+                }
             for (const Chart::Cue &c : track->cues)
                 if (c.text.rfind("[map StrumMap_", 0) == 0)
                     out.events.push_back(midi::text(toGh2(c.tick), c.text == "[map StrumMap_SlapBass]"
                                                                        ? c.text
                                                                        : "[map StrumMap_Default]"));
         }
+        fretHand(band, most, out, !placed, false);
         return out;
     }
 
@@ -493,7 +507,7 @@ namespace gh2::custom
                     mapped |= map->rfind("[map HandMap_", 0) == 0;
                 }
         }
-        fretHand(band, !placed, !mapped);
+        fretHand(band, band.in.lead, band.guitar, !placed, !mapped);
     }
 
     std::vector<uint32_t> addDrummer(BandTracks &band)

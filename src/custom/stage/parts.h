@@ -50,11 +50,6 @@ namespace gh2::custom
     // Its lane, empty for none.
     std::string_view gh2Lane(const std::string &text);
 
-    // PART BASS as GH2's bassist's strumming hand reads it (bass_strum):
-    // the bass part's frets each difficulty, an open on green, and its
-    // slap where the chart says.
-    midi::Track bassHand(const Chart &chart, const TickMap &toGh2);
-
     // What addStage's steps share: the lead part's ticks and playing
     // runs, the band's beat and bars, and the tracks being made.
     struct BandTracks
@@ -68,6 +63,12 @@ namespace gh2::custom
         std::vector<Chart::Cue> guitaristCues;
         midi::Track drums, bass, keys, singer, triggers, camera;
     };
+
+    // PART BASS as GH2 reads it: the bass part's frets each difficulty for
+    // the strumming hand (bass_strum), an open on green; its slap where the
+    // chart says; and for co-op's second player when it plays and its fret
+    // hand's place, each the chart's, else made.
+    midi::Track bassHand(const BandTracks &band);
 
     // PART GUITAR's play state, then its fret hand: the chart's places
     // and maps, else made.

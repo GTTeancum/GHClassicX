@@ -844,7 +844,11 @@ namespace
         {
             CHECK(notesOf(band.back(), 96u, 100u) == std::vector<uint32_t>({0u, 480u}));
             const auto bassTexts = textsOf(band.back());
-            CHECK(bassTexts.size() == 1u && bassTexts[0].second == "[map StrumMap_SlapBass]");
+            // Co-op's second player goes by this track: it says when to play
+            // and where the hand is.
+            const std::vector<std::pair<uint32_t, std::string>> bassSaid = {{0u, "[play]"}, {0u, "[map StrumMap_SlapBass]"}};
+            CHECK(bassTexts == bassSaid);
+            CHECK(!notesOf(band.back(), 40u, 59u).empty());
             const auto played = textsOf(band[1]);
             CHECK(!played.empty() && played.front().first == 0u && played.front().second == "[play]");
         }

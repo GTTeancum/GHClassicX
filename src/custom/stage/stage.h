@@ -13,8 +13,9 @@
 //                repeats), the same for each part alike, busier higher,
 //                solos and taps highest, and a hand map a part by what it
 //                plays: chords, runs and trills, solos, the rest
-//   PART BASS    the bass part's frets for the bassist's strumming hand, and
-//                its [map StrumMap_SlapBass]
+//   PART BASS    the bass part's frets for the bassist's strumming hand, its
+//                [map StrumMap_SlapBass], and for co-op's second player its
+//                [play] and [idle] and fret hand's place, as PART GUITAR's
 //   BAND BASS    the bassist, and 36 a speaker pulse on each hit: the bass
 //                part's, else the kicks, else the beat
 //   BAND DRUMS   the drummer, 36 a kick (the drums' kicks, Chart::kicks, else beats
