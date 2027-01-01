@@ -364,6 +364,14 @@ void n_GetFileInfo__7ArchivePCcRiRUiT2T2(void) { // archive, name, &part, &offse
     const char *name = A1 ? TEXT(A1) : "", *in[3];
     while (name[0] == '.' && name[1] == '/') name += 2;
     added_open();
+    char lent[160];
+    if (packs_lent(name, lent, sizeof lent)) { // the game's own look needs the name in its memory: as one of its words
+        const __typeof__(R) kept = R;
+        const u32 word = game_word(lent);
+        R = kept;
+        R.r[5] = (s32)word;
+        name = TEXT(word);
+    }
     for (int i = 0, n = *name && added_files ? game_places(name, in) : 0; i < n; ++i) {
         u32 part, at, size;
         const int packed = !*in[i] ? packs_find(name, library_size, added_read, &part, &at, &size) : 0; // players' packs, after what a guest career or venue has of its own

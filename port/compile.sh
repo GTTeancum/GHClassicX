@@ -7,7 +7,7 @@ export USB='-I/c/nxdk/lib/usb/libusbohci/inc -I/c/nxdk/lib/usb/libusbohci_xbox -
 one() {
     case $1 in */code_*) OPT=${SMALL:--Os};; esac # most of the game's code runs once a picture, and waiting for it to come costs more than running it
     o=build/port/obj/$(basename "$1" .c).obj
-    if [ -f "$o" ] && [ "$o" -nt "$1" ] && [ "$o" -nt port/compile.sh ] && [ "$o" -nt port/ps2.h ] && [ "$o" -nt port/gpu.h ] && [ "$o" -nt build/port/programs.h ] && { [ "$1" != port/saves.c ] || [ "$o" -nt build/port/setup.h ]; } && { [ "$1" != port/games.c ] || [ "$o" -nt build/port/games.h ]; } && [ "$o" -nt port/runtime.h ] && [ "$o" -nt port/data.h ] && [ "$o" -nt build/port/gen/functions.h ] && [ "$o" -nt build/port/gen/calls.h ]; then return 0; fi
+    if [ -f "$o" ] && [ "$o" -nt "$1" ] && [ "$o" -nt port/compile.sh ] && [ "$o" -nt port/ps2.h ] && [ "$o" -nt port/gpu.h ] && [ "$o" -nt build/port/programs.h ] && { [ "$1" != port/saves.c ] || [ "$o" -nt build/port/setup.h ]; } && { [ "$1" != port/games.c ] || [ "$o" -nt build/port/games.h ]; } && { { [ "$1" != port/packs.c ] && [ "$1" != port/moves.c ]; } || [ "$o" -nt port/moves.h ]; } && [ "$o" -nt port/runtime.h ] && [ "$o" -nt port/data.h ] && [ "$o" -nt build/port/gen/functions.h ] && [ "$o" -nt build/port/gen/calls.h ]; then return 0; fi
     /c/nxdk/bin/nxdk-cc -DXBOX $OPT -march=pentium3 -mfpmath=sse -fno-strict-aliasing -fno-math-errno -fwrapv -fno-delete-null-pointer-checks -Xclang -no-enable-noundef-analysis -ffp-contract=off -ffunction-sections \
         $([ "$1" = port/memory.c ] && echo -fno-builtin) -w -Iport -Ibuild/port -Ibuild/port/gen -I/c/nxdk/lib/pbkit $([ "$1" = port/pads.c ] && echo $USB) -c "$1" -o "$o" 2> "$o.log" || { echo "FAILED $1"; grep -m3 error "$o.log"; return 1; }
 }

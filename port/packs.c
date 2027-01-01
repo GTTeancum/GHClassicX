@@ -427,8 +427,8 @@ static void fitted_read(const struct Fitted* f, u32 at, u8* to, u32 size) {
 // Which of the pack's files are what to the game. A song, an outfit and a guitar each say where theirs are.
 static const char* pack_files(const struct Pack* p, int which) {
     char from[160];
-    static const char* const lists[] = {"songs", "characters", "guitars", "movies"};
-    for (int i = 0; i < 4; ++i) {
+    static const char* const lists[] = {"songs", "characters", "guitars", "venues", "movies"};
+    for (int i = 0; i < 5; ++i) {
         const struct Json* const all = get(p, p->tree, lists[i]);
         if (all) for EACH(one, all) if (!word_ok(text(p, one, "id", ""))) return "something in it has an id that cannot be used";
     }
@@ -480,6 +480,19 @@ static const char* pack_files(const struct Pack* p, int which) {
             if (!hold(which, text(p, finish, "model", ""), "char/og/guitars/gen/%s.milo_ps2", own(p, text(p, finish, "id", "")))) return "a guitar's model is not there";
         }
     }
+    const struct Json* const venues = get(p, p->tree, "venues");
+    if (venues) for EACH(venue, venues) { // what it has not of its own is that of the GH2 venue it is like: packs_lent
+        const char *const at = text(p, venue, "files", ""), *const id = own(p, text(p, venue, "id", "")), *const like = text(p, venue, "like", "");
+        if (!word_ok(like) || !*like) return "a venue is not like any of GH2's";
+        static const struct { const char *file, *to; int its, needed; } parts[] = { // its: the name is its own, not the other's
+            {"venue.dtb", "world/%s/gen/%s.dtb", 1, 1}, {"shots.milo", "world/%s/gen/%s.milo_ps2", 1, 1}, {"shots_versus.milo", "world/%s/gen/%s_mp.milo_ps2", 1, 1},
+            {"shots_coop.milo", "world/%s/gen/%s_coop.milo_ps2", 1, 1}, {"people.milo", "world/%s/gen/%s_chars.milo_ps2", 0, 1}, {"room.milo", "world/%s/og/gen/%s_geom.milo_ps2", 0, 1},
+            {"lights.milo", "world/%s/og/gen/%s_lighting.milo_ps2", 0, 0}, {"photo.bmp", "ui/image/gen/ghc_venue_%s.png_ps2", 1, 1}, {"photo_small.bmp", "ui/image/gen/ghc_spot_%s.png_ps2", 1, 1}};
+        for (unsigned i = 0; i < sizeof parts / sizeof *parts; ++i) {
+            snprintf(from, sizeof from, "%s/%s", at, parts[i].file);
+            if (!hold(which, from, parts[i].to, id, parts[i].its ? id : like) && parts[i].needed) { say("packs: %s: ", from); return "a venue's file is not there"; }
+        }
+    }
     const struct Json* const movies = get(p, p->tree, "movies");
     if (movies) for EACH(movie, movies) if (!hold(which, text(p, movie, "file", ""), "videos/%s.pss", own(p, text(p, movie, "id", "")))) return "a movie's file is not there";
     return 0;
@@ -514,8 +527,8 @@ void packs_open(void) {
             if (p->tree) machine_drop(p->tree);
             continue;
         }
-        say("packs: %s, \"%s\": %d songs, %d characters, %d guitars, %d movies\n", name, text(p, p->tree, "name", p->id), length(p, get(p, p->tree, "songs")),
-            length(p, get(p, p->tree, "characters")), length(p, get(p, p->tree, "guitars")), length(p, get(p, p->tree, "movies")));
+        say("packs: %s, \"%s\": %d songs, %d characters, %d guitars, %d venues, %d movies\n", name, text(p, p->tree, "name", p->id), length(p, get(p, p->tree, "songs")),
+            length(p, get(p, p->tree, "characters")), length(p, get(p, p->tree, "guitars")), length(p, get(p, p->tree, "venues")), length(p, get(p, p->tree, "movies")));
         ++packs;
     }
     if (entry) { machine_drop(entry); entry = 0; }
@@ -526,7 +539,7 @@ void packs_open(void) {
 
 // --- Built scripts (.dtb): the lists the packs' things join ---
 // A cipher's seed, a 1, then the file's array: how many, 4 bytes, and each value's kind and self.
-enum { INTEGER = 0, FLOAT = 1, SYMBOL = 5, UNHANDLED = 6, ELSE = 8, ENDIF = 9, ARRAY = 16, COMMAND = 17, STRING = 18, PROPERTY = 19, DEFINE = 32 };
+enum { INTEGER = 0, FLOAT = 1, SYMBOL = 5, UNHANDLED = 6, ELSE = 8, ENDIF = 9, ARRAY = 16, COMMAND = 17, STRING = 18, PROPERTY = 19, DEFINE = 32, MERGE = 34 };
 static struct { u8* p; u32 at, rest, room; int full; } made; // bytes [0, at) and [rest, room) are the file's, those between are free
 static void bytes(const void* from, u32 n) {
     if (made.full || n > made.rest - made.at) { made.full = 1; return; }
@@ -691,6 +704,15 @@ static void guitar_scenes(void) {
         begin(); sym(own(p, text(p, one, "id", ""))); finish();
     }
 }
+static void venues_listed(void) { for ALL_PACKS EVERY(one, get(p, p->tree, "venues")) sym(own(p, text(p, one, "id", ""))); }
+static void venue_scripts(void) { // each is a file beside its scenes
+    char name[96];
+    for ALL_PACKS EVERY(one, get(p, p->tree, "venues")) { const char* const id = own(p, text(p, one, "id", "")); snprintf(name, sizeof name, "%s/%s.dta", id, id); lettered(MERGE, name); }
+}
+static void venue_drums(void) { // the game looks for the kit that has the venue's name in its own
+    char name[96];
+    for ALL_PACKS EVERY(one, get(p, p->tree, "venues")) { snprintf(name, sizeof name, "dw_%s_drums", own(p, text(p, one, "id", ""))); begin(); sym(name); finish(); }
+}
 static void is_said(const char* token, const char* more, const char* words) {
     char name[96];
     snprintf(name, sizeof name, "%s%s", token, more);
@@ -718,6 +740,7 @@ static void words_added(void) {
             }
         }
         EVERY(movie, get(p, p->tree, "movies")) { const char* const id = own(p, text(p, movie, "id", "")); is_said(id, "", text(p, movie, "name", id)); }
+        EVERY(venue, get(p, p->tree, "venues")) { const char* const id = own(p, text(p, venue, "id", "")); is_said(id, "", text(p, venue, "name", id)); }
         EVERY(person, get(p, p->tree, "characters")) {
             const char *const id = own(p, text(p, person, "id", "")), *const about = text(p, person, "description", "");
             is_said(id, "", text(p, person, "name", id));
@@ -785,7 +808,8 @@ static struct { const char *name, *in[3]; void (*add)(void), (*also)(void); cons
     {"config/gen/gh2.dtb", {"characters"}, people_added, sets_added, {"ghc", "songs"}},
     {"ui/gen/ui.dtb", {"LOAD_CHARACTERS"}, order_added},
     {"ui/eng/gen/locale.dtb", {0}, words_added},
-    {"char/gen/char_objects.dtb", {"OutfitLoader", "types", "guitar"}, guitar_scenes},
+    {"char/gen/char_objects.dtb", {"OutfitLoader", "types", "guitar"}, guitar_scenes, venue_drums, {"OutfitLoader", "types", "drummer"}},
+    {"world/gen/world_objects.dtb", {0}, venue_scripts},
 };
 enum { LISTS = sizeof list / sizeof *list };
 static void ciphered(u8* b, u32 n, u32 seed) { // PS2's, its own inverse
@@ -817,7 +841,7 @@ static u32 left_out(u32 of, u32 end, const char* key) { // the file's end, once 
 static u32 joined(u32 end, const char* const* in_, int l, void (*add)(void)) {
     u32 of = 1;
     for (int i = 0; i < 3 && in_[i]; ++i) if (!(of = in_array(of, end, in_[i]))) { say("packs: %s has no %s\n", list[l].name, in_[i]); return end; }
-    if (l == SCENES && !((of = in_array(of, end, "category")) && (of = in_array(of, end, "guitars")))) { say("packs: no list of guitar scenes\n"); return end; }
+    if (l == SCENES && !((of = in_array(of, end, "category")) && (of = in_array(of, end, !strcmp(in_[2], "drummer") ? "drums" : "guitars")))) { say("packs: no list of guitar scenes\n"); return end; }
     if (l == MENUS) of = inside(of);
     if (!add_from(of, end)) return end;
     add();
@@ -844,6 +868,7 @@ static int make(int l, int (*read)(const char* name, u32 at, void* to, u32 size)
             }
             end = joined(end, in_, l, finishes_joined);
         }
+        if (l == PEOPLE && end) end = joined(end, (const char* const[3]){"venues"}, l, venues_listed);
         if (l == PEOPLE) for ALL_PACKS EVERY(person, get(p, p->tree, "characters")) if (end && joins(p, person)) { // more for a character there is
             joining_pack = p;
             joining = person;
@@ -922,7 +947,7 @@ int packs_song_venue(const char* song, char* to, unsigned room) { // where a pac
     return 0;
 }
 
-// --- Movies ---
+// --- Venues ---
 int packs_movie(int nth, char* token, unsigned room) { // 0 past the last
     packs_open();
     for ALL_PACKS EVERY(one, get(p, p->tree, "movies")) if (!nth--) { snprintf(token, room, "%s", own(p, text(p, one, "id", ""))); return 1; }
@@ -933,5 +958,41 @@ int packs_film(const char* name, int* file, u64* at, u64* size) { // where a pac
     snprintf(path, sizeof path, "videos/%s", name);
     const u64 hash = hashed(path);
     for (u32 i = 0; i < helds; ++i) if (held[i].hash == hash) { *file = pack[held[i].pack].file; *at = held[i].at; *size = held[i].size; return 1; }
+    return 0;
+}
+int packs_venue(int nth, char* token, unsigned room, const char** name, const char** of) { // its name, and the pack's; 0 past the last
+    packs_open();
+    for ALL_PACKS EVERY(one, get(p, p->tree, "venues")) if (!nth--) {
+        snprintf(token, room, "%s", own(p, text(p, one, "id", "")));
+        *name = text(p, one, "name", p->id);
+        *of = text(p, one, "game", text(p, p->tree, "name", p->id));
+        return 1;
+    }
+    return 0;
+}
+const char* packs_venue_like(const char* token) { // the venue of GH2's it was made round, or 0 when it is no pack's
+    for ALL_PACKS EVERY(one, get(p, p->tree, "venues")) if (!strcmp(own(p, text(p, one, "id", "")), token)) return text(p, one, "like", "");
+    return 0;
+}
+int packs_lent(const char* name, char* to, unsigned room) { // a file a pack's venue has not, by the name of the one GH2 has for the venue it is like
+    packs_open();
+    if (!packs || (strncmp(name, "world/", 6) && strncmp(name, "char/og/drums/", 14)) || packs_size(name) >= 0) return 0;
+    for ALL_PACKS EVERY(one, get(p, p->tree, "venues")) {
+        char token[2 * WORD + 2];
+        snprintf(token, sizeof token, "%s", own(p, text(p, one, "id", "")));
+        const char *const like = text(p, one, "like", ""), *from = name;
+        const size_t n = strlen(token), m = strlen(like);
+        const char* at = strstr(from, token);
+        if (!at) continue;
+        unsigned o = 0;
+        for (; at; from = at + n, at = strstr(from, token)) {
+            if (o + (size_t)(at - from) + m >= room) return 0;
+            memcpy(to + o, from, (size_t)(at - from)); o += (unsigned)(at - from);
+            memcpy(to + o, like, m); o += (unsigned)m;
+        }
+        if (o + strlen(from) >= room) return 0;
+        strcpy(to + o, from);
+        return 1;
+    }
     return 0;
 }

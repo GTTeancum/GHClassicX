@@ -11,8 +11,9 @@ void camera_shot(int kind) {
     if (kind < 0 || kind >= CAMERA_KINDS) return;
     const u32 config = U32(0x3e0000 - 23800), venue = config ? U32(config + 612) : 0;
     if (!venue) return;
+    const char *const own = (const char*)AT(venue), *const like = packs_venue_like(own), *const at = like ? like : own; // a pack's has the cameras of the one it is like
     for (unsigned v = 0; v < sizeof table / sizeof *table; ++v) {
-        if (strcmp((const char*)AT(venue), table[v].venue)) continue;
+        if (strcmp(at, table[v].venue)) continue;
         // the one asked for, then the same people nearer or further, then the whole band
         const int who = kind / 4, how = kind % 4;
         const int instead[] = {kind, who * 4 + 1, who * 4 + 2, who * 4 + 3, how, 1, 0};

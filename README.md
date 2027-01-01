@@ -18,7 +18,7 @@ This is not an emulator and not a remake. The PS2 game's own program is translat
 - **Practice mode**, including slowed-down recordings for the songs that never had them.
 - **The behind-the-scenes videos** of Guitar Hero and Guitar Hero II, bought in the shop and watched from the options menu.
 - **Calibration** for picture and sound on first start, and again whenever you like from the options or pause menu.
-- **DLC packs.** Songs, characters, guitars and videos can be added as zip files in the game's `DLC` folder.
+- **DLC packs.** Songs, characters, outfits, guitars, venues and videos can be added as zip files in the game's `DLC` folder.
 - **480i or 480p, in 4:3 or 16:9**, following your Xbox's own video settings.
 
 The target is a steady 60 frames a second on a stock 64 MB console without cutting back the picture. It is close. The busiest moments can still drop a frame.
@@ -66,7 +66,7 @@ To leave the game at any time and return to your dashboard:
 ## Still to come
 
 - Guitars and basses converted from your own Rock Band 2 (Wii) disc.
-- Careers and venues in DLC packs.
+- Careers in DLC packs.
 - Quickplay with your own saved band, guitar and venue.
 
 The full list is in [TODO.MD](TODO.MD).
@@ -80,7 +80,7 @@ This is set up for the machine it is developed on, so expect to adjust paths. It
 | [`port/`](port) | The Xbox game: the translator, and the new code around the original |
 | [`installer/`](installer) | The Windows installer |
 | [`src/`](src) | Shared code from the PC project, used to read and convert the discs |
-| [`tools/dlc/`](tools/dlc) | Tools that make DLC packs |
+| [`tools/dlc/`](tools/dlc) | Tools that make DLC packs, and [how to rebuild the mod packs](tools/dlc/README.md) from your own discs |
 | [`xbox/`](xbox) | An earlier Xbox attempt, of which only small pieces are still used |
 
 ## Use of AI

@@ -1,7 +1,7 @@
 """RB2 Wii archive: rb2.py ls <regex> | get <name> <out>"""
 import os,sys;HERE=os.path.dirname(os.path.abspath(__file__)).replace("\\","/")+"/";WORK=os.environ["DLC_WORK"].replace("\\","/").rstrip("/")+"/" # the folder with what was taken off the discs, and where what is made goes
 import struct,sys,re
-S=WORK+"rb2/x/files/gen/"
+S=os.environ.get("DLC_RB2",WORK+"rb2/x/files").replace("\\","/").rstrip("/")+"/gen/" # the disc's files
 def plain(d):
     k=struct.unpack_from("<i",d)[0]; o=bytearray(len(d)-4)
     for i in range(4,len(d)):

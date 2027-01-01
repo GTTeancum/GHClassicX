@@ -75,6 +75,7 @@ class Sheet:
     def pearl(s,B=PEARL,col=(246,247,250)): s.part(B,lambda d,w,h,im:im.paste(Image.fromarray((np.clip(.86+.05*np.sin(np.mgrid[0:h,0:w][0]/26+np.mgrid[0:h,0:w][1]/60),0,1)[...,None]*np.array(col)).astype('u1'))))
     def round(s,col,shine=34): s.part(BACK,lambda d,w,h,im:[d.line((0,y,w,y),fill=tuple(int(min(255,v+shine*np.exp(-((y/h-.4)/.07)**2))) for v in col)) for y in range(h)]) # the neck's back
     def out(s,size=512): return np.asarray(Image.fromarray((np.clip(s.t,0,1)*255).astype('u1')).resize((size,size),Image.LANCZOS)).astype('f4')/255
+BARS=False # the tremolo arms: off, and no hand can run through one
 def board(scale,span,frets,inlay,wood=(30,25,24),edge=(238,234,220),wire=(200,200,196),seed=9): # inlay(d,fret places,w,h,im); edge None: no binding
     def f(d,w,h,im):
         r=np.random.default_rng(seed); d.rectangle((0,0,w,h),fill=wood)

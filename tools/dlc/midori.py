@@ -60,11 +60,19 @@ def with_local(b,cls,l,w):
     """a Trans or a Mesh with another place"""
     o=17 if cls=='Mesh' else 13; assert struct.unpack_from('<I',b,o-4 if cls=='Mesh' else 0)[0]==9,cls
     return b[:o]+l.astype('<f4').tobytes()+w.astype('<f4').tobytes()+b[o+96:]
-def pieces(ms,B):
+def in_green(uv,T):
+    """The second outfit's green hair kept to its own part of the picture: it ran on into the teeth beside it"""
+    q=uv*512; hair=np.zeros(len(uv),bool)
+    for t in T:
+        u,v=q[t].T
+        if u.min()>251 and u.min()<350 and u.max()<383 and v.max()<66: hair[t]=True
+    q[hair]=q[hair].clip((252.6,2.6),(352.4,64.4)); return q/512
+def pieces(ms,B,green=False):
     """her triangles in meshes of four bones at the most: [(verts, faces, bones, part)]"""
     out=[]
     for part,m in enumerate(ms):
         p=np.array(m['p'])@A*S; n=np.array(m['n'])@A; n/=np.maximum(np.linalg.norm(n,axis=1,keepdims=True),1e-6); uv=np.array(m['uv']); W=[]
+        if green: uv=in_green(uv,m['t'])
         for b,w in zip(m['b'],m['w']):
             d={}
             for i,q in zip(b,w):
@@ -112,10 +120,26 @@ def picture(like,which):
         p=[pal[4*i:4*i+4] for i in range(256)]
         for k in range(0,256,32): p[k+8:k+16],p[k+16:k+24]=p[k+16:k+24],p[k+8:k+16]
         pal=b''.join(p)
+    if which!='1': pal,px=edged(pal,px)
     return like[:13]+struct.pack('<3I',512,512,8)+ps(f'midori_{which}.png')+tail+bytes(head)+pal+px
 SWIZZLED=True
+def edged(pal,px):
+    """Each dot all there or not at all, and the clear ones in the nearest hair's colour. The game drops only what is
+    nearly clear: a faint dot hides the lock behind it, and shows what is behind them both."""
+    from scipy.ndimage import distance_transform_edt
+    q=np.frombuffer(pal,'u1').reshape(256,4).copy(); o=np.arange(256)
+    if SWIZZLED:
+        for k in range(0,256,32): o[k+8:k+16],o[k+16:k+24]=np.arange(k+16,k+24),np.arange(k+8,k+16)
+    c=q[o]; a=np.frombuffer(px,'u1').reshape(512,512).copy(); full=int(c[:,3].max()); solid=c[:,3]>=full/2
+    clear=~solid[a]; spare=np.flatnonzero(~solid); assert len(spare),'no clear colours'
+    at=distance_transform_edt(clear,return_distances=False,return_indices=True); near=c[a[tuple(at)]][clear][:,:3].astype(float) # what each clear dot is beside
+    mid=near[np.linspace(0,len(near)-1,len(spare)).astype(int)]
+    for _ in range(12):
+        w=((near[:,None]-mid[None])**2).sum(2).argmin(1); mid=np.array([near[w==k].mean(0) if (w==k).any() else mid[k] for k in range(len(mid))])
+    c[solid,3]=full; c[spare,:3]=mid.round(); c[spare,3]=0; a[clear]=spare[((near[:,None]-mid[None])**2).sum(2).argmin(1)]
+    q[o]=c; print('  hair edges: clear dots',int(clear.sum()),'in',len(spare),'colours'); return q.tobytes(),a.tobytes()
 def model(src,name,out):
-    x=milo.parse(gh2.read(src,own=True)); B=frame(x); which=name[-1]; ms=ngc.skin(open(T+f'gh3keep/models+guitarists+midori_{which}.skin.ps2','rb').read()); locks=(1,) if which=='1' else (1,2,3,4,5); specks=(2,) if which=='1' else (); P=pieces(ms,B)
+    x=milo.parse(gh2.read(src,own=True)); B=frame(x); which=name[-1]; ms=ngc.skin(open(T+f'gh3keep/models+guitarists+midori_{which}.skin.ps2','rb').read()); locks=(1,) if which=='1' else (1,2,3,4,5); specks=(2,) if which=='1' else (); P=pieces(ms,B,which!='1')
     d=milo.Dir(); d.version=24; d.cls,d.name,d.hash,d.root=x.cls,name,x.hash,x.root; d.entries=[];d.bodies=[]
     def named(b):
         '''the donor's own name and her clip sets' as this outfit's'''
@@ -146,7 +170,7 @@ def model(src,name,out):
         if c=='Mat' and n!='shadow.mat':
             i=b.index(b'.tex'); s=next(q for q in range(i,0,-1) if struct.unpack_from('<I',b,q-4)[0]==i+4-q); b=b[:s-4]+ps('midori.tex')+b[i+4:]
             n={hair:'midori_hair.mat',torso:'midori.mat'}.get(n,n)
-            if n=='midori_hair.mat' and which!='1': b=b[:39]+b'\1'+b[40:] # cut out by its alpha: the clear ends of one lock would hide the next
+            if n=='midori_hair.mat' and which!='1': b=b[:13]+struct.pack('<I',1)+b[17:39]+b'\1'+b[40:] # cut out by its alpha and never blended: the clear ends of one lock would hide the next
         if c=='Group':
             names=[q for q,_ in (ns if n=='shadow' or 'shadow' in n else new)]; b,had=group(b,names); print('  group',n,len(had),'->',len(names),[h for h in had if h not in gone])
         add(c,n,b)

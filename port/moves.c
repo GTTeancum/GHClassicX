@@ -60,7 +60,7 @@ enum { PELVIS, SPINE1, SPINE2, SPINE3, NECK, GUITAR, LEFT, CLAVICLE = 0, UPPER, 
 _Static_assert(RIGHT_FINGERS + FINGERS == BONES, "names");
 static const signed char above[LEFT_FINGERS] = {-1, PELVIS, SPINE1, SPINE2, SPINE3, PELVIS,
     NECK, LEFT, LEFT + 1, LEFT + 2, PELVIS, LEFT + 4, LEFT + 5, LEFT + 6, NECK, RIGHT, RIGHT + 1, RIGHT + 2, PELVIS, RIGHT + 4, RIGHT + 5, RIGHT + 6, GUITAR, GUITAR, STRUM, FRET};
-static int over(int bone) { return bone < LEFT_FINGERS ? above[bone] : (bone - LEFT_FINGERS) % 3 ? bone - 1 : bone < RIGHT_FINGERS ? LEFT + PALM : RIGHT + PALM; }
+static int over(const struct Body* b, int bone) { return b->chest && (bone == LEFT || bone == RIGHT) ? SPINE3 : bone < LEFT_FINGERS ? above[bone] : (bone - LEFT_FINGERS) % 3 ? bone - 1 : bone < RIGHT_FINGERS ? LEFT + PALM : RIGHT + PALM; }
 
 typedef struct { const u8 *at, *end; int bad; } Read;
 static u32 whole(Read* r) { u32 v = 0; if (r->end - r->at < 4) { r->bad = 1; r->at = r->end; return 0; } memcpy(&v, r->at, 4); r->at += 4; return v; }
@@ -89,7 +89,13 @@ static int body_part(struct Body* b, const char* kind, u32 kind_n, const char* n
     past(&r, 1);
     const char* const up = letters(&r, &n);
     if (r.bad) return 0;
-    const int is = bone_of(up, n), want = over(bone);
+    const int is = bone_of(up, n);
+    if (bone == LEFT || bone == RIGHT) { // GH2 has both ways
+        const u8 chest = is == SPINE3;
+        if (b->has[LEFT + RIGHT - bone] && b->chest != chest) return 0;
+        b->chest = chest;
+    }
+    const int want = over(b, bone);
     if (want >= 0 && is != want) return 0; // hung otherwise: not a skeleton moves can be fitted to
     b->has[bone] = 1;
     return 1;
@@ -104,7 +110,7 @@ int body_ready(const struct Body* b) {
     return 1;
 }
 static M place(const struct Body* b, int bone) { const float(*l)[3] = b->local[bone]; return (M){v3(l[0]), v3(l[1]), v3(l[2]), v3(l[3])}; }
-static M standing(const struct Body* b, int bone) { M m = place(b, bone); for (int up = over(bone); up >= 0; up = over(up)) { const M u = place(b, up); m = in(&m, &u); } return m; }
+static M standing(const struct Body* b, int bone) { M m = place(b, bone); for (int up = over(b, bone); up >= 0; up = over(b, up)) { const M u = place(b, up); m = in(&m, &u); } return m; }
 
 // --- A move ---
 enum { SETS = 3, CHANNELS = 128 };
@@ -263,7 +269,7 @@ static void hands_on_guitar(Set* set, const struct Body* base, const struct Body
 int moves_fit(u8* at, u8* end, const struct Body* base, const struct Body* own) {
     static Set set[SETS]; // one move at a time
     Set* s;
-    if (!sets_read(at, end, set)) return 0;
+    if (base->chest != own->chest || !sets_read(at, end, set)) return 0;
     if (!number_at(set, PELVIS, POS, 0, &s)) { hands_on_guitar(set, base, own); return 1; }
     const int frames = set[0].frames;
     const float legs = (reach(own, LEFT, KNEE) + reach(own, RIGHT, KNEE)) / (reach(base, LEFT, KNEE) + reach(base, RIGHT, KNEE));
@@ -275,12 +281,12 @@ int moves_fit(u8* at, u8* end, const struct Body* base, const struct Body* own) 
         if (spot) { float f[3]; memcpy(f, spot, 12); f[0] *= legs; f[1] *= legs; memcpy(spot, f, 12); }
         posed(set, base, i, a, 0, LEFT_FINGERS);
         for (int k = 0; k < LEFT_FINGERS; ++k) {
-            A[k] = over(k) < 0 ? a[k] : in(&a[k], &A[over(k)]);
+            A[k] = over(base, k) < 0 ? a[k] : in(&a[k], &A[over(base, k)]);
             b[k] = a[k];
             if (k != PELVIS && k != GUITAR && k != STRUM && k != FRET && k != STRUM_HAND && k != FRET_HAND) b[k].at = v3(own->local[k][3]);
         }
         b[PELVIS].at = (V){a[PELVIS].at.x * legs, a[PELVIS].at.y * legs, own_ankle + (a[PELVIS].at.z - ankle) * legs};
-        for (int k = 0; k < LEFT_FINGERS; ++k) if (k != GUITAR) B[k] = over(k) < 0 ? b[k] : over(k) == GUITAR || over(k) == STRUM || over(k) == FRET ? A[k] : in(&b[k], &B[over(k)]);
+        for (int k = 0; k < LEFT_FINGERS; ++k) if (k != GUITAR) B[k] = over(base, k) < 0 ? b[k] : over(base, k) == GUITAR || over(base, k) == STRUM || over(base, k) == FRET ? A[k] : in(&b[k], &B[over(base, k)]);
         // The guitar: from a point between hips and shoulders, as it was from that point.
         const V was = add(by(A[PELVIS].at, .65f), by(add(A[LEFT + UPPER].at, A[RIGHT + UPPER].at), .175f)), is = add(by(B[PELVIS].at, .65f), by(add(B[LEFT + UPPER].at, B[RIGHT + UPPER].at), .175f));
         B[GUITAR] = A[GUITAR];
@@ -302,8 +308,8 @@ int moves_fit(u8* at, u8* end, const struct Body* base, const struct Body* own) 
             static const u8 changed[6] = {UPPER, FORE, PALM, THIGH, KNEE, ANKLE};
             for (int k = 0; k < 6; ++k) {
                 const int bone = side + changed[k];
-                if (k % 3 == 2) { const V at_ = add(turned(v3(own->local[bone][3]), &B[over(bone)]), B[over(bone)].at); B[bone] = A[bone]; B[bone].at = at_; } // hands and feet turned as they were
-                b[bone] = from(&B[bone], &B[over(bone)]);
+                if (k % 3 == 2) { const V at_ = add(turned(v3(own->local[bone][3]), &B[over(base, bone)]), B[over(base, bone)].at); B[bone] = A[bone]; B[bone].at = at_; } // hands and feet turned as they were
+                b[bone] = from(&B[bone], &B[over(base, bone)]);
             }
         }
         for (int side = LEFT; side <= RIGHT; side += SIDE_) for (int k = UPPER; k <= ANKLE; ++k) put_axes(set, side + k, i, &b[side + k]);

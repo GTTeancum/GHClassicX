@@ -3,7 +3,7 @@ import os,sys;HERE=os.path.dirname(os.path.abspath(__file__)).replace("\\","/")+
 import struct,sys,zlib,re
 sys.path.insert(0,HERE+"..")
 from inventory import Ark
-G=WORK+"disc/GEN/"
+G=os.environ.get("DLC_GAME",WORK+"disc").replace("\\","/").rstrip("/")+"/GEN/" # the prepared game
 def fnv(n):
     h=0xcbf29ce484222325
     for c in n.encode("latin1"): h=((h^c)*0x100000001b3)&(2**64-1)

@@ -754,7 +754,7 @@ void n_GetVenueForSong__C12CampaignDataG6Symbol(void) { // of a song no career h
 }
 void n_IsVenueUnlockedQuickplay__C8CampaignG6Symbol(void) {
     const char* const venue = TEXT(A1);
-    if (!career_on() && (!strncmp(venue, "gh1_", 4) || !strncmp(venue, "gh80s_", 6))) GIVE(1);
+    if (!career_on() && (!strncmp(venue, "gh1_", 4) || !strncmp(venue, "gh80s_", 6) || packs_venue_like(venue))) GIVE(1);
     else o_IsVenueUnlockedQuickplay__C8CampaignG6Symbol();
 }
 

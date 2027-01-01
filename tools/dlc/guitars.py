@@ -19,14 +19,15 @@ def of_gh2(j): # a pack's list of guitars, told so
     return j
 def listed():
     """id, type, name, about, [(finish's id, name, how it is made)]"""
-    import rbany,hhtele,lp3,ml79,explorer,rick330
+    import rbany,hhtele,lp3,ml79,explorer,rick330,westone,snakebyte,strat as st_,tele as te_,cloud,clementine
+    strats=lambda want:[(k,v[0],('strat',k)) for k,v in st_.FINISH.items() if want(k)]
     old=lambda ks:[(k,F.FINISHES[k][4],('old',k)) for k in ks]
-    o=[('strat','guitar','Fender Stratocaster','Contoured body, three pickups and a sound that has been on records since 1954.',
-        old(STRAT)+[('strat_metal','Metallic Blue',('customs','blue_sss')),('strat_cherry','Cherry Sunburst',('strats2','cherry_sss')),('strat_rallye','Rallye Orange',('strats2','rallye_sss'))]),
-       ('strath','guitar','Fender Stratocaster HSS','A Strat with a humbucker at the bridge, for when a single coil will not do.',
-        [('strath_black','Black Metallic',('customs','black_hss')),('strath_metal','Metallic Blue',('customs','blue_hss')),('strath_cherry','Cherry Sunburst',('strats2','cherry_hss')),('strath_rallye','Rallye Orange',('strats2','rallye_hss'))]),
-       ('tele','guitar','Fender Telecaster','The first solid body electric to sell by the thousand: two pickups, one slab of ash, plenty of twang.',old(TELE)),
-       ('teleh','guitar','Fender Telecaster HH','The old slab with a pair of humbuckers: less twang, more teeth.',[('teleh_'+k,v[0],('hhtele',k)) for k,v in hhtele.COLOURS.items()]),
+    def plain(mod,name,pre,as_): return [(as_+k[len(pre):],v[0],(name,k)) for k,v in mod.FINISH.items() if k.startswith(pre)]
+    o=[('strat','guitar','Fender Stratocaster','Contoured body, three pickups and a sound that has been on records since 1954.',plain(st_,'strat','sc_','strat_')),
+       ('strath','guitar','Fender Stratocaster HSS','A Strat with a humbucker at the bridge, for when a single coil will not do.',plain(st_,'strat','hss_','strath_')),
+       ('tele','guitar','Fender Telecaster','The first solid body electric to sell by the thousand: two pickups, one slab of ash, plenty of twang.',plain(te_,'tele','std_','tele_')),
+       ('teleh','guitar','Fender Telecaster HH','The old slab with a pair of humbuckers: less twang, more teeth.',plain(te_,'tele','hh_','teleh_')),
+       ('zilla','guitar','Godzilla Telecaster','A monster on the body and a city on the neck. The city loses.',[('zilla_paisley','Black Paisley',('tele','zilla'))]),
        ('srv','guitar',"SRV's Stratocaster",'Played until the paint gave up, then played some more.',[('srv_worn','Worn Sunburst',('strats2','srv_sss'))]),
        ('frank','guitar','Frankenstrat','Built from spare parts, bicycle paint and tape. It changed everything.',[('frank_red','Red, White and Black',('frank','frank')),('frank_yellow','Black and Yellow',('frank','yellow')),('frank_white','White and Black',('frank','white'))]),
        ('dean','guitar','Dean From Hell','Lightning on a Dean ML, won, sold, given back and never put down again.',[('dean_bolt','Lightning',('dean','dean'))]),
@@ -38,6 +39,16 @@ def listed():
        ('ml','guitar','Dean ML','Three points, a winged V and room for your elbow.',[('ml_'+k,v[0],('ml79',k)) for k,v in ml79.FINISH.items()]),
        ('explorer','guitar','Gibson Explorer','',[(k,v[0],('explorer',k)) for k,v in explorer.FINISH.items()]),
        ('rick330','guitar','Rickenbacker 330/12','Twelve strings, one very recognisable jangle.',[('rick_'+k,v[0],('rick330',k)) for k,v in rick330.FINISH.items()]),
+       ('westone','guitar','Electra-Westone X189','Two humbuckers, a single coil and a name change halfway through 1984.',[('westone_'+k,v[0],('westone',k)) for k,v in westone.FINISH.items()]),
+       ('snakebyte','guitar','ESP Snakebyte',"James Hetfield's own drawing, sharpened and plugged in.",[('snake_'+k,v[0],('snakebyte',k)) for k,v in snakebyte.FINISH.items()]),
+       ('homeless','guitar','Arm the Homeless','Built from parts, rebuilt from better parts, and never once in standard issue.',strats(lambda k:k=='homeless')),
+       ('monterey','guitar','Monterey Stratocaster','Hand painted for one night in June of 1967.',strats(lambda k:k=='monterey')),
+       ('rocky','guitar','Rocky','A 1961 Stratocaster, a pot of day-glo paint and a Beatle with a free afternoon.',strats(lambda k:k=='rocky')),
+       ('bluestrat','guitar',"Billie Joe Armstrong's Blue",'A birthday present at eleven. Still on the road.',strats(lambda k:k.startswith('blue'))),
+       ('hmstrat','guitar','Heavy Metal Stratocaster','Built in 1988 for people who found the old one too polite.',strats(lambda k:k.startswith('hm_'))),
+       ('cloud','guitar','Cloud','A scroll, a symbol and a whole lot of purple rain.',[('cloud_'+k,v[0],('cloud',k)) for k,v in cloud.FINISH.items()]),
+       ('paisley','guitar',"Brad Paisley's Telecaster",'Flowers on the guard, gravel in the twang.',[('paisley_'+k,te_.FINISH[k][0],('tele',k)) for k in('silver','black','esquire','lost','pink')]),
+       ('clementine','guitar','Clementine','Roadie tested. Demon approved.',[('clem_'+k,v[0],('clementine',k)) for k,v in clementine.FINISH.items()]),
        ('lespaul','guitar','Les Paul','',[('lp_woden',lp3.FINISH['two_woden'][0],('lp3','two_woden'))])]
     about={'falcon':'Big, bright and dressed for the occasion.','5120':'A hollow body with twang to spare.','jaguar01':'Short scale, chrome everywhere, made for the surf.','kingv03':'All points. Handle with care.',
      'precision01':'The bass on more records than any other.','precision02':'Block markers and a matching head, loud as it looks.','precision04':'Where the electric bass began.','precision05':'The workhorse, ready for the road.',
@@ -48,6 +59,12 @@ def listed():
         k={'5120':'g5120','jaguar01':'jaguar','kingv03':'kingv','precision01':'pbass62','precision02':'pbassbb','precision04':'pbass51','precision05':'pbass','jazz01':'jbass62','jazz02':'jbass75','jazz03':'jbass24','mustang01':'mustang','kelly04':'kelly'}.get(m,m)
         o.append((k,'guitar' if m in('falcon','5120','jaguar01','kingv03') else 'bass',name,about[m],[(f'{k}_{i+1}',w,('rb2',m,i)) for i,(_,_,_,w) in enumerate(fs)]))
     return o
+HELD=('strat','strath','tele','teleh','zilla','westone','snakebyte','homeless','monterey','rocky','bluestrat','hmstrat','cloud','paisley','clementine') # in the workshop's pack only, until they are let into the others
+def of_pack(pack): return [g for g in listed() if (g[0] in HELD)==(pack=='workshop')]
+def in_pack(pack):
+    """All of them as that pack's pack.json lists them"""
+    return of_gh2([{'id':k,'type':t,'name':n,'description':d,'finishes':[{'id':f,'name':w,'description':w+' finish.','model':f'guitars/{f}.milo','material':f'{pack}_{f}.mat'} for f,w,_ in fs]} for k,t,n,d,fs in of_pack(pack)])
+def jobs(pack,want=()): return [(f'{pack}_{k}',how,kind,S+f'pack/guitars/{k}.milo') for _,kind,_,_,fs in of_pack(pack) for k,_,how in fs if not want or any(w in k for w in want)]
 def own_strings(m):
     """The strings a Rock Band 2 model has, in its body's space, as (places, normals, pictures, triangles)"""
     import rbany,customs
@@ -79,7 +96,7 @@ def made(how):
             import rbany; q=rbany.main(what); pic=rbany.finish(what,how[2]); s=own_strings(what)
         elif kind=='ps10': import ps10; q=ps10.model(what); pic=ps10.paint(what); s=drawn_strings(ps10.strings())
         elif kind in('carrstar','redspecial'): mod=__import__(kind); q=mod.model(); pic=mod.paint(); s=drawn_strings(mod.strings())
-        elif kind in('explorer','rick330'): import importlib; mod=importlib.import_module(kind); q=mod.model(what); pic=mod.paint(what); s=drawn_strings(mod.strings())
+        elif kind in('explorer','rick330','westone','snakebyte','strat','tele','cloud','clementine'): import importlib; mod=importlib.import_module(kind); q=mod.model(what); pic=mod.paint(what); s=drawn_strings(mod.strings(what) if mod.strings.__code__.co_argcount else mod.strings())
         elif kind=='ml79': import ml79; q=ml79.model(what); pic=ml79.paint(what); s=drawn_strings(ml79.strings())
         elif kind=='lp3': import lp3; q=lp3.model(what); pic=lp3.paint(what); s=drawn_strings(lp3.strings())
         elif kind=='dean': import dean; q=dean.model(); pic=dean.paint(); s=drawn_strings(dean.strings())
@@ -124,6 +141,5 @@ def job(a): return scene(*a)
 if __name__=='__main__':
     import multiprocessing as mp
     pack=sys.argv[1]; want=sys.argv[2:]; os.makedirs(S+'pack/guitars',exist_ok=True)
-    J=[(f'{pack}_{k}',how,kind,S+f'pack/guitars/{k}.milo') for _,kind,_,_,fs in listed() for k,_,how in fs if not want or any(w in k for w in want)]
     with mp.Pool(8) as p:
-        for l in p.imap(job,J,chunksize=1): print(l,flush=True)
+        for l in p.imap(job,jobs(pack,want),chunksize=1): print(l,flush=True)

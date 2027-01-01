@@ -665,19 +665,34 @@ void n_GetVenueIndex__10GameConfig(void) { // the game counts along GH2's own
     if (on) GIVE(hall_now(on)); else o_GetVenueIndex__10GameConfig();
 }
 
+u32 game_word(const char* text) { return symbol(text); }
+
 // --- The venues of every game, in one list, for multiplayer ---
 // GH2's as they are unlocked, the guests' all; one a career only borrows is there already.
 static struct Spot { u8 whose, which; } spot[128];
 static int spots;
-static u32 spot_venue(int i) { return i >= 0 && i < spots ? hall(spot[i].whose, spot[i].which) : U32(NOTHING); }
+enum { A_PACKS = 255 }; // whose: a pack's, by its number among theirs
+static int pack_spot(int i, char token[64], const char** name, const char** of) { return i >= 0 && i < spots && spot[i].whose == A_PACKS && packs_venue(spot[i].which, token, 64, name, of); }
+static u32 spot_venue(int i) {
+    char token[64];
+    const char *name, *of;
+    if (pack_spot(i, token, &name, &of)) return symbol(token);
+    return i >= 0 && i < spots ? hall(spot[i].whose, spot[i].which) : U32(NOTHING);
+}
 static int spot_of(u32 venue) { for (int i = 0; i < spots; ++i) if (spot_venue(i) == venue) return i; return -1; }
 static void spots_found(void) {
     spots = 0;
     for (int c = 0; c < careers(); ++c)
         for (int i = 0; i < halls(c) && spots < (int)(sizeof spot / sizeof *spot); ++i)
             if (hall_open(c, i) && spot_of(hall(c, i)) < 0) spot[spots++] = (struct Spot){(u8)c, (u8)i};
+    char token[64];
+    const char *name, *of;
+    for (int i = 0; spots < (int)(sizeof spot / sizeof *spot) && packs_venue(i, token, sizeof token, &name, &of); ++i) spot[spots++] = (struct Spot){A_PACKS, (u8)i};
 }
 static const char* spot_name(int i) { // as its own game calls it
+    char its[64];
+    const char *name, *of;
+    if (pack_spot(i, its, &name, &of)) return name;
     const int c = i >= 0 && i < spots ? spot[i].whose : 0;
     const char* const token = TEXT(spot_venue(i));
     const size_t n = strlen(career[c].name);
@@ -754,8 +769,10 @@ int career_answer(u32 what, u32 which, u32 message, u32* value_out, u32* type_ou
     else if (is(what, "venue_spot")) { *value_out = spot_picture("ui/image/%sghc_spot_%s.png", nth); *type_out = SYMBOL; }
     else if (is(what, "venue_name")) { *value_out = symbol(spot_name(nth)); *type_out = SYMBOL; }
     else if (is(what, "venue_game")) { // whose it is
-        const int c = nth >= 0 && nth < spots ? spot[nth].whose : 0;
-        *value_out = symbol(!c ? "Guitar Hero II" : !strcmp(career[c].name, "gh1") ? "Guitar Hero" : !strcmp(career[c].name, "gh80s") ? "Rocks the 80s" : career[c].title);
+        char its[64];
+        const char *name, *of = 0;
+        const int packed = pack_spot(nth, its, &name, &of), c = !packed && nth >= 0 && nth < spots ? spot[nth].whose : 0;
+        *value_out = symbol(packed ? of : !c ? "Guitar Hero II" : !strcmp(career[c].name, "gh1") ? "Guitar Hero" : !strcmp(career[c].name, "gh80s") ? "Rocks the 80s" : career[c].title);
         *type_out = SYMBOL;
     }
     else return 0;

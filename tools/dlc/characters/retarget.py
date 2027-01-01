@@ -5,7 +5,7 @@ SRC=HERE+'/../../../port/moves.c'; LIB=os.environ['DLC_WORK']+'/moves.dll'; BONE
 if not os.path.exists(LIB) or os.path.getmtime(LIB)<max(os.path.getmtime(SRC),os.path.getmtime(SRC[:-1]+'h')):
     subprocess.run(['C:/msys64/clang64/bin/clang.exe','-O2','-Wall','-Wextra','-Werror','-DMOVES_ALONE','-shared','-static','-o',LIB,SRC,'-Wl,--export-all-symbols'],check=True,env={**os.environ,'PATH':'C:/msys64/clang64/bin;'+os.environ['PATH']})
 L=ctypes.CDLL(LIB)
-class Body(ctypes.Structure): _fields_=[('local',ctypes.c_float*(BONES*12)),('has',ctypes.c_uint8*BONES)]
+class Body(ctypes.Structure): _fields_=[('local',ctypes.c_float*(BONES*12)),('has',ctypes.c_uint8*BONES),('chest',ctypes.c_uint8)]
 class Things(ctypes.Structure): _fields_=[('a',ctypes.c_uint32*4),('list',ctypes.c_uint8*(24<<10))]
 def blocks(b):
     m,first,n,big=struct.unpack_from('<4I',b); o=first
