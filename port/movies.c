@@ -9,7 +9,7 @@
 #include "gpu.h"
 #include "sound.h"
 
-enum { PACK = 16 << 10, PIECE = 8 * PACK, SOUND = 1 << 17, SHEETS = 4, AT_MOST = 9, AT_LEAST = 5, TICKS_MS = 294912 }; // SOUND: in frames, 2.7 s
+enum { PACK = 16 << 10, PIECE = 8 * PACK, SOUND = 1 << 17, SHEETS = 4, AT_MOST = 12, AT_LEAST = 5, TICKS_MS = 294912 }; // SOUND: in frames, 2.7 s
 enum { SKIPS = 2 | 0x20 | 0x40 | 0x800 }; // green, red, a gamepad's A and B, and Start
 static struct {
     int file, opened; // opened: it is a file of its own, to be closed
@@ -99,11 +99,14 @@ static int wants_out(int* let_go) { // pressed since it began: what chose the fi
     if (!now) *let_go = 1;
     return *let_go && now;
 }
+static u64 spent[3]; // on making pictures, telling them apart, painting
 static u32 since(u64 then) { return (u32)((machine_ticks() - then) / TICKS_MS); }
 static void show(struct Image* sheets, u32* last_used) {
     struct FilmFrame* now = 0;
     u32 begins = 0, fields = 0, late = 0, left_out = 0, shown = 0, worst = 0, painted = ~0u; // in half pictures, the sheet's among them
     int let_go = 0, on = -1, combed = 0, started = 0, slow = 0;
+    memset(spent, 0, sizeof spent);
+    u32 paints = 0;
     s64 at = -1;
     u32 up = 0, down = 0;
     u64 began = machine_ticks();
@@ -134,7 +137,9 @@ static void show(struct Image* sheets, u32* last_used) {
                 if (now) { begins += fields; film_put_back(now); }
                 now = next;
                 fields = now->fields;
+                const u64 t = machine_ticks();
                 combed = film_combed(m.film, now);
+                spent[1] += machine_ticks() - t;
                 ++shown;
             }
             if (now && want >= begins + fields) {
@@ -153,9 +158,11 @@ static void show(struct Image* sheets, u32* last_used) {
                 int k = on;
                 for (int i = 0; i < SHEETS; ++i) if (i != on && (s32)(last_used[i] - seen) <= 0 && (k == on || (s32)(last_used[i] - last_used[k]) < 0)) k = i;
                 if (k != on) {
+                    const u64 t = machine_ticks();
                     film_paint(m.film, now, field < 0 ? -1 : field ^ now->bottom_first, gpu_memory(sheets[k].block), sheets[k].width);
                     __asm__ volatile("sfence");
                     on = k;
+                    spent[2] += machine_ticks() - t; ++paints;
                     painted = wanted;
                 }
             }
@@ -163,13 +170,16 @@ static void show(struct Image* sheets, u32* last_used) {
         const u32 made = since(from);
         if (made > worst) worst = made;
         int how = FILM_BUSY;
-        for (feed(started ? (u64)(sound_film_heard() > 0 ? sound_film_heard() : 0) : 0); since(from) < 12 && how == FILM_BUSY;) how = film_step(m.film);
+        u64 t = machine_ticks();
+        for (feed(started ? (u64)(sound_film_heard() > 0 ? sound_film_heard() : 0) : 0); since(from) < 15 && how == FILM_BUSY;) how = film_step(m.film);
+        spent[0] += machine_ticks() - t;
         if (how == FILM_BROKEN) { m.trouble = film_trouble(m.film); break; }
         present(on < 0 ? 0 : &sheets[on], film_broad(m.film));
         if (on >= 0) last_used[on] = gpu_picture();
         if (wants_out(&let_go)) { left_out = 1; break; }
         if (!started && since(began) > 8000) { m.trouble = "it does not come"; say("movie: %u KB read, %u of sound, %d pictures, room %u, %d\n", (u32)(m.taken >> 10), m.sounds, film_waiting(m.film), film_room(m.film), how); break; }
     }
+    say("movie: %u us for a picture made, %u to tell, %u to paint, %u painted, %u us in all\n", (u32)(spent[0] * 1000 / TICKS_MS / (shown + 1)), (u32)(spent[1] * 1000 / TICKS_MS / (shown + 1)), (u32)(spent[2] * 1000 / TICKS_MS / (paints + 1)), paints, since(began) * 1000);
     say("movie: %u pictures, %u times the next was late, %u left out to catch up, painting took %u ms at most%s\n", shown, late, film_left_out(m.film), worst, left_out ? ", ended by the player" : "");
 }
 static int find_film(const char* name) {

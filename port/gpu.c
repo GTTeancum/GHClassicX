@@ -754,6 +754,8 @@ static void lay(const struct Image* from, float x, float y, float w, float h, in
     struct Constants c = {.clip = {{1}, {0, 1}, {0, 0, 1}, {0, 0, 0, 1}}, .tint = {1, 1, 1, 1}, .ambient = {1, 1, 1, 1},
                           .mode = {1, 1, 0, 1}, .u = {1}, .v = {0, 1}};
     const struct State s = {.image = from, .blend = blend, .whole = whole};
+    enum { CORNERS_KEPT = 0x1710 }; // the chip keeps corners by their number alone: these must not be those of the rectangle before
+    pb_end(push1(pb_begin(), CORNERS_KEPT, 0));
     gpu_draw(&m, &c, &s);
     gpu_free(m.block);
 }

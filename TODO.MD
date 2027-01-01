@@ -10,6 +10,5 @@
 7. Quickplay with your own band, as the user's earlier version had. Further down the road. Builds on costume select.
    - Blue becomes the fourth button on the quickplay setlist. Green goes on to character, guitar and venue; blue skips those and starts the song with your saved preferences: the one set saved in the band menu, whichever band was played last. Each of green's screens opens on the song's own pick.
    - The preferences are set and saved in a new band menu inside the current Manage Band (Options): the band and your character, outfits for everyone (each can wear their GH1 or GH2 one), your instrument and a favorite venue.
-8. Videos: see on the Xbox that Guitar Hero II's two keep up with their sound without leaving pictures out. In Xemu they do not; Guitar Hero's do.
-9. Guitars: two at once, a wired 360 guitar, a guitar through an OGX360, and a PS2 guitar through a PS2 to Xbox adapter (it has to pass on the "left" these guitars always hold down).
-10. A DLC pack's `pack.json` says of each venue it brings its name, the game it comes from (any text, shown as written) and its photo, for the venue picker. Packs hold songs, guitars and characters so far, no venues. The picker takes any number: each needs two pictures as `tools/venue_photos.py` makes them.
+8. Guitars: two at once, a wired 360 guitar, a guitar through an OGX360, and a PS2 guitar through a PS2 to Xbox adapter (it has to pass on the "left" these guitars always hold down).
+9. A DLC pack's `pack.json` says of each venue it brings its name, the game it comes from (any text, shown as written) and its photo, for the venue picker. Packs hold songs, guitars and characters so far, no venues. The picker takes any number: each needs two pictures as `tools/venue_photos.py` makes them.

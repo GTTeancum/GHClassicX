@@ -174,6 +174,8 @@ static void flat(u8* to, int stride, int value, int add) { // a block of one val
 }
 
 // --- Taking from other pictures ---
+// The console waits long for what is not in its cache, and can wait for four such at once: what comes next is asked for early.
+#define SOON(at) __asm__ volatile("prefetcht0 (%0)" : : "r"(at))
 // Eight dots at a time. Of four the processor makes the middle of two middles, which is 1 too much where both were rounded up.
 static const u8 ones[8] __attribute__((aligned(8))) = {1, 1, 1, 1, 1, 1, 1, 1};
 #define ROWS(make, mix) for (const u8 *s = from + x, *below = s + stride, *const end = s + h * stride; s != end; s += stride, below += stride, d += stride) \
@@ -196,7 +198,12 @@ static void part(u8* to, const u8* from, int stride, int wide, int tall, int x, 
     const int most_x = (wide - w) * 2, most_y = (tall - h) * 2; // a film that points outside gets the edge
     sx = sx < 0 ? 0 : sx > most_x ? most_x : sx;
     sy = sy < 0 ? 0 : sy > most_y ? most_y : sy;
-    copy(to + y * stride + x, from + (sy >> 1) * stride + (sx >> 1), stride, w, h, (sx & 1) | (sy & 1) << 1, mix);
+    from += (sy >> 1) * stride + (sx >> 1);
+    const u8* s = from;
+    for (int i = h + (sy & 1); i; --i, s += stride) { SOON(s); SOON(s + w); SOON(s + w * 3); } // and what the block beside it will likely take
+    to += y * stride + x;
+    if (!mix) { s = to + w * 2; for (int i = h; i; --i, s += stride) SOON(s); }
+    copy(to, from, stride, w, h, (sx & 1) | (sy & 1) << 1, mix);
 }
 // field: -1 the whole; else which lines of the one being made, from which lines of the other.
 static void predict(const struct Film* f, const struct FilmFrame* from, int column, int row, int to_field, int of_field, const int v[2], int mix) {
@@ -539,7 +546,7 @@ const char* film_trouble(const struct Film* f) { return f->trouble; }
 // --- A dot of the other moment that is well outside the two it lies between has moved: theirs takes its place ---
 enum { LITTLE = 4 };
 static const u8 little[8] __attribute__((aligned(8))) = {LITTLE, LITTLE, LITTLE, LITTLE, LITTLE, LITTLE, LITTLE, LITTLE};
-#define APART "movq (%1,%0), %%mm0\n movq (%2,%0), %%mm1\n movq (%3,%0), %%mm3\n movq %%mm0, %%mm2\n movq %%mm0, %%mm5\n pminub %%mm1, %%mm0\n pmaxub %%mm1, %%mm2\n" \
+#define APART "prefetchnta 96(%1,%0)\n prefetchnta 96(%2,%0)\n prefetchnta 96(%3,%0)\n movq (%1,%0), %%mm0\n movq (%2,%0), %%mm1\n movq (%3,%0), %%mm3\n movq %%mm0, %%mm2\n movq %%mm0, %%mm5\n pminub %%mm1, %%mm0\n pmaxub %%mm1, %%mm2\n" \
               "movq %%mm3, %%mm4\n psubusb %%mm3, %%mm0\n psubusb %%mm2, %%mm4\n por %%mm4, %%mm0\n" /* mm0: how far outside */
 static void within(u8* to, const u8* above, const u8* line, const u8* below, int n) {
     __SIZE_TYPE__ i = (__SIZE_TYPE__)-(__INTPTR_TYPE__)n;
@@ -569,7 +576,7 @@ int film_combed(const struct Film* f, const struct FilmFrame* p) {
 static const s16 sums[8][4] __attribute__((aligned(8))) = {FOUR(128), FOUR(149 * 32), FOUR(204 * 32), FOUR(-104 * 32), FOUR(-50 * 32), FOUR(258 * 32), FOUR(1), FOUR(0x1010)};
 static void paint_line(const u8* y, const u8* cb, const u8* cr, u32* to, int n) {
     for (int x = 0; x < n; x += 8) __asm__ volatile(
-        "pxor %%mm7, %%mm7\n movd (%1), %%mm0\n movd (%2), %%mm1\n punpcklbw %%mm7, %%mm0\n punpcklbw %%mm7, %%mm1\n psubw (%4), %%mm0\n psubw (%4), %%mm1\n psllw $5, %%mm0\n psllw $5, %%mm1\n"
+        "prefetchnta 96(%0)\n prefetchnta 64(%1)\n prefetchnta 64(%2)\n pxor %%mm7, %%mm7\n movd (%1), %%mm0\n movd (%2), %%mm1\n punpcklbw %%mm7, %%mm0\n punpcklbw %%mm7, %%mm1\n psubw (%4), %%mm0\n psubw (%4), %%mm1\n psllw $5, %%mm0\n psllw $5, %%mm1\n"
         "movq %%mm0, %%mm2\n movq %%mm1, %%mm3\n pmulhw 32(%4), %%mm2\n pmulhw 24(%4), %%mm3\n pmulhw 40(%4), %%mm0\n pmulhw 16(%4), %%mm1\n paddw %%mm3, %%mm2\n" // mm0 blue, mm1 red, mm2 green
         "movq (%0), %%mm3\n psubusb 56(%4), %%mm3\n movq %%mm3, %%mm4\n punpcklbw %%mm7, %%mm3\n punpckhbw %%mm7, %%mm4\n psllw $5, %%mm3\n psllw $5, %%mm4\n pmulhw 8(%4), %%mm3\n pmulhw 8(%4), %%mm4\n"
         "paddw 48(%4), %%mm3\n paddw 48(%4), %%mm4\n"
