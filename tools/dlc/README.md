@@ -12,7 +12,7 @@ Words after the folder make only that part: `take`, `characters`, `guitars`, `rb
 - `DLC_GAME`: the folder whose `GEN` holds the prepared Guitar Hero II, as the installer makes it. `DLC_WORK/disc` when it is not given.
 - `DLC_DISCS`: a folder with the PS2 discs' images, one `.iso` in each of `d_gh3` (Guitar Hero III), `d_wt` (World Tour), `d_ghm` (Metallica) and `d_bh` (Band Hero). The USA versions were used.
 - `DLC_RB2`: the files of Rock Band 2's Wii disc, the folder with `gen/main_wii.hdr` in it. `DLC_WORK/rb2/x/files` when it is not given. `take` reads the guitars and basses from it: for `rb2`, and for the few other guitars that borrow a part.
-- `painters/art`: pictures of the real guitars' artwork, which are not in the repository. Every Stratocaster and Telecaster needs `fender.png`; Godzilla, Clementine, Rocky, Monterey, Arm the Homeless, Blue, the paisleys and the camouflage Snakebyte need their own. Without them `guitars` stops at the first that is missing.
+- `painters/art`, which is here: pictures of the real guitars' artwork, for Fender's name, Godzilla, Clementine, Rocky, Monterey, Arm the Homeless, Blue, the paisleys and the camouflage Snakebyte.
 
 ## What comes out
 
@@ -25,6 +25,20 @@ Words after the folder make only that part: `take`, `characters`, `guitars`, `rb
 | `gh3v.zip` | Backyard Bash | `gh3venue.py`, `gh3photo.py`, `gh3venuepack.py` |
 
 Stevie Ray and Dimebag are made in [characters](characters/README.md).
+
+## Song upgrades
+
+A pack can give a song the game already has a second part, so that it can be played in co-op. The song stays one song: career, quickplay and practice play it as before, and co-op plays the upgrade in its place. This is what Guitar Hero II does for its own songs with a co-op recording.
+
+`upgrade.py pack recipe.json out.zip` makes the pack that is handed out. It holds the added part's notes and how its sound is to be split, and nothing from the game. `upgrade.py finish pack.zip out.zip` makes the one the game plays, from the player's own prepared game (`DLC_GAME`): it takes the bass out of the song's backing with Demucs (`DLC_SPLITTER`, its models beside it; nothing is downloaded), and adds the part to the song's own notes. The guitar's sound is copied as it is, and the two halves of the backing add up to the original. That takes about two minutes a song, and 35 MB each.
+
+In `pack.json`:
+
+    "upgrades": [{"song": "killerqueen", "files": "upgrades/killerqueen", "audio": {...}}]
+
+- `song` is the game's own name for it. One that is not in the player's game, or that has a second part already, is left out, and the log says so.
+- `files` has `coop.vgs` and, when the song's notes need the part added, `coop.mid`. A pack that is not finished has `bass.mid` instead and adds nothing yet.
+- `audio` says what each channel is, as for a pack's own songs. `finish` writes it.
 
 ## Adding an outfit
 
