@@ -10,6 +10,7 @@ WORK = os.environ["DLC_WORK"].replace("\\", "/").rstrip("/") + "/"
 # Where a song is played and by whom, which its package cannot say in GH2's names.
 STAGE = {"everlong": ("theatre", "alterna1"), "alive": ("arena", "classic"), "spoonman": ("big", "metal1")}
 BASS, LEFT, RIGHT = 2, 3, 4  # what song.exe is given: ..bgg
+MIDDLE = .5  # of a track in the middle, what the game plays from each side
 LOUD = -8.0  # LUFS: most of GH2's own songs, their channels at their levels, are from -6 to -9.5
 
 
@@ -41,7 +42,7 @@ def loud(mix, rate):
     for _ in range(6):
         out, most = np.empty_like(mix), []
         for cs in ([0, 1], [BASS], [LEFT, RIGHT]): out[:, cs], *m = held(mix[:, cs] * np.float32(10 ** (up / 20)), rate); most.append(m)
-        both = np.stack([out[:, a] + out[:, BASS] * np.float32(.5 ** .5) + out[:, b] for a, b in ((0, LEFT), (1, RIGHT))], 1)
+        both = np.stack([out[:, a] + out[:, BASS] * np.float32(MIDDLE) + out[:, b] for a, b in ((0, LEFT), (1, RIGHT))], 1)
         said = subprocess.run(["ffmpeg", "-nostats", "-f", "f32le", "-ar", str(rate), "-ac", "2", "-i", "-", "-af", "ebur128", "-f", "null", "-"], input=both.astype("<f4").tobytes(), capture_output=True).stderr.decode()
         now = float(re.findall(r"I:\s+(-?[\d.]+) LUFS", said)[-1])
         if abs(now - LOUD) < .15: break
@@ -67,7 +68,7 @@ def convert(package):
         for c in range(n):
             if c in crowd: continue  # GH2's crowd is its own
             a = (max(-1.0, min(1.0, pans[c])) + 1) * np.pi / 4; l, r = (np.array([np.cos(a), np.sin(a)]) * 10 ** (vols[c] / 20)).astype("f4")
-            if c in parts["bass"]: mix[:, BASS] += x[:, c] * (l + r) * np.float32(.5 ** .5)  # as loud from the middle as it was from its sides
+            if c in parts["bass"]: mix[:, BASS] += x[:, c] * (l + r) * np.float32(.5 / MIDDLE)  # as loud from the middle as it was from its sides
             else:
                 g = c in parts["guitar"]; mix[:, LEFT if g else 0] += x[:, c] * l; mix[:, RIGHT if g else 1] += x[:, c] * r
         mix, level = loud(mix, rate); mix.astype("<f4").tofile(raw); slow = get(d, "anim_tempo")[0] == "kTempoSlow"
